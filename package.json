@@ -21,24 +21,24 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@mediapipe/tasks-vision": "1.2.0",
-    "@playwright/test": "^1.65.0",
+    "@playwright/test": "^1.65.1",
     "@tauri-apps/cli": "^2",
-    "eslint": "^10.14.0",
+    "eslint": "^10.16.0",
     "globals": "^17.14.0",
-    "monocart-coverage-reports": "^3.2.0",
+    "monocart-coverage-reports": "^3.3.1",
     "peer": "^1.0.2",
     "three": "0.187.0"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.0",
+    "@capacitor/android": "^8.6.3",
     "@capacitor/app": "^8.1.2",
-    "@capacitor/cli": "^8.6.0",
-    "@capacitor/core": "^8.5.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
     "@capacitor/haptics": "^8.0.2",
-    "@capacitor/ios": "^8.6.0",
+    "@capacitor/ios": "^8.6.3",
     "@capacitor/status-bar": "^8.0.4",
     "@capgo/capacitor-updater": "^8.54.2",
-    "@vercel/functions": "3.10.6"
+    "@vercel/functions": "3.12.0"
   },
   "overrides": {
     "uuid": "11.1.1"
