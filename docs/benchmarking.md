@@ -335,8 +335,11 @@ ps -o time= -p <pid>   # (t2 - t1) / N * 100 = % of one core
 
 The number users actually feel, and the one `getStats()` cannot give you: RTT
 omits capture, encode, the jitter buffer and playout. Voxal deliberately adds
-`AUDIO_PLAYOUT_DELAY_BASE` (80 ms) on every link and 200 ms on a poor or relayed
-one — that is a real, chosen cost and it must appear in the number.
+`AUDIO_PLAYOUT_DELAY_BASE` (80 ms) on every link, 200 ms on a poor or relayed
+one, and 40 ms (`AUDIO_PLAYOUT_DELAY_GOOD`) on a direct link that has measured
+clean for two stats ticks — that is a real, chosen cost and it must appear in
+the number. Wait at least 10 s into a call before measuring a clean link, or
+you measure the base buffer.
 
 Measure it acoustically, which works on any product:
 

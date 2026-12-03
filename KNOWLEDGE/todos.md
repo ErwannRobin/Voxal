@@ -22,6 +22,18 @@ Best shippable no-reference matte measured (Apache-2.0, 26 MB / 13 MB fp16, 32 m
 
 ---
 
+## 📡 WebRTC tuning follow-ups (`docs/video-routing.md`, *Simulcast* / *Codec choice on the mesh*)
+
+Shipped: VP9 / AV1 codec preference on the mesh, simulcast on the SFU camera, `jitterBufferTarget`, a 40 ms buffer on clean direct links.
+- [ ] **Simulcast against a live Cloudflare app**: a three-layer publish, a pull with `preferredRid`, the step-down on a throttled receiver, and a mixed room (a pull with no `simulcast` object of a layered track). Only request bodies and a local SDP round trip are tested.
+- [ ] **Per-receiver layer switching** mid-call (tile size, `tracks/update` through a new `api/` route) — today a receiver keeps its first choice and only the SFU steps down.
+- [ ] **Measure VP9 vs VP8 on a real camera** (`make bench`, video rows): bits, picture size and `qualityLimitationReason` at the same caps, and CPU per encode on a laptop in a 2-peer mesh. If VP9 holds the picture at less, lower its caps — that is where the bandwidth saving would come from; today the caps are unchanged.
+- [ ] **AV1 screen share CPU** on a modest laptop at 1440p+; fall back to VP9 if it stalls.
+- [ ] **Mouth-to-ear on a clean direct link** with the 40 ms buffer vs 80 ms (acoustic method in `docs/benchmarking.md`), and whether it chops on real Wi-Fi.
+- [ ] **Keyed edge through VP9**: the keyed numbers were taken through VP8; `mesh-keyed.spec.js` passes with VP9 negotiated, but the band-colour error was not re-measured.
+
+---
+
 ## 🍎 Apple Vision foreground mask on the Mac app (`docs/apple-vision-evaluation.md`)
 
 Measured offline only: `VNGenerateForegroundInstanceMaskRequest` (macOS 14+) scored composite error 0.66 at a 512 px input (MODNet 0.74, Longpipe 0.80), 12 ms/frame. Nothing is wired into the app.
