@@ -296,6 +296,60 @@ The publisher's `{ sessionId, trackName }` travels to subscribers as
 without it refuses to negotiate rather than opening a connection that can
 never receive — silence there was the original black-tile bug.
 
+### Simulcast (camera only)
+
+A relayed **camera** is published as simulcast layers of one source: `f`
+(full size), `h` (half) and `q` (quarter) on a desktop, `f` and `h` on a phone,
+which encodes every layer itself on battery (`sfuSimulcastEncodings()`). Each
+layer is capped by its share of the camera's bitrate cap — 100%, 30%, 12% —
+in `tuneVideoSenders()`, which leaves a simulcast sender's sizes alone (the
+room-size scale is a mesh measure). The RIDs sort best-first in ASCII on
+purpose: that is the order Cloudflare's `asciibetical` policy steps down
+through.
+
+- **Publishing.** The layers are named in the `providerRef` as `rids` only
+  once the answer has accepted them (`sfuPublishedRids()`, read back from the
+  sender): an SFU or engine that declined simulcast leaves one encoding, and a
+  pull that names a RID nobody sends gets nothing.
+- **Pulling.** A ref with `rids` is pulled with `simulcast: { preferredRid,
+  priorityOrdering: 'asciibetical', ridNotAvailable: 'asciibetical' }`
+  (`sfuSimulcastPull()`): a desktop asks for the best layer, a phone one lower,
+  and the SFU steps down per receiver when that receiver's link cannot carry it
+  — so one weak link no longer drags the publisher's quality down for
+  everybody. The way back from a keyed pull asks the same.
+- **Mixed rooms.** `rids` is an additive field, sanitised in
+  `_normalizeProviderRef()` (a few short alphanumeric names). A ref without it
+  — an older publisher, or a peer-list from an older host that dropped it — is
+  pulled exactly as before, with no `simulcast` object; Cloudflare's own
+  simulcast sample pulls a layered track that way and plays it.
+- **Not layered:** a shared screen (a half-size screen is unreadable, and
+  `maintain-resolution` already trades frames for bits) and the keyed track
+  (a quarter-size key edge is not worth sending).
+- **Not done yet:** a receiver never changes its preferred layer mid-call (no
+  `tracks/update` endpoint); the SFU's own step-down is the only adaptation.
+- **Codec:** whatever the engine puts first (VP8 in Chromium). The SFU forwards
+  one encoding to every receiver and cannot transcode, so the mesh's
+  per-sender codec choice (below) does not apply here.
+
+Verified against the request bodies and a local SDP round trip
+(`unit-sfu-simulcast.spec.js`), **not** against Cloudflare itself — this
+environment has no SFU credentials.
+
+### Codec choice on the mesh
+
+Without a choice Chromium sends VP8. On a desktop Chromium the **sender** now
+leads its offer with VP9 for a camera and AV1, then VP9, for a shared screen
+(`videoCallOptions()` → `reorderVideoCodecs()`), each only if this engine can
+encode it. libwebrtc's answer keeps the offer's codec order and the offerer
+sends the answer's first codec, so the offer's order is the choice — pinned on
+two real peer connections (`unit-video-codec.spec.js`) and on a live call
+(`mesh.spec.js`). A phone or WebKit **receiver** answers with VP9 and AV1 moved
+to the back (`videoAnswerOptions()`), so it is sent what it was sent before; a
+phone or WebKit sender keeps its engine's own order (hardware H.264 or VP8).
+The bitrate caps are unchanged, so the gain shows as a sharper picture at the
+same bitrate, and fewer bits only where a scene was under its cap.
+`localStorage['video-codec'] = 'default'` turns it off (diagnosis only).
+
 ### Environment variables
 
 | Variable | Required | Meaning |

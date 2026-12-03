@@ -12,6 +12,8 @@ import {
   outgoingAudioSenderCounts,
   negotiatedOpusFmtp,
   negotiatedAudioPtimes,
+  outgoingVideoCodecs,
+  installCanvasCamera,
   sendChat,
   chatIds,
   chatText,
@@ -260,6 +262,24 @@ test.describe('mesh @mesh', () => {
       expect(ptimes.length).toBeGreaterThanOrEqual(1);
       for (const ptime of ptimes) expect(ptime).toBe(40);
     }
+  });
+
+  test('a desktop camera link is encoded with VP9, not the old VP8 default', async ({ makePeer }) => {
+    // The sender leads its offer with VP9 (videoCallOptions); the receiver's
+    // answer keeps that order. Pinned on a live call, since the choice only
+    // holds if PeerJS really runs our rewrite on the offer it sends.
+    const storage = { 'noise-suppression': 'off', 'video-routing-mode': 'p2p-only', 'video-mode-enabled': 'true' };
+    const host = await makePeer({ pseudo: 'Hostie', storage });
+    const code = await createRoom(host);
+    const a = await makePeer({ pseudo: 'Alice', storage });
+    await joinRoom(a, code);
+    await expect.poll(() => rosterCount(a), POLL).toBe(2);
+
+    const vp9 = await host.evaluate(() => preferredVideoCodecs('camera').includes('VP9'));
+    test.skip(!vp9, 'this Chromium cannot encode VP9');
+    await installCanvasCamera(host);
+    await host.evaluate(() => window.startVideoShare());
+    await expect.poll(() => outgoingVideoCodecs(host), POLL).toEqual(['video/VP9']);
   });
 
   // Mic-pipeline tests. Two scope notes, both load-bearing:
