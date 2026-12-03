@@ -105,6 +105,31 @@ test.describe('tuning the incoming audio receiver', () => {
     expect(seen.video).toBe(0);
   });
 
+  test('prefers the standard jitterBufferTarget, in milliseconds', async ({ page }) => {
+    const seen = await page.evaluate(() => {
+      // Chromium has both names; only the standard one is set.
+      const both = { track: { kind: 'audio' }, jitterBufferTarget: null, playoutDelayHint: 0 };
+      // WebKit 27+ has only the standard one.
+      const standard = { track: { kind: 'audio' }, jitterBufferTarget: null };
+      const huge = { track: { kind: 'audio' }, jitterBufferTarget: null };
+      tuneAudioReceivers({ getReceivers: () => [both, standard] }, 0.04);
+      tuneAudioReceivers({ getReceivers: () => [huge] }, 9);
+      return { both: [both.jitterBufferTarget, both.playoutDelayHint], standard: standard.jitterBufferTarget, huge: huge.jitterBufferTarget };
+    });
+    expect(seen.both).toEqual([40, 0]);
+    expect(seen.standard).toBe(40);
+    expect(seen.huge).toBe(4000); // the spec's ceiling; past it the setter throws
+  });
+
+  test('a setter that throws is swallowed', async ({ page }) => {
+    const threw = await page.evaluate(() => {
+      const r = { track: { kind: 'audio' } };
+      Object.defineProperty(r, 'jitterBufferTarget', { get: () => null, set: () => { throw new RangeError('no'); } });
+      try { tuneAudioReceivers({ getReceivers: () => [r] }, 0.08); return false; } catch (_) { return true; }
+    });
+    expect(threw).toBe(false);
+  });
+
   test('a connection with no receivers API is skipped', async ({ page }) => {
     const threw = await page.evaluate(() => {
       try { tuneAudioReceivers(null, 0.1); tuneAudioReceivers({}, 0.1); return false; } catch (_) { return true; }
@@ -159,6 +184,84 @@ test.describe('tuning the incoming audio receiver', () => {
       try { applyAudioTuningToPeer('nobody'); return false; } catch (_) { return true; }
     });
     expect(threw).toBe(false);
+  });
+});
+
+test.describe('the adaptive buffer', () => {
+  const clean = { iceType: 'host', lossPercent: 0, jitterMs: 3 };
+
+  test('a direct link that stays clean earns the small buffer, after two ticks', async ({ page }) => {
+    const seen = await page.evaluate((c) => ({
+      none: audioPlayoutDelayFor(null),
+      fresh: audioPlayoutDelayFor({ ...c, cleanTicks: 1 }),
+      settled: audioPlayoutDelayFor({ ...c, cleanTicks: 2 }),
+      base: AUDIO_PLAYOUT_DELAY_BASE, good: AUDIO_PLAYOUT_DELAY_GOOD,
+    }), clean);
+    expect(seen.none).toBe(seen.base);
+    expect(seen.fresh).toBe(seen.base);
+    expect(seen.settled).toBe(seen.good);
+    expect(seen.good).toBeLessThan(seen.base);
+  });
+
+  test('poor always wins over a clean streak', async ({ page }) => {
+    const seen = await page.evaluate((c) => ({
+      relay: audioPlayoutDelayFor({ ...c, iceType: 'relay', cleanTicks: 9 }),
+      outLoss: audioPlayoutDelayFor({ ...c, outLossPercent: 5, cleanTicks: 9 }),
+      poor: AUDIO_PLAYOUT_DELAY_POOR,
+    }), clean);
+    expect(seen.relay).toBe(seen.poor);
+    expect(seen.outLoss).toBe(seen.poor);
+  });
+
+  test('only a measured, direct, quiet link counts as clean', async ({ page }) => {
+    const seen = await page.evaluate((c) => ({
+      host: audioLinkIsClean(c),
+      srflx: audioLinkIsClean({ ...c, iceType: 'srflx' }),
+      relay: audioLinkIsClean({ ...c, iceType: 'relay' }),
+      unknownPath: audioLinkIsClean({ lossPercent: 0, jitterMs: 3 }),
+      unmeasuredLoss: audioLinkIsClean({ iceType: 'host', jitterMs: 3 }),
+      lossy: audioLinkIsClean({ ...c, lossPercent: 1 }),
+      jittery: audioLinkIsClean({ ...c, jitterMs: 10 }),
+      none: audioLinkIsClean(null),
+    }), clean);
+    expect(seen).toEqual({
+      host: true, srflx: true, relay: false, unknownPath: false,
+      unmeasuredLoss: false, lossy: false, jittery: false, none: false,
+    });
+  });
+
+  test('the stats tick counts the clean streak and one bad tick resets it', async ({ page }) => {
+    await seedRoom(page, { selfId: 'self', isHost: true, connections: [{ id: 'p1' }] });
+    const seen = await page.evaluate(async () => {
+      let jitter = 0.003; // seconds, as getStats reports it
+      const receiver = { track: { kind: 'audio' }, jitterBufferTarget: null };
+      let received = 0;
+      const pc = {
+        getSenders: () => [],
+        getReceivers: () => [receiver],
+        getStats: async () => {
+          received += 100;
+          return new Map([
+            ['cp', { type: 'candidate-pair', id: 'cp', nominated: true, state: 'succeeded', localCandidateId: 'lc', currentRoundTripTime: 0.01 }],
+            ['lc', { type: 'local-candidate', id: 'lc', candidateType: 'host' }],
+            ['in', { type: 'inbound-rtp', kind: 'audio', packetsLost: 0, packetsReceived: received, jitter }],
+          ]);
+        },
+      };
+      const c = connections.get('p1');
+      c.media = { closed: false, peerConnection: pc };
+      const out = [];
+      for (let i = 0; i < 4; i++) {
+        if (i === 3) jitter = 0.05;
+        await _collectPeerStats('p1', c);
+        out.push([c.webrtcStats.cleanTicks, receiver.jitterBufferTarget]);
+      }
+      return out;
+    });
+    // 100 packets a tick fills the loss window at once, so the streak starts on
+    // tick 1; the small buffer needs two; 50 ms of jitter is poor and resets it.
+    expect(seen.map((r) => r[0])).toEqual([1, 2, 3, 0]);
+    expect(seen.map((r) => r[1])).toEqual([80, 40, 40, 200]);
   });
 });
 

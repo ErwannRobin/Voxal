@@ -7329,21 +7329,32 @@ function removeRecentRoom(code) {
 //      packets (below).
 //   2. Sender: an explicit bitrate cap + high network priority (DSCP), so one
 //      speaker's N uploads don't congest each other.
-//   3. Receiver: a jitter-buffer floor via `playoutDelayHint`. Chromium's
-//      default target delay is tiny; a few tens of ms of jitter then produce
-//      audible chopping. Trading ~80 ms of latency for smoothness is the right
-//      call for PTT, and lossy/relayed links get a bigger buffer still.
+//   3. Receiver: a jitter-buffer floor via `jitterBufferTarget` (the standard
+//      knob; `playoutDelayHint`, Chromium's older name, where only that one
+//      exists). Chromium's default target delay is tiny; a few tens of ms of
+//      jitter then produce audible chopping. Trading ~80 ms of latency for
+//      smoothness is the right call for PTT, lossy/relayed links get a bigger
+//      buffer still — and a direct link that has stayed clean gets a smaller
+//      one, since there the floor is latency bought for nothing.
 
 // Speech at 16 kHz mono is transparent well under this; the cap matters because
 // the mesh multiplies it by the number of listeners.
 const OPUS_MAX_BITRATE = 32000;
 
 // Jitter-buffer targets (seconds). Base applies to every link; poor kicks in on
-// measurable loss/jitter or a relayed path.
+// measurable loss/jitter or a relayed path; good on a direct path that has
+// measured clean for AUDIO_GOOD_MIN_TICKS stats ticks in a row (5 s each).
+// The target is a floor, not a fixed delay: the browser's own buffer still
+// grows past it when jitter appears, so "good" only stops us from forcing
+// 80 ms onto a link that never needed it.
 const AUDIO_PLAYOUT_DELAY_BASE = 0.08;
 const AUDIO_PLAYOUT_DELAY_POOR = 0.20;
+const AUDIO_PLAYOUT_DELAY_GOOD = 0.04;
 const AUDIO_POOR_LOSS_PERCENT  = 3;
 const AUDIO_POOR_JITTER_MS     = 30;
+const AUDIO_GOOD_LOSS_PERCENT  = 1;
+const AUDIO_GOOD_JITTER_MS     = 10;
+const AUDIO_GOOD_MIN_TICKS     = 2;
 
 // Opus parameters we force into every audio offer/answer. `useinbandfec=1`
 // lets the decoder reconstruct isolated lost packets instead of dropping them.
@@ -7547,6 +7558,21 @@ function tuneVideoSenders(pc, kind) {
     var cap = (!isScreen && isKeyedVideoTrack(sender.track)) ? keyedVideoBitrate(maxBitrate) : maxBitrate;
     try {
       var params = sender.getParameters();
+      // A simulcast sender (an SFU camera leg): each layer has its own size
+      // already, so cap each one by its share and leave the sizes alone — the
+      // room-size scale is a mesh measure (one encode per peer).
+      if (params.encodings && params.encodings.length > 1) {
+        var changed = params.degradationPreference !== degradation;
+        params.encodings.forEach(function(e) {
+          var layerCap = sfuLayerBitrate(e.rid, cap);
+          if (e.maxBitrate !== layerCap) { e.maxBitrate = layerCap; changed = true; }
+        });
+        if (!changed) return;  // already tuned
+        params.degradationPreference = degradation;
+        var resLayers = sender.setParameters(params);
+        if (resLayers && typeof resLayers.catch === 'function') resLayers.catch(function() {});
+        return;
+      }
       if (!params.encodings || !params.encodings.length) params.encodings = [{}];
       var enc = params.encodings[0];
       if (enc.maxBitrate === cap &&
@@ -7571,6 +7597,129 @@ function tuneVideoCall(call, kind) {
   };
   setTimeout(apply, 0);
   call.on('stream', apply);
+}
+
+// --- Video codec preference (mesh only) --------------------------------------
+//
+// Nothing chose a video codec before, so Chromium sent VP8 — its oldest one. On
+// a desktop Chromium the SENDER now puts a newer codec first in its offer: VP9
+// for the camera, AV1 (then VP9) for a shared screen, whose screen-content
+// tools keep text legible for fewer bits. Each is listed only if this engine
+// can encode it (`RTCRtpSender.getCapabilities`), and negotiation still drops
+// whatever the receiver cannot decode.
+//
+// Why the sender decides: in a mesh the sharer pays one encode PER PEER, and
+// only it knows what that costs. libwebrtc's answer keeps the offer's codec
+// order, and the offerer sends the answer's first codec — so the offer's order
+// IS the choice (unit-video-codec.spec.js pins this on two real peer
+// connections). A phone or a WebKit receiver can still veto: its answer moves
+// VP9 and AV1 behind everything else, so it is sent what it was sent before
+// (it may have no hardware decoder for either). A phone or WebKit SENDER keeps
+// its engine's own order — hardware H.264 or VP8 — untouched.
+//
+// The SFU path is NOT touched here: one encode is forwarded to every receiver
+// and nobody can veto it, so it stays on the codec every device decodes.
+// Applies to the camera's keyed track too (same sender, same negotiation).
+//
+// `localStorage['video-codec'] = 'default'` turns all of this off (diagnosis
+// only, never written by the app), read at every call.
+var VIDEO_CODEC_KEY = 'video-codec';
+var VIDEO_CODEC_ORDER = { camera: ['VP9'], screen: ['AV1', 'VP9'] };
+var VIDEO_CODEC_DEMOTE = ['AV1', 'VP9'];
+
+function chromiumEngine() {
+  try {
+    var uad = navigator.userAgentData;
+    if (uad && uad.brands && uad.brands.some(function(b) { return /Chromium/i.test(b.brand); })) return true;
+    var ua = navigator.userAgent || '';
+    if (/CriOS|EdgiOS|FxiOS|OPiOS/.test(ua)) return false; // every iOS browser is WebKit
+    return /Chrome\/|Chromium\//.test(ua) && !/Firefox\//.test(ua);
+  } catch (_) { return false; }
+}
+
+function videoCodecTuningEnabled() {
+  try { return localStorage.getItem(VIDEO_CODEC_KEY) !== 'default'; } catch (_) { return true; }
+}
+
+// The codec names this device would put first when SENDING `kind`, in order,
+// or [] to leave the engine's own order.
+function preferredVideoCodecs(kind) {
+  if (!videoCodecTuningEnabled() || IS_MOBILE_DEVICE || !chromiumEngine()) return [];
+  var wanted = VIDEO_CODEC_ORDER[kind === 'screen' ? 'screen' : 'camera'];
+  var caps = null;
+  try {
+    caps = window.RTCRtpSender && RTCRtpSender.getCapabilities && RTCRtpSender.getCapabilities('video');
+  } catch (_) {}
+  if (!caps || !Array.isArray(caps.codecs)) return [];
+  var encodable = {};
+  caps.codecs.forEach(function(c) {
+    var name = String(c.mimeType || '').split('/')[1];
+    if (name) encodable[name.toUpperCase()] = true;
+  });
+  return wanted.filter(function(name) { return encodable[name]; });
+}
+
+// The codec names this device wants AFTER everything else when RECEIVING.
+function demotedVideoCodecs() {
+  if (!videoCodecTuningEnabled()) return [];
+  return (IS_MOBILE_DEVICE || !chromiumEngine()) ? VIDEO_CODEC_DEMOTE.slice() : [];
+}
+
+// Reorders the payload types on every m=video line: `first` codecs lead, in
+// that order; `last` codecs trail; everything else (VP8, H.264, rtx, red,
+// ulpfec) keeps its relative place. Only the m= line moves — the rtpmap/fmtp
+// lines are untouched, so rtx stays bound to its codec by `apt`. Idempotent,
+// and any parse surprise returns the SDP unchanged.
+function reorderVideoCodecs(sdp, first, last) {
+  if (typeof sdp !== 'string' || !sdp) return sdp;
+  first = (first || []).map(function(n) { return String(n).toUpperCase(); });
+  last = (last || []).map(function(n) { return String(n).toUpperCase(); });
+  if (!first.length && !last.length) return sdp;
+  try {
+    var lines = sdp.split('\r\n');
+    for (var i = 0; i < lines.length; i++) {
+      var m = /^m=video (\S+) (\S+) (.*)$/.exec(lines[i]);
+      if (!m) continue;
+      var end = i + 1;
+      while (end < lines.length && lines[end].indexOf('m=') !== 0) end++;
+      var names = {};
+      for (var j = i + 1; j < end; j++) {
+        var r = /^a=rtpmap:(\d+) ([^/\s]+)\//.exec(lines[j]);
+        if (r) names[r[1]] = r[2].toUpperCase();
+      }
+      var pts = m[3].split(' ').filter(Boolean);
+      var rank = function(pt) {
+        var at = first.indexOf(names[pt]);
+        if (at !== -1) return at;
+        return last.indexOf(names[pt]) !== -1 ? first.length + 1 : first.length;
+      };
+      var sorted = pts.map(function(pt, idx) { return { pt: pt, idx: idx, r: rank(pt) }; })
+        .sort(function(a, b) { return a.r - b.r || a.idx - b.idx; })
+        .map(function(e) { return e.pt; });
+      lines[i] = 'm=video ' + m[1] + ' ' + m[2] + ' ' + sorted.join(' ');
+      i = end - 1;
+    }
+    return lines.join('\r\n');
+  } catch (_) {
+    return sdp; // never break call setup over a tuning nicety
+  }
+}
+
+// Options for every outgoing camera/screen `peer.call()`: the offer leads with
+// this device's preferred codec.
+function videoCallOptions(type) {
+  var prefs = preferredVideoCodecs(type === 'screen' ? 'screen' : 'camera');
+  var opts = { metadata: { type: type } };
+  if (prefs.length) opts.sdpTransform = function(sdp) { return reorderVideoCodecs(sdp, prefs, null); };
+  return opts;
+}
+
+// Options for answering an incoming camera/screen call: a desktop Chromium
+// keeps the sender's order; a phone or WebKit pushes VP9/AV1 to the back.
+function videoAnswerOptions() {
+  var demote = demotedVideoCodecs();
+  if (!demote.length) return undefined;
+  return { sdpTransform: function(sdp) { return reorderVideoCodecs(sdp, null, demote); } };
 }
 
 // --- Video/screen topology selection (P2P mesh vs Cloudflare SFU) ------------
@@ -7635,26 +7784,52 @@ function selectVideoTopology(kind, opts) {
   return { mode: 'sfu', reason: VIDEO_TOPOLOGY_REASON.PREFERENCE_ALLOW_SFU };
 }
 
+// `jitterBufferTarget` is the standard receiver knob, in MILLISECONDS (Chrome
+// 124, Firefox 115, Safari 27); `playoutDelayHint` is Chromium's older,
+// non-standard one, in SECONDS. Prefer the standard one where it exists — it
+// is also what reaches WebKit (Safari, iOS, Tauri's WKWebView), which never
+// had the old name. An engine with neither is skipped.
+var JITTER_BUFFER_TARGET_MAX_MS = 4000; // the spec's range; beyond it the setter throws
+
 function tuneAudioReceivers(pc, delaySeconds) {
   if (!pc || typeof pc.getReceivers !== 'function') return;
+  var ms = Math.max(0, Math.min(Math.round(delaySeconds * 1000), JITTER_BUFFER_TARGET_MAX_MS));
   pc.getReceivers().forEach(function(receiver) {
     if (!receiver.track || receiver.track.kind !== 'audio') return;
-    // Chromium-only; absent on WebKit (Safari, Tauri's WKWebView) — skip there.
-    if (!('playoutDelayHint' in receiver)) return;
-    try { receiver.playoutDelayHint = delaySeconds; } catch (_) {}
+    try {
+      if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = ms;
+      else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = delaySeconds;
+    } catch (_) {}
   });
 }
 
+// A link that earns the small buffer: a direct path (never relayed), with
+// MEASURED inbound loss and jitter both under the "good" bars. An unmeasured
+// figure is not a clean one — a fresh link stays on the base buffer until its
+// loss window has filled (AUDIO_LOSS_MIN_PACKETS).
+function audioLinkIsClean(stats) {
+  if (!stats) return false;
+  if (stats.iceType !== 'host' && stats.iceType !== 'srflx' && stats.iceType !== 'prflx') return false;
+  return typeof stats.lossPercent === 'number' && stats.lossPercent < AUDIO_GOOD_LOSS_PERCENT &&
+         typeof stats.jitterMs === 'number' && stats.jitterMs < AUDIO_GOOD_JITTER_MS;
+}
+
 // A relayed path is the anonymous-room default (shared public TURN), so treat it
-// as poor up front rather than waiting for loss to show up. This is the
-// *adaptive* value; `effectivePlayoutDelay` layers the manual overrides on top.
+// as poor up front rather than waiting for loss to show up. A clean direct link
+// drops to the small buffer only after `cleanTicks` (counted by
+// _collectPeerStats) says it has stayed clean — and leaves it at the first bad
+// sample, since poor is checked first and any unclean tick resets the count.
+// This is the *adaptive* value; `effectivePlayoutDelay` layers the manual
+// overrides on top.
 function audioPlayoutDelayFor(stats) {
   if (!stats) return AUDIO_PLAYOUT_DELAY_BASE;
   var poor = stats.iceType === 'relay'
     || (typeof stats.lossPercent === 'number' && stats.lossPercent >= AUDIO_POOR_LOSS_PERCENT)
     || (typeof stats.outLossPercent === 'number' && stats.outLossPercent >= AUDIO_POOR_LOSS_PERCENT)
     || (typeof stats.jitterMs === 'number' && stats.jitterMs >= AUDIO_POOR_JITTER_MS);
-  return poor ? AUDIO_PLAYOUT_DELAY_POOR : AUDIO_PLAYOUT_DELAY_BASE;
+  if (poor) return AUDIO_PLAYOUT_DELAY_POOR;
+  if ((stats.cleanTicks || 0) >= AUDIO_GOOD_MIN_TICKS) return AUDIO_PLAYOUT_DELAY_GOOD;
+  return AUDIO_PLAYOUT_DELAY_BASE;
 }
 
 // --- Jitter buffer override (Settings → Advanced, + host push in dev mode) ---
@@ -7872,6 +8047,10 @@ async function _collectPeerStats(peerId, conn) {
     stats.peakOutLossPercent = Math.max(prev.peakOutLossPercent || 0, stats.outLossPercent || 0);
     stats.lossHistory    = _pushLossHistory(prev.lossHistory, stats.lossPercent);
     stats.outLossHistory = _pushLossHistory(prev.outLossHistory, stats.outLossPercent);
+
+    // How many ticks in a row this link has measured clean — what lets the
+    // adaptive buffer shrink (audioPlayoutDelayFor). One bad tick resets it.
+    stats.cleanTicks = audioLinkIsClean(stats) ? (prev.cleanTicks || 0) + 1 : 0;
 
     // The buffer actually in force on this link, for the popover readout.
     stats.playoutDelayMs = Math.round(effectivePlayoutDelay(stats) * 1000);
@@ -16309,7 +16488,7 @@ function announceLocalTrackTopology(kind, topology, providerRef) {
 // and only once that receiver has acked this very call.
 function p2pPublishVideo(peerId, c, stream) {
   if (!peer || peerId === peer.id) return;
-  var videoCall = peer.call(peerId, stream, { metadata: { type: 'video' } });
+  var videoCall = peer.call(peerId, stream, videoCallOptions('video'));
   if (!videoCall) return;
   tuneVideoCall(videoCall, 'camera');
   videoCall.on('stream', function(remote) {
@@ -16334,7 +16513,7 @@ function p2pPublishVideo(peerId, c, stream) {
 
 function p2pPublishScreen(peerId, c, stream) {
   if (!peer || peerId === peer.id) return;
-  var screenCall = peer.call(peerId, stream, { metadata: { type: 'screen' } });
+  var screenCall = peer.call(peerId, stream, videoCallOptions('screen'));
   if (!screenCall) return;
   tuneVideoCall(screenCall, 'screen');
   screenCall.on('stream', function(remote) {
@@ -17734,9 +17913,11 @@ async function sfuPullTrack(kind, ref, timeoutMs) {
     timer = setTimeout(function() { reject(new Error('no frame within ' + timeoutMs + ' ms')); }, timeoutMs);
   });
   try {
-    var result = await sfuNegotiate(kind, 'subscribe', null, minted, [{
-      location: 'remote', sessionId: ref.sessionId, trackName: ref.trackName
-    }]);
+    var pull = { location: 'remote', sessionId: ref.sessionId, trackName: ref.trackName };
+    // The way back from a keyed pull is the composite, which may be layered.
+    var simulcast = kind === 'video' ? sfuSimulcastPull(ref) : null;
+    if (simulcast) pull.simulcast = simulcast;
+    var result = await sfuNegotiate(kind, 'subscribe', null, minted, [pull]);
     var sdp = _sdpOf(result.sessionDescription);
     if (result.requiresImmediateRenegotiation && sdp) {
       await pc.setRemoteDescription({ type: 'offer', sdp: sdp });
@@ -18224,15 +18405,92 @@ async function sfuRenegotiate(kind, action, answerSdp, minted, sessionId) {
   return res.json();
 }
 
+// --- Simulcast through the SFU (camera only) ---------------------------------
+//
+// A relayed camera is published as two or three layers of one source, each
+// with a RID that sorts best-first in ASCII ('f' full, 'h' half, 'q' quarter):
+// that is the order Cloudflare's `asciibetical` policy steps down through when
+// a receiver's link cannot carry its preferred layer. A screen share stays one
+// layer — a half-size screen is unreadable, and `maintain-resolution` already
+// trades frames for bits. The keyed track (sfuPublishKeyedTrack) stays one
+// layer too: a quarter-size key edge is not worth sending.
+//
+// Codec: whatever the engine picks first (VP8 in Chromium). The SFU forwards
+// one encoding to everybody and cannot transcode, so it must be one every
+// receiver decodes; per-receiver codec choice is a mesh-only thing.
+var SFU_SIMULCAST_LAYERS = [
+  { rid: 'f', scaleResolutionDownBy: 1, share: 1 },
+  { rid: 'h', scaleResolutionDownBy: 2, share: 0.3 },
+  { rid: 'q', scaleResolutionDownBy: 4, share: 0.12 }
+];
+
+// A phone encodes every layer itself, on battery: two layers there.
+function sfuSimulcastLayers() {
+  return IS_MOBILE_DEVICE ? SFU_SIMULCAST_LAYERS.slice(0, 2) : SFU_SIMULCAST_LAYERS.slice();
+}
+
+function sfuSimulcastEncodings() {
+  return sfuSimulcastLayers().map(function(l) {
+    return { rid: l.rid, scaleResolutionDownBy: l.scaleResolutionDownBy };
+  });
+}
+
+// The RIDs a publish leg is actually sending, read back from the sender after
+// the answer. [] when it sends a single encoding.
+function sfuPublishedRids(transceivers) {
+  var rids = [];
+  (transceivers || []).forEach(function(tr) {
+    var sender = tr && tr.sender;
+    if (!sender || !sender.track || sender.track.kind !== 'video' || typeof sender.getParameters !== 'function') return;
+    try {
+      var enc = sender.getParameters().encodings || [];
+      if (enc.length > 1) enc.forEach(function(e) { if (e && e.rid) rids.push(e.rid); });
+    } catch (_) {}
+  });
+  return rids;
+}
+
+// The bitrate cap of one simulcast layer, as a share of the camera's cap.
+function sfuLayerBitrate(rid, cap) {
+  var layer = SFU_SIMULCAST_LAYERS.filter(function(l) { return l.rid === rid; })[0];
+  return Math.round(cap * (layer ? layer.share : 1));
+}
+
+// Which layer a receiver asks the SFU for. A desktop asks for the best and
+// lets the SFU step down; a phone starts one layer lower — its tile is a
+// phone screen, and it is the device most likely on a metered link.
+function sfuPreferredRid(rids) {
+  var sorted = (rids || []).slice().sort();
+  if (!sorted.length) return null;
+  return (IS_MOBILE_DEVICE && sorted.length > 1) ? sorted[1] : sorted[0];
+}
+
+// The `simulcast` object of a remote pull, or null for a one-layer track (an
+// older publisher, or a peer-list relayed by a host that dropped `rids`) —
+// then the pull is made exactly as before.
+function sfuSimulcastPull(ref) {
+  var rids = ref && Array.isArray(ref.rids) ? ref.rids : [];
+  if (rids.length < 2) return null;
+  return { preferredRid: sfuPreferredRid(rids), priorityOrdering: 'asciibetical', ridNotAvailable: 'asciibetical' };
+}
+
 async function sfuPublishTrack(kind, stream) {
   var minted = await sfuMintCapability(kind, 'publish');
   var pc = new RTCPeerConnection(); // client<->Cloudflare edge leg — STUN/TURN need unverified per docs/video-routing.md
   var trackName = sfuTrackNameFor(peer.id, kind);
 
   // Keep the transceivers: Cloudflare needs each track's `mid` to know which
-  // m-line carries which named track.
+  // m-line carries which named track. A camera goes up as simulcast layers
+  // (sfuSimulcastEncodings), so each receiver can be forwarded the one its
+  // link and screen can take, instead of the sender lowering quality for all.
+  var encodings = kind === 'video' ? sfuSimulcastEncodings() : null;
   var transceivers = stream.getTracks().map(function(t) {
-    return pc.addTransceiver(t, { direction: 'sendonly', streams: [stream] });
+    var init = { direction: 'sendonly', streams: [stream] };
+    if (encodings && t.kind === 'video') init.sendEncodings = encodings;
+    try { return pc.addTransceiver(t, init); } catch (_) {
+      delete init.sendEncodings; // an engine without simulcast: one layer, as before
+      return pc.addTransceiver(t, init);
+    }
   });
   var offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
@@ -18245,6 +18503,11 @@ async function sfuPublishTrack(kind, stream) {
 
   _sfuPublishSessions[kind] = { pc: pc, cfSessionId: result.sessionId, trackName: trackName };
   var providerRef = { sessionId: result.sessionId, trackName: trackName };
+  // Name the layers only once the answer has accepted them: an SFU or engine
+  // that declined simulcast leaves ONE encoding, and a subscriber asking for a
+  // RID that is not there gets nothing.
+  var rids = sfuPublishedRids(transceivers);
+  if (rids.length > 1) providerRef.rids = rids;
   _setTrackState(peer.id, kind, { state: 'published', topology: 'sfu', _providerRef: providerRef });
   devLog('[SFU] published ' + kind + ' as "' + trackName + '" in session ' + result.sessionId);
   _wireSfuReconnect(pc, kind, peer.id, 'publish', function() { return sfuRenegotiatePublish(kind, stream); });
@@ -18281,7 +18544,16 @@ function sfuUnpublishScreen() { return sfuUnpublishTrack('screen'); }
 function _normalizeProviderRef(providerRef) {
   if (!providerRef || typeof providerRef !== 'object') return null;
   if (!providerRef.sessionId || !providerRef.trackName) return null;
-  return { sessionId: providerRef.sessionId, trackName: providerRef.trackName };
+  var ref = { sessionId: providerRef.sessionId, trackName: providerRef.trackName };
+  // Simulcast layer names (sfuPublishTrack). Untrusted like every peer field:
+  // a few short alphanumeric RIDs, or nothing.
+  if (Array.isArray(providerRef.rids)) {
+    var rids = providerRef.rids.filter(function(r) {
+      return typeof r === 'string' && /^[A-Za-z0-9]{1,8}$/.test(r);
+    }).slice(0, 4);
+    if (rids.length > 1) ref.rids = rids;
+  }
+  return ref;
 }
 
 // A peer-list is broadcast on every join, leave, prune and rename, so one lands
@@ -18358,11 +18630,10 @@ async function _sfuSubscribeTrackNow(kind, publisherPeerId, providerRef) {
 
   // No local transceiver and no local offer here: for a remote pull Cloudflare
   // describes the track it will forward, so it generates the offer.
-  var result = await sfuNegotiate(kind, 'subscribe', null, minted, [{
-    location: 'remote',
-    sessionId: ref.sessionId,
-    trackName: ref.trackName
-  }]);
+  var pull = { location: 'remote', sessionId: ref.sessionId, trackName: ref.trackName };
+  var simulcast = kind === 'video' ? sfuSimulcastPull(ref) : null;
+  if (simulcast) pull.simulcast = simulcast;
+  var result = await sfuNegotiate(kind, 'subscribe', null, minted, [pull]);
 
   var sdp = _sdpOf(result.sessionDescription);
   if (result.requiresImmediateRenegotiation && sdp) {
@@ -18593,7 +18864,7 @@ function _wireSfuReconnect(pc, kind, participantId, role, renegotiate) {
 }
 
 function handleIncomingScreenCall(call) {
-  call.answer(new MediaStream());
+  call.answer(new MediaStream(), videoAnswerOptions());
   call.on('stream', function(remote) {
     attachRemoteScreen(call.peer, remote);
     markPeerScreenActive(call.peer, true);
@@ -18654,7 +18925,7 @@ function markPeerScreenActive(peerId, active) {
 
 function handleIncomingVideoCall(call) {
   // Always answer with empty stream — we send our video via our own outgoing call
-  call.answer(new MediaStream());
+  call.answer(new MediaStream(), videoAnswerOptions());
   call.on('stream', function(remote) {
     attachRemoteVideo(call.peer, remote);
     markPeerVideoActive(call.peer, true);
@@ -19887,7 +20158,7 @@ function handleJoinerDataConnection(dataConn) {
       // peer-list handler) instead of being called.
       var hostVideoIsSfu = _localVideoTopology.video && _localVideoTopology.video.mode === 'sfu';
       if (localVideoActive && localVideoStream && !hostVideoIsSfu) {
-        var videoCall = peer.call(joinerId, localVideoStream, { metadata: { type: 'video' } });
+        var videoCall = peer.call(joinerId, localVideoStream, videoCallOptions('video'));
         if (videoCall) {
           tuneVideoCall(videoCall, 'camera');
           var jConn = connections.get(joinerId);
@@ -19916,7 +20187,7 @@ function handleJoinerDataConnection(dataConn) {
       // Same P2P-vs-SFU split for the host's own screen share.
       var hostScreenIsSfu = _localVideoTopology.screen && _localVideoTopology.screen.mode === 'sfu';
       if (localScreenActive && localScreenStream && !hostScreenIsSfu) {
-        var screenCall = peer.call(joinerId, localScreenStream, { metadata: { type: 'screen' } });
+        var screenCall = peer.call(joinerId, localScreenStream, videoCallOptions('screen'));
         if (screenCall) {
           tuneVideoCall(screenCall, 'screen');
           var jConn2 = connections.get(joinerId);
@@ -20458,7 +20729,7 @@ function handleHostMessage(msg) {
   } else if (msg.type === 'video-call-peer') {
     // Host is telling us to call a newcomer with our video
     if (localVideoActive && localVideoStream && msg.peerId) {
-      var vc = peer.call(msg.peerId, localVideoStream, { metadata: { type: 'video' } });
+      var vc = peer.call(msg.peerId, localVideoStream, videoCallOptions('video'));
       if (vc) {
         tuneVideoCall(vc, 'camera');
         var tc = connections.get(msg.peerId);
@@ -20485,7 +20756,7 @@ function handleHostMessage(msg) {
   } else if (msg.type === 'screen-call-peer') {
     // Host is telling us to call a newcomer with our screen
     if (localScreenActive && localScreenStream && msg.peerId) {
-      var sc = peer.call(msg.peerId, localScreenStream, { metadata: { type: 'screen' } });
+      var sc = peer.call(msg.peerId, localScreenStream, videoCallOptions('screen'));
       if (sc) {
         tuneVideoCall(sc, 'screen');
         var tc3 = connections.get(msg.peerId);
