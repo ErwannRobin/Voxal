@@ -185,6 +185,29 @@ export function negotiatedAudioPtimes(page) {
   });
 }
 
+/**
+ * The codec each outgoing camera link is actually encoding with, read from
+ * getStats (outbound-rtp → codec), e.g. ['video/VP9'] — one per link that has
+ * sent a frame.
+ */
+export function outgoingVideoCodecs(page) {
+  return page.evaluate(async () => {
+    const out = [];
+    for (const conn of connections.values()) {
+      const mc = conn.videoMediaOut;
+      const pc = mc && !mc.closed ? mc.peerConnection : null;
+      if (!pc) continue;
+      const stats = await pc.getStats();
+      stats.forEach((r) => {
+        if (r.type !== 'outbound-rtp' || r.kind !== 'video' || !r.codecId) return;
+        const codec = stats.get(r.codecId);
+        if (codec && codec.mimeType) out.push(codec.mimeType);
+      });
+    }
+    return out;
+  });
+}
+
 /** Number of participant rows rendered in the peer list (self + others). */
 export function rosterCount(page) {
   return page.locator('#peers-list .peer-item').count();
