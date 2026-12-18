@@ -370,6 +370,11 @@ var FaceAvatar = (function () {
     var cur = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0 };
     var target = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0 };
     var lastSeq = -1, lastAt = 0, frames = 0;
+    // A line under the head while no face is reported ("Loading…", "Looking
+    // for your face…"): for a self-view only. A self tile is mirrored by CSS,
+    // so its caption is drawn mirrored to come out readable.
+    var caption = null;
+    var captionMirrored = !!opts.captionMirrored;
     var raf = null, lastStep = 0, destroyed = false;
 
     function S(name) { return cur.shapes[INDEX[name]]; }
@@ -681,6 +686,27 @@ var FaceAvatar = (function () {
         ctx.fillStyle = 'rgba(10,12,18,' + ((1 - cur.present) * 0.5).toFixed(3) + ')';
         ctx.fillRect(0, 0, W, H);
       }
+      if (caption && cur.present < 0.5) drawCaption(caption, 1 - cur.present * 2);
+    }
+
+    function drawCaption(text, alpha) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (captionMirrored) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      ctx.font = '600 ' + Math.round(H / 22) + 'px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var tw = Math.min(W * 0.9, ctx.measureText(text).width + H / 14);
+      var th = H / 13, y = H * 0.9;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(W / 2 - tw / 2, y - th / 2, tw, th, th / 2);
+      else ctx.rect(W / 2 - tw / 2, y - th / 2, tw, th);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.fillText(text, W / 2, y, W * 0.86);
+      ctx.restore();
     }
 
     function ease(dt) {
@@ -725,6 +751,8 @@ var FaceAvatar = (function () {
         return true;
       },
       lastAt: function () { return lastAt; },
+      setCaption: function (text) { caption = text ? String(text) : null; },
+      caption: function () { return caption; },
       frames: function () { return frames; },
       // Test hooks: jump straight to the target and draw, with no animation frame.
       _settle: function () { ease(1e6); draw(); },
@@ -738,7 +766,98 @@ var FaceAvatar = (function () {
     };
   }
 
-  return {
+  // --- Self-view: a tracker driving a renderer --------------------------------
+  //
+  // What the camera button (main.js) and the Settings preview show you: your
+  // own avatar, at once — "Loading…" while the runtime and model arrive, then
+  // "Looking for your face…" whenever none is in view. onFrame also receives
+  // every frame, for sending. `ready` rejects when tracking cannot start; the
+  // caption then says so.
+  //
+  // opts: { seed, captionMirrored, loadingText, searchingText, failedText, onFrame }
+  function startSelfView(rawStream, opts) {
+    opts = opts || {};
+    var renderer = createRenderer({ seed: opts.seed, captionMirrored: opts.captionMirrored });
+    renderer.setCaption(opts.loadingText || 'Loading your avatar…');
+    var stopped = false;
+    // Through the public object, so a test (or a future tracker) can stand in.
+    var tracker = api.startTracker(rawStream, function (encoded, frame) {
+      renderer.push(frame);
+      if (opts.onFrame) opts.onFrame(encoded, frame);
+    });
+    var ready = tracker.ready.then(function () {
+      if (!stopped) renderer.setCaption(opts.searchingText || 'Looking for your face…');
+      return true;
+    }, function (err) {
+      if (!stopped) renderer.setCaption(opts.failedText || 'Avatar unavailable');
+      throw err;
+    });
+    return {
+      raw: rawStream,
+      stream: renderer.stream,
+      renderer: renderer,
+      tracker: tracker,
+      ready: ready,
+      stop: function () {
+        if (stopped) return;
+        stopped = true;
+        tracker.stop();
+        renderer.destroy();
+      }
+    };
+  }
+
+  // --- The mode: Settings → Video → Avatar camera -----------------------------
+  //
+  // Stored as '1' or absent (off), so a key nobody wrote means off. Both
+  // documents draw the switch with renderModeToggle(); a change made in one
+  // reaches the other through the `storage` event.
+
+  var MODE_KEY = 'avatar-mode';
+  var _onMode = null;
+
+  function readMode() {
+    try { return localStorage.getItem(MODE_KEY) === '1'; } catch (e) { return false; }
+  }
+
+  function writeMode(on) {
+    on = !!on;
+    try {
+      if (on) localStorage.setItem(MODE_KEY, '1');
+      else localStorage.removeItem(MODE_KEY);
+    } catch (e) { /* private mode — nothing to remember it in */ }
+    return on;
+  }
+
+  function setMode(on) {
+    on = writeMode(on);
+    if (_onMode) { try { _onMode(on); } catch (e) { /* ignore */ } }
+    return on;
+  }
+
+  function onModeChange(fn) { _onMode = typeof fn === 'function' ? fn : null; }
+
+  function renderModeToggle(el, opts) {
+    opts = opts || {};
+    if (!el || typeof VideoEffects === 'undefined' || !VideoEffects.renderToggle) return null;
+    return VideoEffects.renderToggle(el, {
+      id: opts.id,
+      label: opts.label || 'Avatar camera',
+      title: opts.title,
+      read: readMode,
+      onChange: opts.onChange,
+      apply: setMode
+    });
+  }
+
+  var api = {
+    MODE_KEY: MODE_KEY,
+    readMode: readMode,
+    writeMode: writeMode,
+    setMode: setMode,
+    onModeChange: onModeChange,
+    renderModeToggle: renderModeToggle,
+    startSelfView: startSelfView,
     FRAME_VERSION: FRAME_VERSION,
     FRAME_BYTES: FRAME_BYTES,
     FRAME_B64_CHARS: FRAME_B64_CHARS,
@@ -755,4 +874,5 @@ var FaceAvatar = (function () {
     startTracker: startTracker,
     createRenderer: createRenderer
   };
+  return api;
 })();

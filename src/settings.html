@@ -23,6 +23,7 @@
     <script src="bgm-engine.js"></script>
     <script src="lab-engine.js"></script>
     <script src="video-effects.js"></script>
+    <script src="face-avatar.js"></script>
     <script>
       // Apply theme before paint to avoid flash
       (function() {
@@ -299,6 +300,13 @@
           <div class="settings-test-result">
             <video id="camera-preview-video" class="camera-preview hidden" autoplay playsinline muted></video>
           </div>
+        </div>
+        <div id="settings-avatar-card">
+          <div class="settings-field settings-inline-toggle" style="margin-top:12px">
+            <label data-i18n="ui.avatar_camera" for="btn-avatar-mode" style="flex:1">Avatar camera</label>
+            <div id="settings-avatar"></div>
+          </div>
+          <p data-i18n="ui.avatar_camera_hint" class="settings-hint">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees a cartoon head that follows you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. Preview shows your avatar; switching restarts your camera.</p>
         </div>
         <div class="settings-device-row">
           <div class="settings-device-head">
@@ -1184,7 +1192,15 @@
         }
       }
 
+      // In avatar mode the preview is the avatar (face-avatar.js): a cartoon
+      // head that follows your face, drawn on this device.
+      var _cameraPreviewAvatar = null;
       function stopCameraPreview() {
+        if (_cameraPreviewAvatar) {
+          _cameraPreviewAvatar.stop();
+          _cameraPreviewAvatar.raw.getTracks().forEach(function(t) { t.stop(); });
+          _cameraPreviewAvatar = null;
+        }
         if (_cameraPreviewStream) {
           _cameraPreviewStream.getTracks().forEach(function(t) { t.stop(); });
           _cameraPreviewStream = null;
@@ -1201,10 +1217,16 @@
       async function startCameraPreview() {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
         stopCameraPreview();
-        _cameraPreviewStream = await navigator.mediaDevices.getUserMedia({
+        var rawPreview = await navigator.mediaDevices.getUserMedia({
           video: selectedCameraConstraints(),
           audio: false
         });
+        _cameraPreviewStream = rawPreview;
+        if (typeof FaceAvatar !== 'undefined' && FaceAvatar.readMode() && FaceAvatar.isSupported()) {
+          _cameraPreviewAvatar = FaceAvatar.startSelfView(rawPreview, { seed: 'preview' });
+          _cameraPreviewAvatar.ready.catch(function() {}); // the caption says so
+          _cameraPreviewStream = _cameraPreviewAvatar.stream;
+        }
         var video = $id('camera-preview-video');
         if (video) {
           video.srcObject = _cameraPreviewStream;
@@ -1566,6 +1588,21 @@
         // main window's `storage` listener.
         if (typeof VideoEffects.renderDebugOptions === 'function') {
           VideoEffects.renderDebugOptions($id('seg-debug-body'));
+        }
+        // Avatar camera: stored here; the main window holds the camera and
+        // restarts it. A running preview here follows at once.
+        if (typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
+          FaceAvatar.renderModeToggle($id('settings-avatar'), {
+            id: 'btn-avatar-mode',
+            label: 'Avatar camera',
+            title: 'Send a cartoon head that follows your face instead of your picture',
+            onChange: function(on) {
+              FaceAvatar.writeMode(on);
+              if (_cameraPreviewStream) startCameraPreview().catch(function() { stopCameraPreview(); });
+            }
+          });
+        } else {
+          $id('settings-avatar-card').classList.add('hidden');
         }
         // Full HD: stored here; the main window holds the camera and restarts it.
         VideoEffects.renderFullHD($id('settings-fullhd'), {

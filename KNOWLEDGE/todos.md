@@ -6,12 +6,12 @@ Things to implement or investigate, ordered roughly by priority.
 
 ## 🧪 Avatar camera prototype (`docs/avatar-camera.md`)
 
-Opt-in (`avatar-mode` / `?avatar=1`): blendshapes + head pose over the data channel instead of video, ~13 kbps payload. Unit-tested, not yet tried with real faces between devices.
+Opt-in (Settings → Video → Avatar camera, or `?avatar=1`): blendshapes + head pose over the data channel instead of video, ~13 kbps payload. Unit-tested, not yet tried with real faces between devices.
 - [ ] Try it between two real devices: tracking quality, left/right of the blendshapes, latency against the voice.
 - [ ] Measure it with `make bench` (wire bytes, CPU) against the camera.
 - [ ] Unreliable/unordered data channel per pair (no host hop, no head-of-line blocking); timestamps + a playout delay for lip sync.
 - [ ] Delta/entropy-code the frame; most blendshapes sit near zero.
-- [ ] A Settings toggle (12 locales), and a mode switch mid-call.
+- [ ] Switch mode mid-call without a camera restart (peers see the tile drop today).
 - [ ] A personal avatar sent once (a GNM identity, a chosen character) instead of the generic head.
 
 ## 🧪 BackgroundMattingV2 experiment (`docs/bgm-evaluation.md`)

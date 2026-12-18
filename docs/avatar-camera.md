@@ -18,15 +18,23 @@ changing the wire.
 
 ## Turning it on
 
-Prototype only, no UI:
+**Settings → Video → Avatar camera** (both the in-page modal and the desktop
+preferences window; `FaceAvatar.renderModeToggle()` draws both). It stores
+`localStorage['avatar-mode'] = '1'`, or nothing when off. `?avatar=1` on the URL
+turns it on for one page load without writing the key. Switching it restarts a
+running camera into the new mode (`onAvatarModeChanged()`, from the switch or
+from the preferences window through `storage`).
 
-- `localStorage['avatar-mode'] = '1'` (persistent), or
-- `?avatar=1` on the URL (this page load only; it never writes the key).
+Turn the camera on and **your own avatar appears at once** in your self tile,
+alone in a room or not: "Loading your avatar…" while the runtime and model
+arrive, then "Looking for your face…" whenever no face is in view. **Settings →
+Video → Preview** shows the avatar too, outside any call.
 
-Then turn the camera on as usual. If tracking cannot start (no runtime, no
-model, no `captureStream`), the camera is shared as plain video, exactly as with
-the mode off. `avatarStats()` in the console reports the sending rate, detection
-time and payload bandwidth.
+If tracking cannot start (no runtime, no model, no `captureStream`), **the camera
+turns off** with a message — it is never sent as video instead: someone who
+chose an avatar may have chosen it precisely not to show their face.
+`avatarStats()` in the console reports the sending rate, detection time and
+payload bandwidth.
 
 The model (`face_landmarker.task`, 3.6 MB, Apache-2.0) is fetched by
 `make face-assets` / `scripts/face-fetch.sh` into `src/assets/seg/`, pinned by
@@ -78,12 +86,14 @@ throwaway canvas (MediaPipe takes over a canvas's GL context), CPU if that
 fails. It aims for 24 Hz and steps down to 10 Hz when detection eats more than
 60% of the frame budget; the first detection (seconds, compiling the GPU
 programs) is left out of that average. `localVideoStream` becomes the sender's
-own avatar, so the self tile shows what the room sees; the real camera hangs off
+own avatar (`FaceAvatar.startSelfView()`: the tracker driving a renderer, with
+the captions above), from the first instant; the real camera hangs off
 it as `_effectsOriginal`, so `stopStreamTracks()` releases it as it does for the
 effects pipeline. Every path that could publish the camera as video —
 `p2pPublishVideo()`, `reconcileVideoTopology()`, the host calling a newcomer,
 `video-call-peer` — stands down while `avatarSending()`. Background changes are
-saved but not applied; the camera flip is disabled.
+saved but not applied, the self tile's background button is hidden, and the
+camera flip is disabled.
 
 **Receiver** (`handleAvatarFrame()`). The first frame from a peer creates a
 `FaceAvatar.createRenderer()`; its canvas's captured stream is what
@@ -109,8 +119,8 @@ the same on every screen.
 - **One hop through the host** for every frame between two non-hosts, and
   head-of-line blocking on loss. An unreliable, unordered channel per pair would
   suit this traffic better.
-- **No mode switch mid-call**: changing `avatar-mode` takes effect the next time
-  the camera starts. No Settings UI, no translations.
+- **Switching mode restarts the camera** — peers see the tile drop and return,
+  as for Full HD.
 - **Untested on real devices**: tracking quality, CPU/battery on phones, Safari
   and WKWebView (`captureStream` on a 2D canvas), and left/right of the
   blendshapes against a real face (the code assumes MediaPipe's "Left" is the
@@ -125,5 +135,7 @@ the same on every screen.
 input), `poseFromMatrix`, the renderer (live track, sequence ordering, that the
 picture changes with jaw, yaw and blink), and `main.js`'s wiring (tile from
 frames, `video-stop`, staleness, the host's relay and rate limit, avatar mode
-publishing no video, the fallback to video). One test loads the real runtime and
+publishing no video, a failed start turning the camera off, the solo
+self-view and its captions), the Settings switch in both documents, the restart
+on a change (direct and through `storage`) and the Preview. One test loads the real runtime and
 model on a faceless canvas camera; it is skipped when they are not staged.

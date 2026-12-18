@@ -307,7 +307,7 @@ test.describe('main.js wiring', () => {
     expect(out.after).toEqual({ active: false, sending: false, stopped: true, rawEnded: 'ended', selfEnded: 'ended', stops: 1 });
   });
 
-  test('avatar mode falls back to video when tracking cannot start', async ({ page }) => {
+  test('avatar mode never falls back to video: a failed start turns the camera off', async ({ page }) => {
     await page.goto('/?avatar=1');
     await seedRoom(page, { selfId: 'self', hostId: 'host-1', connections: [{ id: 'host-1' }] });
     const out = await page.evaluate(async () => {
@@ -318,12 +318,122 @@ test.describe('main.js wiring', () => {
       FaceAvatar.startTracker = () => ({ ready: Promise.reject(new Error('no model')), stop() {}, stats() { return {}; } });
       let published = 0;
       window.publishLocalTrack = async () => { published++; };
+      const toasts = [];
+      window.showCopyToast = (m) => toasts.push(m);
       await startVideoShare();
-      const res = { active: localVideoActive, sending: avatarSending(), raw: localVideoStream === raw || localVideoStream._effectsOriginal === raw, published };
+      // The avatar shows at once, before tracking has had its say.
+      const atOnce = { active: localVideoActive, sending: avatarSending() };
+      await new Promise((r) => setTimeout(r, 20));
+      return { atOnce, active: localVideoActive, sending: avatarSending(), published, rawEnded: raw.getVideoTracks()[0].readyState, toasts };
+    });
+    expect(out.atOnce).toEqual({ active: true, sending: true });
+    expect(out).toMatchObject({ active: false, sending: false, published: 0, rawEnded: 'ended' });
+    expect(out.toasts).toEqual(['Your avatar could not start, so your camera stays off.']);
+  });
+
+  test('a solo user sees their own avatar at once, captioned while it loads and while no face is found', async ({ page }) => {
+    await page.goto('/?avatar=1');
+    await seedRoom(page, { selfId: 'self', isHost: true, connections: [] });
+    const out = await page.evaluate(async () => {
+      const cam = document.createElement('canvas');
+      cam.width = 64; cam.height = 48;
+      navigator.mediaDevices.getUserMedia = async () => cam.captureStream(10);
+      let release;
+      FaceAvatar.startTracker = () => ({ ready: new Promise((r) => { release = r; }), stop() {}, stats() { return {}; } });
+      showScreen('room');
+      await startVideoShare();
+      updateVideoStage();
+      const tile = document.querySelector('#video-stage .video-tile-self.video-tile-camera');
+      const video = tile && tile.querySelector('video');
+      const loading = _avatarSend.renderer.caption();
+      release(true);
+      await new Promise((r) => setTimeout(r, 0));
+      const searching = _avatarSend.renderer.caption();
+      const bg = tile && tile.querySelector('.video-tile-bg');
+      const res = { tile: !!tile, showsAvatar: !!video && video.srcObject === localVideoStream && localVideoStream === _avatarSend.stream,
+        loading, searching, bgAvailable: !!bg && bg.classList.contains('available') };
       stopVideoShare();
       return res;
     });
-    expect(out).toEqual({ active: true, sending: false, raw: true, published: 1 });
+    expect(out).toEqual({ tile: true, showsAvatar: true, loading: 'Loading your avatar…', searching: 'Looking for your face…', bgAvailable: false });
+  });
+});
+
+test.describe('Settings → Video → Avatar camera', () => {
+  test('the switch stores the mode, and a live camera restarts into it', async ({ page }) => {
+    await seedRoom(page, { selfId: 'self', hostId: 'host-1', connections: [{ id: 'host-1' }] });
+    const out = await page.evaluate(async () => {
+      const btn = document.getElementById('btn-avatar-mode');
+      const before = { exists: !!btn, checked: btn && btn.getAttribute('aria-checked'), card: !document.getElementById('settings-avatar-card').classList.contains('hidden') };
+      const cam = document.createElement('canvas');
+      cam.width = 64; cam.height = 48;
+      navigator.mediaDevices.getUserMedia = async () => cam.captureStream(10);
+      FaceAvatar.startTracker = () => ({ ready: Promise.resolve(true), stop() {}, stats() { return {}; } });
+      window.publishLocalTrack = async () => {};
+      await startVideoShare();
+      const wasAvatar = avatarSending();
+      btn.click();
+      await new Promise((r) => setTimeout(r, 50));
+      const on = { key: localStorage.getItem('avatar-mode'), checked: btn.getAttribute('aria-checked'), active: localVideoActive, avatar: avatarSending() };
+      btn.click();
+      await new Promise((r) => setTimeout(r, 50));
+      const off = { key: localStorage.getItem('avatar-mode'), active: localVideoActive, avatar: avatarSending() };
+      stopVideoShare();
+      return { before, wasAvatar, on, off };
+    });
+    expect(out.before).toEqual({ exists: true, checked: 'false', card: true });
+    expect(out.wasAvatar).toBe(false);
+    expect(out.on).toEqual({ key: '1', checked: 'true', active: true, avatar: true });
+    expect(out.off).toEqual({ key: null, active: true, avatar: false });
+  });
+
+  test('a change made in the preferences window reaches the camera through storage', async ({ page }) => {
+    await seedRoom(page, { selfId: 'self', hostId: 'host-1', connections: [{ id: 'host-1' }] });
+    const out = await page.evaluate(async () => {
+      const cam = document.createElement('canvas');
+      cam.width = 64; cam.height = 48;
+      navigator.mediaDevices.getUserMedia = async () => cam.captureStream(10);
+      FaceAvatar.startTracker = () => ({ ready: Promise.resolve(true), stop() {}, stats() { return {}; } });
+      window.publishLocalTrack = async () => {};
+      await startVideoShare();
+      localStorage.setItem('avatar-mode', '1');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'avatar-mode', newValue: '1' }));
+      await new Promise((r) => setTimeout(r, 50));
+      const res = { active: localVideoActive, avatar: avatarSending() };
+      stopVideoShare();
+      return res;
+    });
+    expect(out).toEqual({ active: true, avatar: true });
+  });
+
+  test('the preferences window draws the same switch and stores the same key', async ({ page }) => {
+    await page.goto('/settings.html');
+    const out = await page.evaluate(() => {
+      const btn = document.getElementById('btn-avatar-mode');
+      const before = btn && btn.getAttribute('aria-checked');
+      btn.click();
+      return { before, after: btn.getAttribute('aria-checked'), key: localStorage.getItem('avatar-mode'),
+        card: !document.getElementById('settings-avatar-card').classList.contains('hidden') };
+    });
+    expect(out).toEqual({ before: 'false', after: 'true', key: '1', card: true });
+  });
+
+  test('Preview shows your avatar outside a call', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('avatar-mode', '1'));
+    await page.goto('/');
+    const out = await page.evaluate(async () => {
+      const cam = document.createElement('canvas');
+      cam.width = 64; cam.height = 48;
+      const raw = cam.captureStream(10);
+      navigator.mediaDevices.getUserMedia = async () => raw;
+      FaceAvatar.startTracker = () => ({ ready: Promise.resolve(true), stop() {}, stats() { return {}; } });
+      await startCameraPreview();
+      const video = document.getElementById('camera-preview-video');
+      const during = { avatar: !!_cameraPreviewAvatar, shown: video.srcObject === _cameraPreviewAvatar.stream, notRaw: video.srcObject !== raw };
+      stopCameraPreview();
+      return { during, rawEnded: raw.getVideoTracks()[0].readyState, cleared: _cameraPreviewAvatar === null };
+    });
+    expect(out).toEqual({ during: { avatar: true, shown: true, notRaw: true }, rawEnded: 'ended', cleared: true });
   });
 });
 

@@ -10716,6 +10716,25 @@ async function onFullHDChanged() {
   }
 }
 
+// Avatar mode flipped (here or in the preferences window): a running camera
+// restarts the way Full HD does, so it comes back in the new mode; a running
+// Settings preview follows too.
+async function onAvatarModeChanged() {
+  if (_avatarToggle) _avatarToggle.sync();
+  if (_cameraPreviewStream) {
+    try { await startCameraPreview(); } catch (e) { stopCameraPreview(); }
+  }
+  if (!localVideoActive || _fullHDRestarting) return;
+  _fullHDRestarting = true;
+  try {
+    stopVideoShare();
+    await startVideoShare();
+  } finally {
+    _fullHDRestarting = false;
+  }
+}
+var _avatarToggle = null;
+
 // Which way the phone's camera is pointing. Session state, never persisted —
 // like the audio route, every call starts on the front camera.
 var _cameraFacing = 'user';
@@ -11988,7 +12007,10 @@ async function toggleEchoTest() {
   }
 }
 
+var _cameraPreviewAvatar = null;
+
 function stopCameraPreview() {
+  if (_cameraPreviewAvatar) { _cameraPreviewAvatar.stop(); _cameraPreviewAvatar = null; }
   if (_cameraPreviewStream) {
     stopStreamTracks(_cameraPreviewStream);
     _cameraPreviewStream = null;
@@ -12009,10 +12031,19 @@ async function startCameraPreview() {
     video: selectedCameraConstraints(),
     audio: false
   });
-  // Show the preview through the chosen background, so the picker in Settings
-  // means something outside a call. Not while sharing, though: there is one
-  // pipeline, and stealing it would blank the call's outgoing video.
-  _cameraPreviewStream = localVideoActive ? rawPreview : await maybeApplyVideoEffects(rawPreview);
+  // In avatar mode the preview is your avatar: the one place to see it on your
+  // own, outside a call.
+  if (avatarModeEnabled() && typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
+    _cameraPreviewAvatar = FaceAvatar.startSelfView(rawPreview, avatarSelfViewOpts({ seed: (peer && peer.id) || 'preview' }));
+    _cameraPreviewAvatar.ready.catch(function() {}); // the caption says so
+    _cameraPreviewStream = _cameraPreviewAvatar.stream;
+    _cameraPreviewStream._effectsOriginal = rawPreview;
+  } else {
+    // Show the preview through the chosen background, so the picker in Settings
+    // means something outside a call. Not while sharing, though: there is one
+    // pipeline, and stealing it would blank the call's outgoing video.
+    _cameraPreviewStream = localVideoActive ? rawPreview : await maybeApplyVideoEffects(rawPreview);
+  }
   var video = document.getElementById('camera-preview-video');
   if (video) {
     video.srcObject = _cameraPreviewStream;
@@ -12907,7 +12938,8 @@ function _syncVideoTile(el, tile) {
     var bg = el.querySelector('.video-tile-bg');
     if (bg) {
       var mode = videoBackgroundMode();
-      bg.classList.toggle('available', videoEffectsAvailable());
+      // An avatar has no picture to put a background behind.
+      bg.classList.toggle('available', videoEffectsAvailable() && !avatarSending());
       bg.classList.toggle('is-on', mode !== 'off');
       bg.title = mode === 'off' ? tr('js.change_your_background', 'Change your background') : tr('js.background_on', 'Background: on');
       bg.setAttribute('aria-label', bg.title);
@@ -14874,17 +14906,20 @@ async function startVideoShare() {
     showCopyToast(cameraAccessHint(e));
     return;
   }
-  // Avatar mode (prototype): no video goes out at all, only face frames. When
-  // tracking cannot start, fall through and share the camera as video.
+  // Avatar mode: no video goes out at all, only face frames — and never video
+  // as a fallback (see startAvatarSend).
   if (avatarModeEnabled()) {
-    var avatarStream = await startAvatarSend(rawStream);
-    if (avatarStream) {
-      localVideoStream = avatarStream;
-      localVideoActive = true;
-      updateVideoModeUI();
-      devLog('[Avatar] camera on as an avatar: face frames, no video');
+    var avatarStream = startAvatarSend(rawStream);
+    if (!avatarStream) {
+      rawStream.getTracks().forEach(function(t) { t.stop(); });
+      showCopyToast(tr('js.avatar_unavailable_camera_off', 'Your avatar could not start, so your camera stays off.'));
       return;
     }
+    localVideoStream = avatarStream;
+    localVideoActive = true;
+    updateVideoModeUI();
+    devLog('[Avatar] camera on as an avatar: face frames, no video');
+    return;
   }
   // Wrap before publishing, so peers only ever see the composited track and
   // nobody catches a frame of the unprocessed room.
@@ -15800,6 +15835,16 @@ function initVideoBackgroundUI() {
     var fhdCard = document.getElementById('settings-fullhd-card');
     if (fhdCard) fhdCard.classList.remove('hidden');
     VideoEffects.onFullHDChange(onFullHDChanged);
+  }
+  // Avatar camera: wherever a face can be tracked here.
+  if (typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
+    _avatarToggle = FaceAvatar.renderModeToggle(
+      document.getElementById('settings-avatar'),
+      { id: 'btn-avatar-mode', label: tr('ui.avatar_camera', 'Avatar camera'),
+        title: 'Send a cartoon head that follows your face instead of your picture' });
+    var avatarCard = document.getElementById('settings-avatar-card');
+    if (avatarCard) avatarCard.classList.remove('hidden');
+    FaceAvatar.onModeChange(onAvatarModeChanged);
   }
   _videoBgReference = VideoEffects.renderReference(
     document.getElementById('settings-bg-reference'),
@@ -17908,46 +17953,56 @@ var _avatarStaleTimer = null;
 
 function avatarModeEnabled() {
   if (_avatarModeFromUrl) return true;
+  if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readMode();
   try { return localStorage.getItem(AVATAR_MODE_KEY) === '1'; } catch (_) { return false; }
+}
+
+function avatarSelfViewOpts(extra) {
+  return Object.assign({
+    loadingText: tr('js.avatar_loading', 'Loading your avatar…'),
+    searchingText: tr('js.avatar_looking_for_your_face', 'Looking for your face…'),
+    failedText: tr('js.avatar_unavailable', 'Avatar unavailable')
+  }, extra || {});
 }
 
 function avatarSending() { return !!_avatarSend; }
 
-// Sender. Resolves the stream to use as localVideoStream — our own avatar, so
-// the self tile shows what the room sees (drawn unmirrored: the self tile's CSS
-// mirrors it, as it does the camera) — or null when tracking
-// cannot start (no runtime, no model, no captureStream): the caller then shares
-// the camera as plain video.
-async function startAvatarSend(rawStream) {
+// Sender. Returns the stream to use as localVideoStream at once — our own
+// avatar, so the self tile shows what the room sees from the first instant
+// ("Loading your avatar…" while the runtime and model arrive; drawn unmirrored
+// with a mirrored caption, since the self tile's CSS mirrors it) — or null when
+// this device cannot draw one at all. If tracking then fails to start, the
+// camera is switched OFF (avatarTrackingFailed), never sent as video instead:
+// someone who chose an avatar may well have chosen it not to show their face.
+function startAvatarSend(rawStream) {
   if (typeof FaceAvatar === 'undefined' || !FaceAvatar.isSupported()) return null;
-  var renderer = FaceAvatar.createRenderer({ seed: (peer && peer.id) || '' });
-  if (!renderer.stream) { renderer.destroy(); return null; }
-  var tracker = FaceAvatar.startTracker(rawStream, function(encoded, frame) {
-    renderer.push(frame);
-    sendAvatarFrame(encoded);
-  });
-  try {
-    await tracker.ready;
-  } catch (e) {
-    devLog('[Avatar] tracking unavailable, sharing the camera as video: ' + (e && e.message ? e.message : e), 'warn');
-    tracker.stop();
-    renderer.destroy();
-    return null;
-  }
-  _avatarSend = { tracker: tracker, renderer: renderer, startedAt: Date.now() };
-  var out = renderer.stream;
+  var session = FaceAvatar.startSelfView(rawStream, avatarSelfViewOpts({
+    seed: (peer && peer.id) || '',
+    captionMirrored: true,
+    onFrame: function(encoded) { sendAvatarFrame(encoded); }
+  }));
+  if (!session.stream) { session.stop(); return null; }
+  _avatarSend = session;
+  session.ready.catch(function(e) { avatarTrackingFailed(session, e); });
+  var out = session.stream;
   // stopStreamTracks() releases the real camera through this, as it does for
   // an effects pipeline.
   out._effectsOriginal = rawStream;
   return out;
 }
 
+function avatarTrackingFailed(session, err) {
+  if (_avatarSend !== session) return; // stopped meanwhile: nothing to undo
+  devLog('[Avatar] tracking unavailable, camera off: ' + (err && err.message ? err.message : err), 'warn');
+  showCopyToast(tr('js.avatar_unavailable_camera_off', 'Your avatar could not start, so your camera stays off.'));
+  stopVideoShare();
+}
+
 function stopAvatarSend() {
   var s = _avatarSend;
   if (!s) return;
   _avatarSend = null;
-  s.tracker.stop();
-  s.renderer.destroy();
+  s.stop();
 }
 
 function sendAvatarFrame(encoded) {
@@ -22342,8 +22397,14 @@ window.addEventListener('DOMContentLoaded', function() {
                           NETWORK_USAGE_REQUEST_KEY, VIDEO_BACKGROUND_STORAGE_KEY,
                           VIDEO_BLUR_STRENGTH_KEY, VIDEO_EDGE_SHARPNESS_KEY,
                           VIDEO_DETECTION_QUALITY_KEY, VIDEO_LIGHT_ADAPT_KEY,
-                          VIDEO_REFERENCE_KEY, VIDEO_SUBJECT_ONLY_KEY, VIDEO_FULLHD_KEY];
+                          VIDEO_REFERENCE_KEY, VIDEO_SUBJECT_ONLY_KEY, VIDEO_FULLHD_KEY,
+                          AVATAR_MODE_KEY];
     if (relevantKeys.indexOf(e.key) === -1) return;
+    if (e.key === AVATAR_MODE_KEY) {
+      // Avatar mode, flipped in the preferences window: this window holds the camera.
+      onAvatarModeChanged();
+      return;
+    }
     if (e.key === VIDEO_FULLHD_KEY) {
       // Full HD, flipped in the preferences window: a new capture size, which
       // only this window (it holds the camera) can do.
