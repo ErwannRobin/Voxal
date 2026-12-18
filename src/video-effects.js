@@ -1804,6 +1804,8 @@ var VideoEffects = (function () {
       report('ready', 1, 1);
       return {
         ImageSegmenter: r[0].ImageSegmenter,
+        // The avatar camera (face-avatar.js) shares this runtime.
+        FaceLandmarker: r[0].FaceLandmarker,
         fileset: { wasmLoaderPath: versioned(base + WASM_LOADER), wasmBinaryPath: r[1] }
       };
     }, function (err) {
@@ -10731,6 +10733,10 @@ var VideoEffects = (function () {
     writeMode: writeMode,
     warmup: warmup,
     onLoadProgress: onLoadProgress,
+    // The MediaPipe vision runtime itself, and where its assets are served
+    // from — for face-avatar.js, which tracks faces on the same runtime.
+    loadVisionRuntime: loadRuntime,
+    visionAssetBase: runtimeBase,
     // Test hook: drives the progress reporter without a 12 MB fetch.
     _reportForTest: report,
     // Test hook: the blur/feather kernel. A pass that does not sum to 1 dims

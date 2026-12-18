@@ -92,6 +92,12 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
+ *   avatar-frame { peerId, f }                  peer -> host; host relays to all others with peerId =
+ *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
+ *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
+ *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
+ *                  draws the head itself. A `video-stop` or AVATAR_STALE_MS of silence ends it. An
+ *                  older host drops the message, so nobody sees the avatar through it.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -12596,7 +12602,7 @@ function videoStageTiles() {
   // arrived: a peer keying its camera for us is drawn through our own cut-out
   // (displayVideoStreamFor), and conn.remoteVideoStream stays the raw stream.
   connections.forEach(function(conn, peerId) {
-    if (!conn || !conn.videoActive) return;
+    if (!conn || !(conn.videoActive || _avatarReceivers.has(peerId))) return;
     tiles.push({
       key: 'camera:' + peerId,
       peerId: peerId,
@@ -14868,6 +14874,18 @@ async function startVideoShare() {
     showCopyToast(cameraAccessHint(e));
     return;
   }
+  // Avatar mode (prototype): no video goes out at all, only face frames. When
+  // tracking cannot start, fall through and share the camera as video.
+  if (avatarModeEnabled()) {
+    var avatarStream = await startAvatarSend(rawStream);
+    if (avatarStream) {
+      localVideoStream = avatarStream;
+      localVideoActive = true;
+      updateVideoModeUI();
+      devLog('[Avatar] camera on as an avatar: face frames, no video');
+      return;
+    }
+  }
   // Wrap before publishing, so peers only ever see the composited track and
   // nobody catches a frame of the unprocessed room.
   localVideoStream = await maybeApplyVideoEffects(rawStream);
@@ -14889,6 +14907,7 @@ async function startVideoShare() {
 
 function stopVideoShare() {
   if (!localVideoActive && !localVideoStream) return;
+  stopAvatarSend();
   // Synchronous, keyed camera or not: the calls close first, so no sender is
   // left on a track that stopStreamTracks() is about to end, and nothing here
   // needs a replaceTrack to wait for.
@@ -14957,6 +14976,7 @@ function localVideoSenderTargets() {
 
 async function flipCamera() {
   if (!localVideoActive || _cameraFlipInFlight) return;
+  if (avatarSending()) return; // prototype: the avatar keeps the camera it started on
   _cameraFlipInFlight = true;
   var previousFacing = _cameraFacing;
   var oldStream = localVideoStream;
@@ -15909,6 +15929,9 @@ async function applyVideoBackground(mode) {
   mode = VideoEffects.normalizeMode(mode);
   VideoEffects.writeMode(mode);
   syncVideoBackgroundControls();
+  // An avatar camera has no picture to put a background behind; the choice is
+  // saved for the next time the camera goes out as video.
+  if (avatarSending()) return;
 
   // Not sharing. The preference is all that needs to change, unless the
   // settings preview happens to be running the pipeline — then keep it in step
@@ -16214,6 +16237,7 @@ function reconcileVideoTopology() {
     var active = kind === 'video' ? localVideoActive : localScreenActive;
     var stream = kind === 'video' ? localVideoStream : localScreenStream;
     if (!active || !stream) return;
+    if (kind === 'video' && avatarSending()) return;
     if (_topologyReconcileInFlight[kind]) return;
     var next = decideVideoTopology(kind);
     var current = _localVideoTopology[kind];
@@ -16309,6 +16333,7 @@ function announceLocalTrackTopology(kind, topology, providerRef) {
 // and only once that receiver has acked this very call.
 function p2pPublishVideo(peerId, c, stream) {
   if (!peer || peerId === peer.id) return;
+  if (avatarSending()) return; // an avatar camera publishes no video, to anybody
   var videoCall = peer.call(peerId, stream, { metadata: { type: 'video' } });
   if (!videoCall) return;
   tuneVideoCall(videoCall, 'camera');
@@ -17776,6 +17801,7 @@ function sweepKeyedSfuPulls() {
 function reconcileKeyedReceivers() {
   if (!inRoom) {
     if (_keyedReceivers.size || _keyedProbes.size) resetKeyedReceivers();
+    if (_avatarReceivers.size) resetAvatarReceivers();
     return;
   }
   sweepKeyedSfuPulls();
@@ -17851,11 +17877,176 @@ function keyedFrameSeenRecently(peerId) {
   return last > 0 && performance.now() - last < KEYED_PLACEHOLDER_MS;
 }
 
+// --- Avatar camera (PROTOTYPE; docs/avatar-camera.md) ------------------------
+//
+// With avatar mode on, turning the camera on publishes no video at all. The
+// camera feeds FaceAvatar's tracker on this device, and what goes out is one
+// 70-byte frame of blendshapes and head pose, ~24 times a second, on the data
+// channel (`avatar-frame`, relayed by the host like any other message). Each
+// receiver draws the head itself, on a 2D canvas whose captured stream is what
+// that peer's camera tile shows (displayVideoStreamFor).
+//
+// None of the video signaling is involved: no `video-offer`, no MediaConnection,
+// no SFU publish, and conn.videoActive is never set for an avatar — a receiver
+// knows one by its frames alone, so late joiners and host migrations need
+// nothing. A `video-stop` (sent by stopVideoShare as for any camera) or
+// AVATAR_STALE_MS without a frame ends it.
+//
+// Opt-in while it is a prototype: localStorage['avatar-mode'] = '1', or
+// ?avatar=1 for this page load only (a URL parameter never writes a Settings key).
+var AVATAR_MODE_KEY = 'avatar-mode';
+var AVATAR_STALE_MS = 3000;
+var AVATAR_RELAY_MAX_PER_S = 32;
+var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host relays without FaceAvatar
+var _avatarModeFromUrl = (function() {
+  try { return new URLSearchParams(location.search).get('avatar') === '1'; } catch (_) { return false; }
+})();
+var _avatarSend = null;                // { tracker, renderer, startedAt }
+var _avatarReceivers = new Map();      // peerId -> { renderer }
+var _avatarRelayRate = new Map();      // host: sourceId -> { second, count }
+var _avatarStaleTimer = null;
+
+function avatarModeEnabled() {
+  if (_avatarModeFromUrl) return true;
+  try { return localStorage.getItem(AVATAR_MODE_KEY) === '1'; } catch (_) { return false; }
+}
+
+function avatarSending() { return !!_avatarSend; }
+
+// Sender. Resolves the stream to use as localVideoStream — our own avatar, so
+// the self tile shows what the room sees (drawn unmirrored: the self tile's CSS
+// mirrors it, as it does the camera) — or null when tracking
+// cannot start (no runtime, no model, no captureStream): the caller then shares
+// the camera as plain video.
+async function startAvatarSend(rawStream) {
+  if (typeof FaceAvatar === 'undefined' || !FaceAvatar.isSupported()) return null;
+  var renderer = FaceAvatar.createRenderer({ seed: (peer && peer.id) || '' });
+  if (!renderer.stream) { renderer.destroy(); return null; }
+  var tracker = FaceAvatar.startTracker(rawStream, function(encoded, frame) {
+    renderer.push(frame);
+    sendAvatarFrame(encoded);
+  });
+  try {
+    await tracker.ready;
+  } catch (e) {
+    devLog('[Avatar] tracking unavailable, sharing the camera as video: ' + (e && e.message ? e.message : e), 'warn');
+    tracker.stop();
+    renderer.destroy();
+    return null;
+  }
+  _avatarSend = { tracker: tracker, renderer: renderer, startedAt: Date.now() };
+  var out = renderer.stream;
+  // stopStreamTracks() releases the real camera through this, as it does for
+  // an effects pipeline.
+  out._effectsOriginal = rawStream;
+  return out;
+}
+
+function stopAvatarSend() {
+  var s = _avatarSend;
+  if (!s) return;
+  _avatarSend = null;
+  s.tracker.stop();
+  s.renderer.destroy();
+}
+
+function sendAvatarFrame(encoded) {
+  if (!peer || !inRoom) return;
+  var msg = { type: 'avatar-frame', peerId: peer.id, f: encoded };
+  if (isHost) {
+    connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
+  } else {
+    var hc = connections.get(roomCode);
+    if (hc && hc.data) sendDataIfOpen(hc.data, msg);
+  }
+}
+
+// What the avatar costs on the wire, for the console and the PR's numbers:
+// payload only (the frame), and an estimate of what the data channel adds.
+function avatarStats() {
+  if (!_avatarSend) return null;
+  var st = _avatarSend.tracker.stats();
+  var secs = Math.max(0.001, (performance.now() - st.startedAt) / 1000);
+  var fps = st.frames / secs;
+  return {
+    fps: Math.round(fps * 10) / 10,
+    targetHz: st.hz,
+    detectMs: Math.round(st.detectMs * 10) / 10,
+    payloadKbps: Math.round(fps * st.bytes / Math.max(1, st.frames) * 8 / 100) / 10,
+    // base64 + the JSON envelope ({type, peerId, f}) ≈ 170 bytes a frame.
+    wireKbpsApprox: Math.round(fps * 170 * 8 / 100) / 10
+  };
+}
+
+// Host: a joiner's frame. Relayed under the connection it came in on — a peer
+// only ever speaks for itself — and rate-limited per source, since a frame
+// costs every receiver a decode and a redraw.
+function relayAvatarFrameAtHost(sourceId, f) {
+  if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
+  var sec = Math.floor(Date.now() / 1000);
+  var r = _avatarRelayRate.get(sourceId);
+  if (!r || r.second !== sec) { r = { second: sec, count: 0 }; _avatarRelayRate.set(sourceId, r); }
+  if (++r.count > AVATAR_RELAY_MAX_PER_S) return;
+  var msg = { type: 'avatar-frame', peerId: sourceId, f: f };
+  connections.forEach(function(c, id) {
+    if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
+  });
+  handleAvatarFrame(sourceId, f); // the host watches too
+}
+
+// Receiver: the first frame from a peer creates its avatar; every later one
+// moves it.
+function handleAvatarFrame(peerId, f) {
+  if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
+  if (!connections.get(peerId)) return;
+  var frame = FaceAvatar.decodeFrame(f);
+  if (!frame) return;
+  var entry = _avatarReceivers.get(peerId);
+  if (entry) { entry.renderer.push(frame); return; }
+  var renderer = FaceAvatar.createRenderer({ seed: peerId });
+  if (!renderer.stream) { renderer.destroy(); return; }
+  renderer.push(frame);
+  _avatarReceivers.set(peerId, { renderer: renderer });
+  armAvatarStaleCheck();
+  scheduleStageRelayout();
+  updatePeerList();
+}
+
+function dropAvatarReceiver(peerId) {
+  var entry = _avatarReceivers.get(peerId);
+  if (!entry) return;
+  _avatarReceivers.delete(peerId);
+  entry.renderer.destroy();
+  var conn = connections.get(peerId);
+  if (_videoViewerPeerId === peerId && !(conn && conn.remoteVideoStream)) closeVideoViewer();
+  scheduleStageRelayout();
+  updatePeerList();
+}
+
+function resetAvatarReceivers() {
+  Array.from(_avatarReceivers.keys()).forEach(dropAvatarReceiver);
+  if (_avatarStaleTimer) { clearInterval(_avatarStaleTimer); _avatarStaleTimer = null; }
+}
+
+function armAvatarStaleCheck() {
+  if (_avatarStaleTimer) return;
+  _avatarStaleTimer = setInterval(function() {
+    var now = performance.now();
+    _avatarReceivers.forEach(function(entry, peerId) {
+      if (now - entry.renderer.lastAt() > AVATAR_STALE_MS || !connections.get(peerId)) dropAvatarReceiver(peerId);
+    });
+    if (!_avatarReceivers.size) { clearInterval(_avatarStaleTimer); _avatarStaleTimer = null; }
+  }, 1000);
+}
+
 // What a remote camera tile (and the camera viewer) shows. A live cut-out once
 // it is ready, and while it is closing; no picture at all while keyed frames
 // are arriving with nothing to cut them out (a frame of green is the one thing
 // never to show); otherwise the stream as it arrived.
 function displayVideoStreamFor(peerId, conn) {
+  // An avatar camera has no stream of its own: we draw it here.
+  var avatar = _avatarReceivers.get(peerId);
+  if (avatar) return avatar.renderer.stream;
   var raw = (conn && conn.remoteVideoStream) || null;
   var entry = _keyedReceivers.get(peerId);
   if (entry && (entry.state === 'ready' || entry.state === 'closing') && keyedHandleAlive(entry.handle) &&
@@ -17873,7 +18064,7 @@ function syncVideoViewerStream() {
   var vid = document.getElementById('video-viewer-element');
   if (!panel || !vid || panel.classList.contains('hidden')) return;
   var conn = connections.get(_videoViewerPeerId);
-  if (!conn || !conn.remoteVideoStream) return;
+  if (!conn || !(conn.remoteVideoStream || _avatarReceivers.has(_videoViewerPeerId))) return;
   var s = displayVideoStreamFor(_videoViewerPeerId, conn);
   if (vid.srcObject !== s) vid.srcObject = s;
 }
@@ -17919,6 +18110,8 @@ function resetKeyedState() {
   _keyedSfuRetryAt = 0;
   _keyedSfuPullHold.clear();
   resetKeyedReceivers();
+  resetAvatarReceivers();
+  _avatarRelayRate.clear();
   _keyedFailures.clear();
   _keyedAcks.clear();
   _keyedOfferRate.clear();
@@ -18686,6 +18879,7 @@ function attachRemoteVideo(peerId, remoteStream) {
 }
 
 function detachRemoteVideo(peerId) {
+  dropAvatarReceiver(peerId);
   detachRemoteVideoTransport(peerId);
   var conn = connections.get(peerId);
   if (conn) conn.videoActive = false;
@@ -18714,7 +18908,7 @@ function markPeerVideoActive(peerId, active) {
 
 function openVideoViewer(peerId) {
   var conn = connections.get(peerId);
-  if (!conn || !conn.remoteVideoStream) return;
+  if (!conn || !(conn.remoteVideoStream || _avatarReceivers.has(peerId))) return;
   _videoViewerPeerId = peerId;
   _videoPopoutWindow = null;
 
@@ -19821,6 +20015,8 @@ function handleJoinerDataConnection(dataConn) {
     if (!isCurrentPeerDataConnection(joinerId, dataConn)) return;
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
+    // The one message that arrives ~24 times a second: out of the chain early.
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -19886,7 +20082,7 @@ function handleJoinerDataConnection(dataConn) {
       // it up on its own via peer-list's videoTopology:'sfu' (see the joiner-side
       // peer-list handler) instead of being called.
       var hostVideoIsSfu = _localVideoTopology.video && _localVideoTopology.video.mode === 'sfu';
-      if (localVideoActive && localVideoStream && !hostVideoIsSfu) {
+      if (localVideoActive && localVideoStream && !hostVideoIsSfu && !avatarSending()) {
         var videoCall = peer.call(joinerId, localVideoStream, { metadata: { type: 'video' } });
         if (videoCall) {
           tuneVideoCall(videoCall, 'camera');
@@ -20224,6 +20420,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;
@@ -20457,7 +20654,7 @@ function handleHostMessage(msg) {
     if (peer && msg.to === peer.id) noteKeyedAck(msg.peerId, msg);
   } else if (msg.type === 'video-call-peer') {
     // Host is telling us to call a newcomer with our video
-    if (localVideoActive && localVideoStream && msg.peerId) {
+    if (localVideoActive && localVideoStream && msg.peerId && !avatarSending()) {
       var vc = peer.call(msg.peerId, localVideoStream, { metadata: { type: 'video' } });
       if (vc) {
         tuneVideoCall(vc, 'camera');

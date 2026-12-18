@@ -1212,6 +1212,9 @@
     <script src="bgm-engine.js"></script>
     <script src="lab-engine.js"></script>
     <script src="video-effects.js"></script>
+    <!-- The avatar camera (prototype, docs/avatar-camera.md): borrows
+         video-effects.js's MediaPipe runtime, so it loads after it. -->
+    <script src="face-avatar.js"></script>
     <!-- The emoji picker's dataset (generated; see scripts/gen-emoji-data.mjs).
          Only index.html needs it — settings.html has no chat. -->
     <script src="emoji-data.js"></script>

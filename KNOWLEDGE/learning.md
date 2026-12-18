@@ -614,3 +614,10 @@ Design: `docs/video-effects.md`. Preview any scene/look headlessly with `make sc
 
 - **Capacitor 8 auto-registers only `packageClassList`** (npm plugins, rewritten by `cap sync`): a Swift plugin in the app target is never found on its own. Register it in `MainViewController.capacitorDidLoad()` (`bridge?.registerPluginInstance(...)`; the storyboard's initial controller is that subclass, `customModule="App"`).
 - **iOS Vision engine**: the Capacitor bridge is JSON, so send the frame as a base64 JPEG (`canvas.toDataURL`, ~25 KB) rather than RGBA (590 KB + base64); `VNImageRequestHandler(data:)` decodes it. Read `Capacitor.Plugins.VisionMask` at call time (OTA bundle on an old binary has none). Needs iOS 17.
+
+## Avatar camera (`src/face-avatar.js`, `docs/avatar-camera.md`)
+
+- **MediaPipe Face Landmarker reports 51 ARKit blendshapes (+ `_neutral`), not 52**: no `tongueOut`. Map by `categoryName`, never by index; the wire carries all 52 with `tongueOut` = 0.
+- **The first `detectForVideo` costs seconds** (2.4 s on SwiftShader: GPU program compile); steady state was ~12 ms. Leave it out of any rate-adaptation average or the tracker throttles itself to the floor on its first frame.
+- **The self camera tile is mirrored by CSS** (`.video-tile-self.video-tile-camera video { transform: scaleX(-1) }`): a self-view stream must be drawn unmirrored or it is mirrored twice.
+- **An avatar is not video signaling**: never set `conn.videoActive` for one (the host would put it in `peer-list` and peers would wait for a `MediaConnection`). The tile loop and `displayVideoStreamFor()` consult `_avatarReceivers` instead.

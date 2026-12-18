@@ -63,6 +63,8 @@ src/build-info.js
 # node_modules by `make seg-assets` (and by vercel.json on deploy). The model
 # and the preset artwork next to it ARE committed — they are small.
 src/assets/seg/vision_*
+# The avatar camera prototype's Face Landmarker model (`make face-assets`, 3.6 MB).
+src/assets/seg/face_landmarker.task
 
 # The matting evaluation's RVM engine (`make rvm-assets`): GPL-3.0 weights and
 # the ONNX Runtime they run on. Never committed; staged by vercel-build.sh into
