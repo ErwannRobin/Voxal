@@ -401,6 +401,13 @@
                 <video id="camera-preview-video" class="camera-preview hidden" autoplay playsinline muted></video>
               </div>
             </div>
+            <div id="settings-avatar-card" class="hidden">
+              <div class="settings-field settings-inline-toggle" style="margin-top:12px">
+                <label data-i18n="ui.avatar_camera" for="btn-avatar-mode" style="flex:1">Avatar camera</label>
+                <div id="settings-avatar"></div>
+              </div>
+              <p data-i18n="ui.avatar_camera_hint" class="settings-hint">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees a cartoon head that follows you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. Preview shows your avatar; switching restarts your camera.</p>
+            </div>
             <div class="settings-device-row">
               <div class="settings-device-head">
                 <label data-i18n="ui.background" id="settings-bg-label">Background</label>
@@ -1212,6 +1219,9 @@
     <script src="bgm-engine.js"></script>
     <script src="lab-engine.js"></script>
     <script src="video-effects.js"></script>
+    <!-- The avatar camera (prototype, docs/avatar-camera.md): borrows
+         video-effects.js's MediaPipe runtime, so it loads after it. -->
+    <script src="face-avatar.js"></script>
     <!-- The emoji picker's dataset (generated; see scripts/gen-emoji-data.mjs).
          Only index.html needs it — settings.html has no chat. -->
     <script src="emoji-data.js"></script>

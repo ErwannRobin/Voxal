@@ -76,6 +76,7 @@ export default [
         VideoEffects: 'readonly', // src/video-effects.js
         VideoScenes: 'readonly', // src/video-scenes.js
         DeviceTilt: 'readonly', // src/device-tilt.js
+        FaceAvatar: 'readonly', // src/face-avatar.js
         EMOJI_GROUPS: 'readonly', // src/emoji-data.js
         NET_USAGE_KINDS: 'readonly', // src/net-usage.js
         NET_USAGE_HISTORY_MAX: 'readonly',

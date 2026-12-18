@@ -13,6 +13,10 @@ set -e
 # devDependencies before running this).
 sh seg-assets.sh
 
+# The avatar camera prototype's Face Landmarker model (3.6 MB, sha256-pinned).
+# Never fatal: without it avatar mode shares the camera as video instead.
+sh scripts/face-fetch.sh || { rm -f src/assets/seg/face_landmarker.task; echo "⚠ Face Landmarker model unavailable; deploying without it"; }
+
 # The experimental matting engines (docs/matting-evaluation.md, docs/p3m-evaluation.md),
 # staged for EVALUATION so the diagnostic panel's "compare every engine live" can
 # run on a real device. They weigh ~355 MB, and every deployment is stored by

@@ -3,7 +3,7 @@
         coverage-api coverage-summary coverage-badge bench bench-app bench-audio bench-video \
         bench-report bench-publish bench-history \
         cap-sync cap-ios cap-android build-android docs release release-official release-core sync-version \
-        seg-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor
+        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor
 
 # Default target
 help:
@@ -18,6 +18,7 @@ help:
 	@echo "  build-debug  Build the Tauri desktop app (debug bundle — registers voxal:// scheme)"
 	@echo "  build-web    Bundle the web version into dist/"
 	@echo "  seg-assets   Stage the background-effects runtime into src/assets/seg"
+	@echo "  face-assets  Fetch the avatar camera's Face Landmarker model (prototype)"
 	@echo "  rvm-assets   Stage the EXPERIMENTAL RVM matting engine (GPL-3.0; local + web previews only) into src/assets/rvm"
 	@echo "  p3m-fetch    Download the EXPERIMENTAL P3M-Net engine (model + ONNX Runtime, sha256-pinned) into src/assets/p3m"
 	@echo "  p3m-assets   Convert P3M-Net from its official checkpoint yourself (needs PyTorch) into src/assets/p3m"
@@ -68,7 +69,7 @@ run: seg-assets
 	npm run tauri build -- --no-bundle
 	./src-tauri/target/release/voxal
 
-dev: seg-assets
+dev: seg-assets face-assets
 	npm run tauri dev
 
 # Build and run the debug .app bundle (registers voxal:// URL scheme).
@@ -176,6 +177,12 @@ three-vendor:
 seg-assets:
 	@sh seg-assets.sh
 
+# The avatar camera prototype's Face Landmarker model (3.6 MB, sha256-pinned,
+# gitignored) into src/assets/seg/. Never fatal for the targets that use it:
+# without it, avatar mode falls back to sharing the camera as video.
+face-assets:
+	@sh scripts/face-fetch.sh || echo "⚠ Face Landmarker model unavailable; avatar mode will share video instead"
+
 # The matting evaluation's RVM engine (docs/matting-evaluation.md). GPL-3.0
 # weights: staged for local benchmarking and for web PREVIEW deploys
 # (vercel-build.sh; previews only with PREVIEW_ENGINES=1, production only with RVM_ASSETS=1), gitignored, deleted before every
@@ -243,7 +250,7 @@ integration-footage:
 integration-bench: seg-assets
 	@node scripts/integration-bench.mjs $(ARGS)
 
-run-web: gen-build-info seg-assets
+run-web: gen-build-info seg-assets face-assets
 	@command -v npx >/dev/null 2>&1 || { echo "npx not found — install Node.js"; exit 1; }
 	@mkdir -p src/.well-known/appspecific
 	@[ -f .devtools-workspace-uuid ] || uuidgen > .devtools-workspace-uuid
@@ -268,7 +275,9 @@ cap-sync: gen-build-info
 	@# bundled — it is small and saves a round-trip. (The scenes are shaders:
 	@# there is no background artwork to ship at all.)
 	@rm -f ios/App/App/public/assets/seg/vision_* \
-	      android/app/src/main/assets/public/assets/seg/vision_*
+	      android/app/src/main/assets/public/assets/seg/vision_* \
+	      ios/App/App/public/assets/seg/face_landmarker.task \
+	      android/app/src/main/assets/public/assets/seg/face_landmarker.task
 	@rm -rf ios/App/App/public/assets/rvm android/app/src/main/assets/public/assets/rvm
 	@rm -rf ios/App/App/public/assets/p3m android/app/src/main/assets/public/assets/p3m
 	@rm -rf ios/App/App/public/assets/bgm android/app/src/main/assets/public/assets/bgm ios/App/App/public/assets/lab android/app/src/main/assets/public/assets/lab
