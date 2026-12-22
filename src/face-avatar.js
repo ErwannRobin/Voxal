@@ -361,6 +361,14 @@ var FaceAvatar = (function () {
 
   var _styled = new Set();   // applyStyle of every live renderer that follows the setting
 
+  // The finer skin and hair of the 3D head (avatar/gnm-shading.js): a prototype,
+  // off unless asked for by hand. Never written by the app.
+  function fineShading() {
+    try {
+      return new URLSearchParams(location.search).get('shading') === 'fine' || localStorage.getItem('avatar-shading') === 'fine';
+    } catch (e) { return false; }
+  }
+
   function createRenderer(opts) {
     opts = opts || {};
     var W = opts.width || 640, H = opts.height || 480;
@@ -397,7 +405,7 @@ var FaceAvatar = (function () {
     function loadHead3d(gen) {
       return import(new URL('avatar/gnm-head.js', document.baseURI).href).then(function (mod) {
         if (destroyed || gen !== styleGen) return null;
-        return mod.createHead({ seed: hash(opts.seed), skin: pal.skin, hair: pal.hair, shirt: pal.shirt, shapeNames: BLENDSHAPES });
+        return mod.createHead({ seed: hash(opts.seed), skin: pal.skin, hair: pal.hair, shirt: pal.shirt, shapeNames: BLENDSHAPES, fine: fineShading() });
       }).then(function (head) {
         if (!head) return false;
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }

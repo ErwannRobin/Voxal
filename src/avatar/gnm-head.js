@@ -16,6 +16,7 @@
 // sparse (7% of the vertices), so a frame is a few tens of thousands of
 // additions, where 64 dense targets would be a texture of tens of megabytes.
 import * as THREE from '../assets/three/three.min.js';
+import { fineMaterials } from './gnm-shading.js';
 
 const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, CLOTH = 11;
 const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
@@ -152,7 +153,21 @@ export function lookFor(seed) {
   return { identity, hair: Math.floor(r() * HAIR_STYLES), eyes: EYE_COLORS[Math.floor(r() * EYE_COLORS.length)] };
 }
 
-// opts: { seed: uint32, skin, hair, shirt: '#rrggbb' }
+// Adds each triangle's normal, weighted by its area, to its corners.
+function addNormals(pos, nor, index, s, k) {
+  for (let i = s; i < s + k; i += 3) {
+    const A = index[i] * 3, B = index[i + 1] * 3, C = index[i + 2] * 3;
+    const ux = pos[B] - pos[A], uy = pos[B + 1] - pos[A + 1], uz = pos[B + 2] - pos[A + 2];
+    const wx = pos[C] - pos[A], wy = pos[C + 1] - pos[A + 1], wz = pos[C + 2] - pos[A + 2];
+    const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    nor[A] += nx; nor[A + 1] += ny; nor[A + 2] += nz;
+    nor[B] += nx; nor[B + 1] += ny; nor[B + 2] += nz;
+    nor[C] += nx; nor[C + 1] += ny; nor[C + 2] += nz;
+  }
+}
+
+// opts: { seed: uint32, skin, hair, shirt: '#rrggbb', fine: the finer skin and
+// hair of gnm-shading.js }
 // → { draw(ctx, w, h, state) → boolean, dispose() }
 export async function createHead(opts) {
   const m = await load();
@@ -222,7 +237,19 @@ export async function createHead(opts) {
     hair: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }),
     top: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
   };
-  const drawn = [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', 'hair'], ['hair', 'hair'], ['shirt', 'top']];
+  const fine = opts.fine ? fineMaterials(look.hair) : null;
+  if (fine) {
+    materials.skin.dispose(); materials.hair.dispose();
+    Object.assign(materials, { skin: fine.skin, hair: fine.hair, brows: fine.brows });
+    // The template at rest, not this peer's face: the detail sits at the same
+    // places (nose, ears, lips) whatever the identity.
+    const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mask = new Uint8Array(n * 2);
+    for (let i = 0; i < rest.length; i++) rest[i] = a.position[i] * m.positionScale;
+    addNormals(rest, restN, a.index, 0, a.index.length);
+    for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
+    fine.attributes(geo, rest, restN, mask);
+  }
+  const drawn = [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', fine ? 'brows' : 'hair'], ['hair', 'hair'], ['shirt', 'top']];
   if (look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
   const mats = [];
   drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
@@ -271,6 +298,7 @@ export async function createHead(opts) {
     });
     qh.set(st.q[0], st.q[1], st.q[2], st.q[3]);
     const M = R.makeRotationFromQuaternion(qh).elements, J = joints[1];
+    if (fine) fine.turn(R);
     for (let i = 0; i < n; i++) {
       const p = i * 3;
       let x = pos[p], y = pos[p + 1], z = pos[p + 2];
@@ -295,15 +323,7 @@ export async function createHead(opts) {
     nor.fill(0);
     for (const [group] of drawn) {
       const [s, k] = m.groups[group];
-      for (let i = s; i < s + k; i += 3) {
-        const A = index[i] * 3, B = index[i + 1] * 3, C = index[i + 2] * 3;
-        const ux = pos[B] - pos[A], uy = pos[B + 1] - pos[A + 1], uz = pos[B + 2] - pos[A + 2];
-        const wx = pos[C] - pos[A], wy = pos[C + 1] - pos[A + 1], wz = pos[C + 2] - pos[A + 2];
-        const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
-        nor[A] += nx; nor[A + 1] += ny; nor[A + 2] += nz;
-        nor[B] += nx; nor[B + 1] += ny; nor[B + 2] += nz;
-        nor[C] += nx; nor[C + 1] += ny; nor[C + 2] += nz;
-      }
+      addNormals(pos, nor, index, s, k);
     }
     // Left at whatever length they are: the shader normalises.
     posAttr.needsUpdate = true;

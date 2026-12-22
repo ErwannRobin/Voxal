@@ -92,3 +92,6 @@ docs/promo-voice/draft/
 
 # Python bytecode (scripts/avatar-likeness)
 __pycache__/
+
+# scripts/avatar-preview.mjs
+avatar-previews/

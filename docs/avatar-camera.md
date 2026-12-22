@@ -143,6 +143,24 @@ module loads, when it cannot, or once its context is lost, the cartoon is drawn.
 A peer's face shape, hair and eye colour come from a hash of the peer id, like
 the palette: a different face per peer, **not that person's face**.
 
+**Finer shading** (prototype, **off by default**): `?avatar=3d&shading=fine`, or
+`localStorage['avatar-shading'] = 'fine'` (never written by the app; read when a
+head is created). `src/avatar/gnm-shading.js` edits Three's physical shader: skin
+with a soft warm edge to its shadows, slow colour patches, faint relief and lip
+creases; hair and brows with strands that follow a flow per style and shine in a
+band across it (Kajiya-Kay). All computed from the head at rest: no texture, no
+download, nothing on the wire. Each layer of detail fades before it is smaller
+than a pixel. If a new Three.js no longer matches, the plain material is used.
+
+![Today above, finer shading below](avatar-shading.jpg)
+
+`node scripts/avatar-preview.mjs` draws that picture and times a frame (`--gpu`
+for the machine's own graphics chip). In **software rendering** a head took 73-75 ms
+today and 85-95 ms finer at 640x480, and 126-150 → 169-222 ms at 1280x960. That says the
+pixels cost more; it does not say how much on a real chip, which is **not
+measured**. The main-thread work of a frame is the same bar one uniform. Not done:
+cast shadows, eyes, and the hair's hard outline and the seam of the long style.
+
 **Checked** by closing the loop: 3D heads in known poses, shown to the real Face
 Landmarker, read back as the same expression on the same side (blinks, one-sided
 smile, jaw, pucker, gaze, mouth left) and the same yaw/pitch/roll (within ~3°).
