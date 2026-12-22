@@ -268,6 +268,15 @@ phone, down to 10 when it is slow).
 2. **Draw**: the 3D head through MediaPipe's own camera (63° field of view), 1.16 times
    life size, no shirt, its neck fading into yours; or the cartoon head alone. The 3D
    head takes some of the room's brightness.
+3. **Your real hands in front** (`cutHands`): MediaPipe's Hand Landmarker looks at the
+   same copy, whatever *Show my hands* says (its 7.8 MB model loads after the face runs;
+   without it a hand stays behind the avatar). Before the wipe, the hands on the head are
+   cut out along their 21 landmarks, forearm included, and put back over the avatar. A
+   hand more than 10 cm further than the head is taken as behind it. With a hand in view
+   both models run on every picture, so the video slows down where they are slow.
+
+A hand can hide the face from the tracker. While one is over the head, the avatar keeps
+its last place for up to 2 s, a little wider, instead of the blur below.
 
 *Looks like me* works here too: you are measured on the same frames, before the wipe, and
 the numbers stay on your device (the others get the finished video). Until you are
@@ -275,14 +284,17 @@ measured the cartoon stands in.
 
 **What never goes out**: the bare camera. Before a face is first found the picture is
 blank or blurred; when the face is lost (turned away, hidden) the last picture stays
-0.4 s, then the whole picture is blurred until it is found. If tracking cannot start,
+0.4 s (2 s behind a hand), then the whole picture is blurred until it is found. If tracking cannot start,
 the camera turns off.
 
 **Limits.** One face only: a second person in view is shown as they are, and if the
 tracker moves to them, **yours shows**. Long hair below the chin and big hair stay
 visible. The wiped patch is smooth, so it can show beside a small avatar on a busy wall.
-A hand in front of your face goes behind the avatar. *Show my hands* does nothing here.
-Checked with drawn 3D people only: **not tried on a real face**, nor timed on a real
+The hands are cut along a drawn outline, not their true edge: **a thin line of your own
+skin can show beside a hand or wrist**, finger edges can miss a little, and things you
+hold (a cup, a phone) stay behind the avatar. A hand can come out up to four pictures
+late, and a missed one is behind the avatar for that picture. *Show my hands* does nothing here.
+Checked with drawn 3D people and photographs of real hands: **not tried on a real face**, nor timed on a real
 graphics chip or a phone.
 
 ## Hands (`avatar-hands`)

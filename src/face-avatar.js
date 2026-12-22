@@ -210,7 +210,7 @@ var FaceAvatar = (function () {
       }
       if (!(px > 0) || !(m > 0)) continue;
       var dist = clamp(focal * Math.sqrt(m / px) * 100, 10, 300);
-      out.push({ right: side.categoryName === 'Right', score: +side.score || 0, p: [c[0] / focal * dist, c[1] / focal * dist, -dist], pts: pts });
+      out.push({ right: side.categoryName === 'Right', score: +side.score || 0, p: [c[0] / focal * dist, c[1] / focal * dist, -dist], pts: pts, lm: lm });
     }
     if (out.length === 2 && out[0].right === out[1].right) {
       var weak = out[0].score < out[1].score ? out[0] : out[1];
@@ -553,8 +553,10 @@ var FaceAvatar = (function () {
   // the runtime or the model cannot be loaded, and the caller falls back.
   // For a head drawn over the picture (startHeadSwap): opts.grab(video) copies the
   // picture and returns the copy, which is what is then looked at, and
-  // opts.onLook({ present, shapes, q, t, tongueSide }) is told about that very
-  // picture in the same task. opts.hands === false: never look for hands.
+  // opts.onLook({ present, shapes, q, t, tongueSide, hands }) is told about that very
+  // picture in the same task. opts.hands === true: always look for hands, whatever
+  // the setting, and in that same picture: `hands` holds this look's only, never
+  // an older one's.
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
     var hz = opts.hz || SEND_HZ;
@@ -620,7 +622,7 @@ var FaceAvatar = (function () {
     }
 
     function syncHands() {
-      if (opts.hands === false || !readFlag(HANDS_KEY)) {
+      if (!opts.hands && !readFlag(HANDS_KEY)) {
         if (handsState !== 'off') { handsState = 'off'; closeHands(); }
         return;
       }
@@ -642,12 +644,16 @@ var FaceAvatar = (function () {
     // face must not.
     function handsEvery() { return clamp(Math.ceil(handsAvg / (1000 / hz * 0.35)), HANDS_EVERY, 12); }
 
-    function trackHands(ts) {
-      if (!handmarker || tick % (hands.length ? handsEvery() : handsEvery() * 2)) return;
+    // Hands that are cut out of the picture (opts.hands) are looked at in every
+    // one while in view: an older look would cut out where the hand was.
+    function handsGap() { return opts.hands ? (hands.length ? 1 : HANDS_EVERY * 2) : handsEvery() * (hands.length ? 1 : 2); }
+
+    function trackHands(picture, ts) {
+      if (!handmarker || tick % handsGap()) return;
       var t0 = performance.now(), found = [];
-      try { found = handsFromResult(handmarker.detectForVideo(video, ts), video.videoWidth, video.videoHeight); } catch (e) { /* none */ }
+      try { found = handsFromResult(handmarker.detectForVideo(picture, ts), video.videoWidth, video.videoHeight); } catch (e) { /* none */ }
       // One missed look is a blur, not a hand put away.
-      if (found.length || ++handMisses > 1) { hands = found; handMisses = 0; }
+      if (found.length || opts.hands || ++handMisses > 1) { hands = found; handMisses = 0; }
       var ms = performance.now() - t0;
       if (handRuns++) handsAvg = handsAvg ? handsAvg * 0.9 + ms * 0.1 : ms;
       stats.handsMs = handsAvg;
@@ -701,8 +707,8 @@ var FaceAvatar = (function () {
       // Detection eating most of the frame budget is a device that cannot keep
       // up: step the rate down rather than starve the page.
       syncHands();
-      trackHands(ts);
-      if (detectAvg + handsAvg / handsEvery() > interval * 0.6 && hz > MIN_HZ) { hz = Math.max(MIN_HZ, hz - 2); stats.hz = hz; }
+      trackHands(picture, ts);
+      if (detectAvg + handsAvg / (opts.hands ? handsGap() : handsEvery()) > interval * 0.6 && hz > MIN_HZ) { hz = Math.max(MIN_HZ, hz - 2); stats.hz = hz; }
 
       var blend = res && res.faceBlendshapes && res.faceBlendshapes[0];
       var present = !!(blend && blend.categories && blend.categories.length);
@@ -720,7 +726,7 @@ var FaceAvatar = (function () {
       if (opts.onLook) {
         var lookAt = performance.now();
         // Without a pose of its own, this picture's head is not placed: not seen.
-        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: tongueSide }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
+        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: tongueSide, hands: hands }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
         lookMs = performance.now() - lookAt;
       }
       // With nobody in front of the camera a frame is only a sign of life: the
@@ -961,6 +967,20 @@ var FaceAvatar = (function () {
   var HEAD_PX = 640;         // the 3D head's own picture, a square around it
   var FILL_N = 40;           // cells a side of the wiped patch
   var LOST_HOLD_MS = 400;    // no face: the last picture stays this long, then a blur
+  var HIDDEN_MS = 2000;      // a hand over the head and no face: it is held where it was, this long
+  var HIDDEN_LOOSE = 1.12;   // and wiped this much wider: it may move under the hand
+  // Your real hands, cut out of the picture along the landmarks and put back over
+  // the avatar. Half widths in cm, a little inside the skin: what shows between a
+  // hand and its outline is your face.
+  var CUT_PX = 200;          // the cut-out's own picture, enlarged: that softens its edge
+  var CUT_SPAN = 1.6;        // the square it covers, in head heights
+  var CUT_BEHIND = 10;       // cm: a hand this much further than the head is behind it
+  var CUT_ARM = 14;          // cm of forearm, straight on from the hand
+  var CUT_FINGERS = [[1, 2, 1.05], [2, 3, 0.85], [3, 4, 0.72]];
+  [5, 9, 13, 17].forEach(function (k) {
+    var r = k === 17 ? 0.6 : 0.71;
+    CUT_FINGERS.push([k, k + 1, r], [k + 1, k + 2, r * 0.95], [k + 2, k + 3, r * 0.87]);
+  });
   var LOST_CELLS = 14;       // that blur: this many cells across, no face survives it
 
   // opts.backdrop: a function asked at every draw (the self-view); a receiver
@@ -1429,7 +1449,8 @@ var FaceAvatar = (function () {
     // --- Over the picture ---
     var small = null, smallCtx = null, headCanvas = null, headCtx = null;
     var place = null;          // where the head is in this picture (locate)
-    var seenAt = -1e9, overLight = 1;
+    var seenAt = -1e9, overLight = 1, loose = 1;
+    var maskCanvas = null, maskCtx = null, cutCanvas = null, cutCtx = null;
 
     function scratch(w, h) {
       if (!small) { small = document.createElement('canvas'); smallCtx = small.getContext('2d', { willReadFrequently: true }); }
@@ -1461,6 +1482,7 @@ var FaceAvatar = (function () {
     function onHead(v) { return toPicture(add(rotate(cur.q, v), cur.t, 1)); }
 
     function eggOutline(grow) {
+      grow *= loose;
       var pts = [];
       for (var i = 0; i <= 10; i++) {
         var lat = (i / 10 - 0.5) * Math.PI, ring = Math.cos(lat);
@@ -1481,11 +1503,74 @@ var FaceAvatar = (function () {
       return { egg: egg, x: (x0 + x1) / 2, y: (y0 + y1) / 2, side: Math.max(x1 - x0, y1 - y0) };
     }
 
+    // --- Your hands in front ---
+    function handInFront(h) { return -h.p[2] < -cur.t[2] + CUT_BEHIND; }
+    function handOnHead(h) {
+      return h.lm.some(function (p) { return inConvex(place.egg, p.x * W, p.y * H); });
+    }
+
+    // One hand in white on maskCanvas, whose square starts at (x0, y0).
+    function maskHand(h, x0, y0, scale) {
+      var g = maskCtx, focal = H / 2 / OVER_TAN;
+      var at = h.lm.map(function (p, i) {
+        return [(p.x * W - x0) * scale, (p.y * H - y0) * scale, focal / Math.max(8, -h.p[2] - h.pts[3 * i + 2]) * scale];
+      });
+      function line(a, b, r) {
+        g.lineWidth = r * (a[2] + b[2]);
+        g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+      }
+      CUT_FINGERS.forEach(function (f) { line(at[f[0]], at[f[1]], f[2]); });
+      // The palm, and the skin between thumb and forefinger.
+      [[0, 1, 5, 9, 13, 17], [1, 2, 5]].forEach(function (ring, i) {
+        g.lineWidth = (i ? 0.3 : 1.3) * at[9][2];
+        g.beginPath();
+        ring.forEach(function (k, n) { if (n) g.lineTo(at[k][0], at[k][1]); else g.moveTo(at[k][0], at[k][1]); });
+        g.closePath(); g.fill(); g.stroke();
+      });
+      // The heel of the palm bulges out between the wrist and the little finger.
+      function heel(t) { return [0, 1, 2].map(function (j) { return at[0][j] + (at[17][j] - at[0][j]) * t; }); }
+      line(heel(0.3), heel(0.75), 1.5);
+      // The forearm goes on from the palm, shorter when the hand points at the
+      // camera: its direction is then a guess.
+      var k = at[0][2], dx = at[0][0] - (at[5][0] + at[17][0]) / 2, dy = at[0][1] - (at[5][1] + at[17][1]) / 2, len = Math.hypot(dx, dy);
+      if (len < 1) return;
+      var arm = CUT_ARM * k * Math.min(1, len / (8 * k));
+      line(at[0], [at[0][0] + dx / len * arm, at[0][1] + dy / len * arm, k], 2.3);
+    }
+
+    // Keeps the real hands that are on the head, before it is wiped. False: none.
+    function cutHands(hands) {
+      hands = (hands || []).filter(function (h) { return handInFront(h) && handOnHead(h); });
+      if (!hands.length) return false;
+      if (!maskCanvas) {
+        maskCanvas = document.createElement('canvas'); maskCanvas.width = maskCanvas.height = CUT_PX; maskCtx = maskCanvas.getContext('2d');
+        cutCanvas = document.createElement('canvas'); cutCtx = cutCanvas.getContext('2d');
+      }
+      var side = place.side * CUT_SPAN, x0 = place.x - side / 2, y0 = place.y - side / 2;
+      maskCtx.clearRect(0, 0, CUT_PX, CUT_PX);
+      maskCtx.fillStyle = maskCtx.strokeStyle = '#fff';
+      maskCtx.lineCap = maskCtx.lineJoin = 'round';
+      hands.forEach(function (h) { maskHand(h, x0, y0, CUT_PX / side); });
+      if (cutCanvas.width !== W || cutCanvas.height !== H) { cutCanvas.width = W; cutCanvas.height = H; }
+      cutCtx.globalCompositeOperation = 'copy';
+      cutCtx.imageSmoothingEnabled = true;
+      cutCtx.imageSmoothingQuality = 'high';
+      cutCtx.drawImage(maskCanvas, x0, y0, side, side);
+      cutCtx.globalCompositeOperation = 'source-in';
+      cutCtx.drawImage(canvas, 0, 0);
+      return true;
+    }
+
     // Fills the egg from its surroundings: the smoothest surface that meets the
     // colours on its edge (Laplace's equation, on a small grid).
-    function wipeHead() {
+    function wipeHead(handsCut) {
       var n = FILL_N, side = place.side * 1.3, x0 = place.x - side / 2, y0 = place.y - side / 2, cell = side / n;
-      var g = scratch(n, n), i, j, c, k;
+      var g = scratch(n, n), i, j, c, k, hand = null;
+      if (handsCut) {            // a hand's colour is not the wall's
+        g.drawImage(cutCanvas, x0, y0, side, side, 0, 0, n, n);
+        hand = g.getImageData(0, 0, n, n).data;
+        g.clearRect(0, 0, n, n);
+      }
       g.drawImage(canvas, x0, y0, side, side, 0, 0, n, n);
       var img = g.getImageData(0, 0, n, n), d = img.data;
       // Which cells to make up: the egg's (a little larger, or the edge would
@@ -1494,7 +1579,7 @@ var FaceAvatar = (function () {
       for (j = 0; j < n; j++) for (i = 0; i < n; i++) {
         c = j * n + i;
         var x = x0 + (i + 0.5) * cell, y = y0 + (j + 0.5) * cell;
-        if (x < 0 || y < 0 || x >= W || y >= H || d[c * 4 + 3] < 250 || inConvex(rim, x, y)) { hole[c] = 1; holes.push(c); }
+        if (x < 0 || y < 0 || x >= W || y >= H || d[c * 4 + 3] < 250 || (hand && hand[c * 4 + 3] > 20) || inConvex(rim, x, y)) { hole[c] = 1; holes.push(c); }
         else { known++; for (k = 0; k < 3; k++) sum[k] += d[c * 4 + k]; }
       }
       var mean = sum.map(function (v) { return known ? v / known : 60; });
@@ -1572,7 +1657,10 @@ var FaceAvatar = (function () {
     function look(seen) {
       if (destroyed) return;
       var now = performance.now();
-      if (!seen.present) {
+      // No face, but a hand over where it was: the hand hides it.
+      var hidden = !seen.present && cur.present && now - seenAt < HIDDEN_MS &&
+        (seen.hands || []).some(function (h) { return handInFront(h) && handOnHead(h); });
+      if (!seen.present && !hidden) {
         if (now - seenAt < LOST_HOLD_MS) return;
         cur.present = 0;
         var w = LOST_CELLS, h = Math.max(1, Math.round(w * H / W));
@@ -1582,17 +1670,22 @@ var FaceAvatar = (function () {
         publish();
         return;
       }
-      // The pose as it is, not eased: the head must sit on this very picture.
-      var k = cur.present ? 0.6 : 1;
-      for (var i = 0; i < cur.shapes.length; i++) cur.shapes[i] += (seen.shapes[i] - cur.shapes[i]) * k;
-      cur.q = normalizeQuat(seen.q); cur.t = seen.t.slice(); cur.present = 1;
-      cur.tongueSide = clamp(+seen.tongueSide || 0, -1, 1);
-      seenAt = now;
+      if (!hidden) {
+        // The pose as it is, not eased: the head must sit on this very picture.
+        var k = cur.present ? 0.6 : 1;
+        for (var i = 0; i < cur.shapes.length; i++) cur.shapes[i] += (seen.shapes[i] - cur.shapes[i]) * k;
+        cur.q = normalizeQuat(seen.q); cur.t = seen.t.slice(); cur.present = 1;
+        cur.tongueSide = clamp(+seen.tongueSide || 0, -1, 1);
+        seenAt = now;
+      }
       frames++;
+      loose = hidden ? HIDDEN_LOOSE : 1;
       place = locate();
-      wipeHead();
+      var handsCut = cutHands(seen.hands);
+      wipeHead(handsCut);
       if (!draw3dOver()) drawCartoon();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (handsCut) ctx.drawImage(cutCanvas, 0, 0);
       publish();
     }
 
@@ -1839,7 +1932,7 @@ var FaceAvatar = (function () {
         dropHead();
         if (backdrop) { backdrop.dispose(); backdrop = null; }
         if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-        [canvas, out, small, headCanvas].forEach(function (c) { if (c) c.width = c.height = 0; });
+        [canvas, out, small, headCanvas, maskCanvas, cutCanvas].forEach(function (c) { if (c) c.width = c.height = 0; });
       }
     };
   }
@@ -1863,7 +1956,7 @@ var FaceAvatar = (function () {
       if (extras && extras.traits) renderer.setTraits(extras.traits);
     }, {
       hz: isComputer() ? 30 : SEND_HZ,
-      hands: false,              // your real ones are in the picture
+      hands: true,               // your real ones, to put back in front of the head
       grab: renderer.grab,
       onLook: function (seen) { started(); renderer.look(seen); }
     });
