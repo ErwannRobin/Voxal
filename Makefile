@@ -3,7 +3,7 @@
         coverage-api coverage-summary coverage-badge bench bench-app bench-audio bench-video \
         bench-report bench-publish bench-history \
         cap-sync cap-ios cap-android build-android docs release release-official release-core sync-version \
-        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor gnm-head
+        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor gnm-head likeness-test
 
 # Default target
 help:
@@ -19,6 +19,7 @@ help:
 	@echo "  build-web    Bundle the web version into dist/"
 	@echo "  seg-assets   Stage the background-effects runtime into src/assets/seg"
 	@echo "  face-assets  Fetch the avatar camera's Face Landmarker model (prototype)"
+	@echo "  likeness-test  Local page to test the look-like-me 3D head on a real face (docs/avatar-likeness.md)"
 	@echo "  gnm-head     Re-bake the avatar camera's 3D head from Google's GNM (needs Python)"
 	@echo "  rvm-assets   Stage the EXPERIMENTAL RVM matting engine (GPL-3.0; local + web previews only) into src/assets/rvm"
 	@echo "  p3m-fetch    Download the EXPERIMENTAL P3M-Net engine (model + ONNX Runtime, sha256-pinned) into src/assets/p3m"
@@ -169,6 +170,12 @@ scene-preview:
 # only for changing scripts/gnm-convert.py. See docs/avatar-camera.md.
 gnm-head:
 	@sh scripts/gnm-head.sh
+
+# A page, for this computer only, to check on a REAL face whether a 3D head
+# shaped from the camera looks like its owner (docs/avatar-likeness.md). Not
+# part of the app; sends and stores nothing.
+likeness-test: seg-assets face-assets
+	@node scripts/avatar-likeness/test-page.mjs
 
 three-vendor:
 	@npx --yes esbuild@0.25.10 scripts/three-entry.mjs --bundle --minify --format=esm \

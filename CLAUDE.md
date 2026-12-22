@@ -42,6 +42,7 @@ make build        # Release build
 make seg-assets   # Stage the background-effects WASM runtime into src/assets/seg/
 make lab-assets   # Download + convert the matting candidates for the lab engine — local measurement only (docs/matting-candidates.md)
 make gnm-head     # Re-bake the avatar camera's 3D head from Google's GNM (needs Python; output is committed)
+make likeness-test # Local page (outside the app): does a 3D head shaped from the camera look like you? (docs/avatar-likeness.md)
 make emoji-data   # Regenerate src/emoji-data.js (chat's emoji catalog) from Unicode
 make promo-assets # Re-embed the icon + fonts in docs/promo.html (the films page)
 make promo-voice  # Record the films' voice-over: ENGINE=say (drafts) | openai, FILMS=, LANGS=

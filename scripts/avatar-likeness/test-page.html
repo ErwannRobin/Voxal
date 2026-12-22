@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Face test</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5d8dd, #3a3f47); --soft: light-dark(#f4f5f7, #1d2025); --go: #2f7d5b; }
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1080px; padding: 24px 20px 60px; }
+  h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 19px; margin: 32px 0 8px; }
+  p { margin: 6px 0; max-width: 72ch; } [hidden] { display: none !important; }
+  .note { background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 14px 0; }
+  .cam { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+  video { width: 420px; max-width: 100%; aspect-ratio: 4/3; object-fit: cover; transform: scaleX(-1); background: #000; border-radius: 10px; }
+  .side { flex: 1; min-width: 280px; }
+  #say { font-size: 20px; font-weight: 600; min-height: 60px; }
+  .bins { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 10px 0; }
+  .bins div { border: 2px solid var(--line); border-radius: 8px; padding: 6px 4px; text-align: center; font-size: 12px; background: linear-gradient(var(--go), var(--go)) no-repeat left / calc(var(--f, 0) * 100%) 5px; }
+  .bins .here { border-color: var(--go); }
+  button, select, input { font: inherit; } button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
+  button.main { background: var(--go); border-color: var(--go); color: #fff; } button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 10px 0; }
+  .heads { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+  figure { margin: 0; border: 2px solid var(--line); border-radius: 10px; overflow: hidden; background: #e9e7e3; color: #222; text-align: center; font-size: 14px; }
+  figure canvas { width: 100%; display: block; } figcaption { padding: 5px; } figure.pick { cursor: pointer; }
+  figure.pick:hover, figure.pick:focus-visible { border-color: var(--go); outline: none; }
+  table { border-collapse: collapse; margin: 8px 0; } td, th { border-bottom: 1px solid var(--line); padding: 5px 14px 5px 0; text-align: left; font-weight: normal; } th { font-size: 13px; opacity: .75; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 10px; white-space: pre-wrap; font-size: 13px; }
+</style>
+<h1>Does the 3D head look like you?</h1>
+<p>A test for Voxal, outside the app. It takes your face shape from the camera and draws a head with it.</p>
+<div class="note"><b>Nothing leaves this computer and nothing is stored.</b> Camera pictures are read and dropped one by one. The face shape stays in this page's memory: reload or close the page, or press <i>Forget everything</i>, and it is gone.</div>
+
+<div class="row"><button id="start" class="main">Turn on my camera</button><span id="status"></span></div>
+
+<div id="scanner" hidden>
+  <h2>1. Scan</h2>
+  <div class="cam">
+    <video id="video" playsinline muted></video>
+    <div class="side">
+      <div id="say" role="status"></div>
+      <div class="bins" id="bins"></div>
+      <div class="row"><label>Who is in front of the camera?
+        <select id="who"><option value="me">Me</option><option value="other">Another person</option><option value="third">A third person</option></select></label></div>
+      <div class="row"><button id="scan" class="main">Start a scan</button></div>
+      <p id="hint"></p>
+    </div>
+  </div>
+</div>
+
+<div id="look" hidden>
+  <h2>2. Make the heads comparable</h2>
+  <p>Pick hair and colours close to yours. Every head gets the same ones, so only the face shape differs.</p>
+  <div class="row">
+    <label>Hair <select id="hair"><option value="0">style 1</option><option value="1">style 2</option><option value="2" selected>style 3</option><option value="3">long</option></select></label>
+    <label>Hair colour <input type="color" id="hairColor" value="#3a2a20"></label>
+    <label>Skin <input type="color" id="skin" value="#d9a883"></label>
+    <label>Turn the heads <input type="range" id="yaw" min="-60" max="60" value="25"></label>
+  </div>
+</div>
+
+<div id="lineup" hidden>
+  <h2>3. Blind test: which one is this person?</h2>
+  <p>One head comes from the scan. The other five come from pretend people measured the same way. Your <b>first</b> choice counts, and the first scan of a person is the only truly blind one: after that you have seen the answer. By pure luck you are right 1 time in 6.</p>
+  <div class="heads" id="lineupHeads"></div>
+  <div class="row"><button id="skip">I cannot tell</button></div>
+</div>
+
+<div id="results" hidden>
+  <h2>4. Results</h2>
+  <div class="row"><label>Method <select id="method"><option value="sharp">sharp (more likeness, less stable)</option><option value="steady">steady (safer, closer to average)</option></select></label></div>
+  <div class="heads" id="resultHeads"></div>
+  <div id="numbers"></div>
+  <p>Numbers to send back. They hold distances only, not your face shape:</p>
+  <pre id="report"></pre>
+  <div class="row"><button id="copy">Copy the numbers</button><button id="forget">Forget everything</button></div>
+</div>
+<script type="module" src="/test-page.js"></script>
+</html>

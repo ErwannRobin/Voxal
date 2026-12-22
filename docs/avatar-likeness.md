@@ -88,6 +88,30 @@ Unseen conditions. The fitted column looks like one family:
   teeth and the added hair, brows and shirt are not in that figure.
 - **Message**: one byte per component loses nothing (48 bytes for 48).
 
+## The test page
+
+`make likeness-test`, then open http://localhost:8099 on the same computer. It is
+not part of the app. It scans a real face at the five angles, averages at least
+15 pictures an angle, fits the head, and asks its owner to find it among five
+others (pretend people, fitted from pictures in *unseen* conditions).
+
+- **Nothing is sent or stored.** Pictures are read and dropped, the shape lives in
+  the page's memory. The page's Content-Security-Policy lets it reach this
+  computer only, so the browser enforces it. The numbers to copy are distances.
+- **Two methods**: *sharp* is the learned map above; *steady* treats condition
+  shifts as noise, x2 (1.61 mm known, 2.23 mm unseen).
+- **How to read it.** A go needs all of: two scans of one person in different light
+  clearly closer than two different people (about half or less: a guess, not a
+  measured limit); the scan clearly away from the average face; and people finding
+  the right head more often than 1 time in 6. Only the first scan of a person is
+  a blind test. One person is not a proof: it can say no-go, not go.
+- **Checked** with `scripts/avatar-likeness/check-page.mjs`: four pretend scans of
+  known shape through the whole page. The same person in two conditions came out
+  0.7-0.8 mm apart, different people 2.2-3.8 mm. In known conditions the fit was
+  0.9-1.2 mm from the truth; in *unseen* ones 2.4-2.8 mm, worse than the average face
+  (2.2 mm). Averaging pictures did not repair that one. Not checked: a real camera
+  or face, Safari, Firefox.
+
 ## Not known
 
 - **Nothing was tested on a real face.** Real skin could be kinder than these
@@ -97,6 +121,6 @@ Unseen conditions. The fitted column looks like one family:
 - The people come from GNM's own model, so its limits are invisible here.
 - Skin, hair and eye colour from the camera were not tested.
 - The tracker ran on the CPU in single-image mode; the app uses the GPU and video
-  mode. Averaging many frames, which reduces random grain, was not tried.
+  mode. Averaging many frames was tried on one *unseen* person only (above).
 - GNM's own small landmark model (`edge_xxs`, 33 MB) was not tested. It is the
   most direct candidate: its points belong to GNM's mesh by construction.

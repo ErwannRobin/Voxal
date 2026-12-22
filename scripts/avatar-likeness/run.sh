@@ -50,6 +50,8 @@ wait
 "$PY" "$H/score.py" views
 "$PY" "$H/score.py" main
 "$PY" "$H/robust.py"
+"$PY" "$H/fit_map.py"
+"$PY" "$H/fit_head.py"
 "$PY" "$H/pictures.py" known test
 "$PY" "$H/pictures.py" unseen alien
 echo "→ pictures: $O/known.png, $O/unseen.png"
