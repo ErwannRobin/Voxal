@@ -544,10 +544,18 @@ var FaceAvatar = (function () {
     };
   }
 
+  // A photo's name: another picture, another name.
+  function photoId(bytes) {
+    var h = 2166136261;
+    for (var i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619);
+    return (h >>> 0).toString(36) + bytes.length.toString(36);
+  }
+
   // Watches `rawStream` and calls onFrame(encoded, frame, extras) for every frame
   // worth sending; extras is { hands, tongueSide, traits }, each as it goes on the wire, null
   // with no hand in view, with no tongue to one side, and between two sendings of
-  // what the sender looks like (for the avatar that does). Hands and
+  // what the sender looks like (for the avatar that does), and photo: { id, bytes }
+  // beside the traits once there is one (null then means: not, or not any more). Hands and
   // tongue follow their settings live, and neither can stop the face: a hand
   // model that will not load is an avatar without hands. Returns { ready: Promise, setSource(stream), stop(), stats() }; `ready` rejects when
   // the runtime or the model cannot be loaded, and the caller falls back.
@@ -572,6 +580,7 @@ var FaceAvatar = (function () {
     var detectAvg = 0, lookMs = 0;   // lookMs: what onLook cost the last time
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
     var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0, traitsSent = null;
+    var openShot = null, shot = null, photo = null, glasses = null;   // the photo of the one who looks like you
     var hands = [], handMisses = 0, tongue = 0, tongueReader = null, tongueModel = null, landmarks = null;
     var stats = { traitBytes: 0, handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
 
@@ -596,7 +605,9 @@ var FaceAvatar = (function () {
     function closeLook() {
       lookState = 'off';
       if (look) { look.stop(); look = null; }
+      if (shot) { shot.stop(); shot = null; }
       if (hair) { hair.close(); hair = null; }
+      openShot = photo = glasses = null;
       traits = _measured = null;
     }
 
@@ -607,28 +618,52 @@ var FaceAvatar = (function () {
       if (lookState === 'off') {
         lookState = 'loading';
         var mine = hair = FaceAvatar.createHairSegmenter(runtime);
-        import(new URL('avatar/traits-capture.js', document.baseURI).href).then(function (mod) {
+        var segment = function (canvas) {
+          return mine.segment(canvas).catch(function (e) {
+            if (hair === mine) { closeLook(); lookState = 'failed'; }
+            throw e;
+          });
+        };
+        Promise.all(['avatar/traits-capture.js', 'avatar/photo-capture.js'].map(function (f) { return import(new URL(f, document.baseURI).href); })).then(function (mods) {
           if (stopped || hair !== mine) return;
+          var mod = mods[0];
           look = mod.createTraitCapture({
-            segment: function (canvas) {
-              return mine.segment(canvas).catch(function (e) {
-                if (hair === mine) { closeLook(); lookState = 'failed'; }
-                throw e;
-              });
-            },
+            segment: segment,
             onTraits: function (t) {
               traits = mod.encodeTraits(t);
               _measured = t;
+              // Glasses are in the photo: on or off, it is taken again.
+              var on = t.glasses[0] > 0.5;
+              if (shot && glasses !== null && on !== glasses) shot.restart();
+              glasses = on;
               _measuring.forEach(function (fn) { fn(t); });
-            }
+            },
+            onSomeoneElse: function () { photo = glasses = null; traitsSent = null; if (shot) shot.restart(); }
           });
+          openShot = function () {
+            return mods[1].createPhotoCapture({
+              segment: segment,
+              names: BLENDSHAPES,
+              // 45 MB, where they are served at all: never a phone's, nor against
+              // the wish to save data. MediaPipe's landmarks do without.
+              glr: isComputer() && !(navigator.connection && navigator.connection.saveData),
+              onPhoto: function (bytes) { photo = { id: photoId(bytes), bytes: bytes }; traitsSent = null; }
+            });
+          };
           lookState = 'on';
         }).catch(function (e) {
           if (hair === mine) lookState = 'failed';
           console.warn('[Avatar] cannot measure your face:', e && e.message ? e.message : e);
         });
       }
-      if (look) look.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, function (n) { return shapes[INDEX[n]]; });
+      if (!look) return;
+      var shape = function (n) { return shapes[INDEX[n]]; };
+      look.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, shape);
+      // Only for the avatar that wears it: not for the same person in another
+      // style, nor for who only wants to know what you look like (measure()).
+      if (!wearsPhoto(avatarById(readStyle()))) { if (shot) { shot.stop(); shot = null; } photo = null; return; }
+      if (!shot && openShot) shot = openShot();
+      if (shot) shot.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, shapes, shape);
     }
 
     function syncHands() {
@@ -761,7 +796,7 @@ var FaceAvatar = (function () {
         var now = performance.now(), withTraits = made && (made !== traitsSent || now - traitsSentAt >= TRAITS_EVERY_MS) ? made : null;
         if (withTraits) { traitsSentAt = now; traitsSent = made; stats.traitBytes += withTraits.length * 3 / 4; }
         _watching.forEach(function (fn) { try { fn(frame); } catch (e) { /* as below */ } });
-        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide, traits: withTraits }); } catch (e) { /* a consumer's bug must not stop tracking */ }
+        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide, traits: withTraits, photo: withTraits && wearsPhoto(worn) ? photo : null }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
       schedule(interval - (performance.now() - t0));
     }
@@ -905,6 +940,9 @@ var FaceAvatar = (function () {
   LIKE_STYLES.forEach(function (s) { AVATAR_BY_ID[likeId(s)] = { id: likeId(s), own: true, like: s, head: {} }; });
   AVATARS.forEach(function (a) { AVATAR_BY_ID[a.id] = a; });
   function onTheWire(a) { return !!(a.own || a.custom); }   // it needs more than its id: `p`
+  // Whether it wears a photo of its sender's skin (avatar/photo.js): one is taken and
+  // sent for this avatar alone, not for the same person drawn in another style.
+  function wearsPhoto(a) { return !!a.own && a.like === 'natural'; }
   // Also for text off the wire: anything unknown is the cartoon.
   function avatarById(id) {
     return typeof id === 'string' && Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id) ? AVATAR_BY_ID[id] : AVATAR_BY_ID[FALLBACK_AVATAR];
@@ -1067,6 +1105,7 @@ var FaceAvatar = (function () {
     // for good if it cannot: draw() then paints the cartoon.
     var head3d = null;
     var traitsText = null;      // what the avatar is made from, for one that needs it (`p`)
+    var photoWorn = null;       // and the photo of the one that looks like its sender, { id, bytes } (avatar/photo.js)
     var style = null, variant = 0, styleGen = 0, ready3d = Promise.resolve(false);
 
     // The scene behind the head. `backdrop` is null while its module loads, and
@@ -1143,6 +1182,17 @@ var FaceAvatar = (function () {
       return true;
     }
 
+    // The photo that goes with the traits ({ id, bytes }, avatar/photo.js) or null:
+    // the head is drawn from the traits alone.
+    function setPhoto(photo) {
+      var id = photo ? photo.id : '';
+      if (destroyed || id === (photoWorn ? photoWorn.id : '')) return false;
+      photoWorn = photo || null;
+      var avatar = AVATAR_BY_ID[style];
+      if (wearsPhoto(avatar) && traitsText) ready3d = loadHead3d(++styleGen, avatar);
+      return true;
+    }
+
     function loadHead3d(gen, avatar) {
       var colors = paletteFor(headSeed(avatar), avatar);
       return import(new URL('avatar/make.js', document.baseURI).href).then(function (mod) {
@@ -1155,7 +1205,11 @@ var FaceAvatar = (function () {
         if (onTheWire(avatar) && !traits && !recipe) return null;
         if (traits) {
           ['skin', 'hair', 'shirt'].forEach(function (k) { colors[k] = toHex(traits[k]); });
-          return mod.createLike(traits, avatar.like, how);
+          var skin = photoWorn && wearsPhoto(avatar) ? mod.openPhoto(photoWorn.bytes).catch(function () { return null; }) : Promise.resolve(null);
+          return skin.then(function (photo) {
+            if (destroyed || gen !== styleGen) { if (photo) photo.picture.close(); return null; }
+            return mod.createLike(traits, avatar.like, Object.assign(how, { photo: photo }));
+          });
         }
         if (recipe) {
           colors.skin = recipe.skin; colors.hair = recipe.hair; colors.shirt = recipe.wear;
@@ -2019,6 +2073,8 @@ var FaceAvatar = (function () {
       setBackdrop: setBackdrop,
       setStyle: applyStyle,
       setTraits: setTraits,
+      setPhoto: setPhoto,
+      photo: function () { return photoWorn ? photoWorn.id : ''; },
       traits: function () { return traitsText; },
       style: function () { return style; },
       roll: function () { return variant; },
@@ -2059,7 +2115,7 @@ var FaceAvatar = (function () {
     function started() { clearInterval(waiting); }
     var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
       // What you look like, for the avatar that does: drawn here, sent to nobody.
-      if (extras && extras.traits) renderer.setTraits(extras.traits);
+      if (extras && extras.traits) { renderer.setTraits(extras.traits); renderer.setPhoto(extras.photo); }
     }, {
       hz: isComputer() ? 30 : SEND_HZ,
       hands: true,               // your real ones, to put back in front of the head
@@ -2104,7 +2160,7 @@ var FaceAvatar = (function () {
     var stopped = false;
     // Through the public object, so a test (or a future tracker) can stand in.
     var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
-      if (extras && extras.traits) renderer.setTraits(extras.traits);
+      if (extras && extras.traits) { renderer.setTraits(extras.traits); renderer.setPhoto(extras.photo); }
       renderer.push(frame);
       if (opts.onFrame) opts.onFrame(encoded, frame, extras);
     });
@@ -2586,6 +2642,7 @@ var FaceAvatar = (function () {
     styleName: styleName,
     // Whether this avatar's id says too little to draw it, and `p` goes with it.
     needsMore: function (id) { return onTheWire(avatarById(id)); },
+    wearsPhoto: function (id) { return wearsPhoto(avatarById(id)); },
     openStudio: openStudio,
     tracking: function () { return _trackers > 0; },
     watch: watch,

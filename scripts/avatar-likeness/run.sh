@@ -26,8 +26,8 @@ if [ ! -f "$O/lab.bin" ]; then
   "$PY" "$O/convert.py" "$C/gnm_openxr_head.npz" "$O/lab.bin"
 fi
 node -e "
-const s = require('fs').readFileSync('src/avatar/gnm-head.js', 'utf8');
-const f = new Function(s.slice(s.indexOf('const both'), s.indexOf('let model')).replace('export ', '') + ';return ARKIT_TO_GNM');
+const s = require('fs').readFileSync('src/avatar/gnm-file.js', 'utf8');
+const f = new Function(s.slice(s.indexOf('const both'), s.indexOf('// \`magic\`')).replace('export ', '') + ';return ARKIT_TO_GNM');
 require('fs').writeFileSync('$O/map.json', JSON.stringify(f()));"
 
 r() { node "$H/render.mjs" "$O/$1.ndjson" "$2" "$3" "$4" "${5:-0}"; }
