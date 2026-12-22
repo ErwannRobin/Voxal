@@ -404,3 +404,40 @@ test.describe('camera flip', () => {
     expect(seen).toBe(false);
   });
 });
+
+test.describe('picking a camera in the room', () => {
+  test('lists the cameras and switches a live share', async ({ page }) => {
+    await seedSharingRoom(page);
+    await page.evaluate(async () => {
+      window.__asked = [];
+      const gum = navigator.mediaDevices.getUserMedia;
+      navigator.mediaDevices.getUserMedia = (c) => { window.__asked.push(c.video); return gum(c); };
+      showScreen('room');
+      videoModeEnabled = true;
+      updateVideoModeUI();
+      await startVideoShare();
+    });
+    const select = page.locator('#room-camera-select');
+    await expect(select.locator('option')).toHaveText(['Front', 'Back']);
+    await select.selectOption('cam-2');
+    await expect.poll(() => page.evaluate(() => window.__asked.length)).toBe(2);
+    const seen = await page.evaluate(() => ({
+      asked: window.__asked[1].deviceId,
+      stored: localStorage.getItem('camera-device-id'),
+      active: localVideoActive,
+    }));
+    expect(seen).toEqual({ asked: { exact: 'cam-2' }, stored: 'cam-2', active: true });
+  });
+
+  test('stays hidden with one camera', async ({ page }) => {
+    await seedSharingRoom(page);
+    await page.evaluate(async () => {
+      navigator.mediaDevices.enumerateDevices = () => Promise.resolve([
+        { kind: 'videoinput', deviceId: 'cam-1', label: 'Front' },
+      ]);
+      videoModeEnabled = true;
+      await refreshRoomCameraPicker();
+    });
+    await expect(page.locator('#room-camera-pick')).toBeHidden();
+  });
+});

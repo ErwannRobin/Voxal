@@ -220,6 +220,7 @@
   "ui.bug_report": "バグを報告",
   "ui.built": "ビルド日 —",
   "ui.camera": "カメラ",
+  "ui.choose_camera": "カメラを選択",
   "ui.camera_2": "📹 カメラ",
   "ui.camera_and_screen_share_video_can_route_dire": "カメラと画面共有の映像は、参加者同士で直接（ピアツーピア）送るか、大人数のルームでは Cloudflare のリレーサーバー経由で送ることができます。リレーサーバーは映像を転送し、技術的には内容を見ることもできます。音声には適用されず、常にピアツーピアで送られます。",
   "ui.camera_chat_participants": "カメラ、チャット、参加者…",

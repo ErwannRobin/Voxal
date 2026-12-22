@@ -224,6 +224,7 @@
   "ui.bug_report": "Signaler un bug",
   "ui.built": "Compilé —",
   "ui.camera": "Caméra",
+  "ui.choose_camera": "Choisir la caméra",
   "ui.camera_2": "📹 Caméra",
   "ui.camera_and_screen_share_video_can_route_dire": "La vidéo de la caméra et du partage d'écran peut passer directement entre les participants (pair à pair) ou, pour les grands salons, par les serveurs relais de Cloudflare, qui la transmettent — et peuvent techniquement la voir. Cela ne concerne jamais la voix, qui reste toujours en pair à pair.",
   "ui.camera_chat_participants": "Caméra, chat, participants…",
