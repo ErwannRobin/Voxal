@@ -492,7 +492,7 @@ test.describe('3D head', () => {
     const out = await page.evaluate(async (mk) => {
       const make = eval(mk);
       const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: '3d', width: 320, height: 240 });
-      const ready = await r.ready3d;
+      const ready = await r.ready3d();
       const ctx = r.canvas.getContext('2d');
       let seq = 0;
       const snap = (named, q) => { r.push(make(++seq, named, q)); r._settle(); return ctx.getImageData(0, 0, 320, 240).data; };
@@ -530,14 +530,14 @@ test.describe('3D head', () => {
       };
       const make = (i) => FaceAvatar.createRenderer({ seed: 'p' + i, style: '3d', width: 64, height: 48 });
       const list = Array.from({ length: 5 }, (_, i) => make(i));
-      const ready = await Promise.all(list.map((r) => r.ready3d));
+      const ready = await Promise.all(list.map((r) => r.ready3d()));
       const during = gls.size;
       list.slice(1).forEach((r) => r.destroy());
       const lostEarly = [...gls].some((g) => g.isContextLost());
       list[0].destroy();
       const lostAtEnd = [...gls].every((g) => g.isContextLost());
       const again = make(9);
-      const back = await again.ready3d;
+      const back = await again.ready3d();
       again.destroy();
       return { ready, during, lostEarly, lostAtEnd, back };
     });
@@ -556,10 +556,10 @@ test.describe('3D head', () => {
       };
       const painted = (r) => r.canvas.getContext('2d').getImageData(32, 22, 1, 1).data[3] === 255;
       const a = FaceAvatar.createRenderer({ seed: 'a', style: '3d', width: 64, height: 48 });
-      const missing = { ready: await a.ready3d, is3d: a.is3d(), painted: painted(a), live: a.stream.getVideoTracks()[0].readyState };
+      const missing = { ready: await a.ready3d(), is3d: a.is3d(), painted: painted(a), live: a.stream.getVideoTracks()[0].readyState };
       a.destroy();
       const b = FaceAvatar.createRenderer({ seed: 'b', style: '3d', width: 64, height: 48 });
-      const ready = await b.ready3d;
+      const ready = await b.ready3d();
       gl.getExtension('WEBGL_lose_context').loseContext();
       await new Promise((r) => setTimeout(r, 100));
       b._settle();
@@ -571,6 +571,42 @@ test.describe('3D head', () => {
     expect(out.lost).toEqual({ ready: true, is3d: false, painted: true });
   });
 
+  test('the Settings switch restyles live avatars, and only those that follow it', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const btn = document.getElementById('btn-avatar-style');
+      const make = (o) => FaceAvatar.createRenderer(Object.assign({ seed: 'a', width: 64, height: 48 }, o));
+      const r = make(), fixed = make({ style: 'cartoon' });
+      const track = r.stream.getVideoTracks()[0];
+      const state = async () => { await r.ready3d(); return [r.is3d(), fixed.is3d(), btn.getAttribute('aria-checked'), localStorage.getItem('avatar-style')]; };
+      const before = await state();
+      btn.click();
+      const on = await state();
+      btn.click();
+      const off = await state();
+      btn.click(); btn.click();            // off again before the head has loaded
+      await new Promise((res) => setTimeout(res, 300));
+      const raced = await state();
+      const live = track.readyState;
+      r.destroy(); fixed.destroy();
+      return { before, on, off, raced, live };
+    });
+    expect(out.before).toEqual([false, false, 'false', null]);
+    expect(out.on).toEqual([true, false, 'true', '3d']);
+    expect(out.off).toEqual([false, false, 'false', null]);
+    expect(out.raced).toEqual([false, false, 'false', null]);
+    expect(out.live).toBe('live');         // no camera restart, no new track
+  });
+
+  test('switched in the preferences window, the main window follows', async ({ page, context }) => {
+    const prefs = await context.newPage();
+    await prefs.goto('/settings.html');
+    await page.evaluate(() => { window._r = FaceAvatar.createRenderer({ seed: 'a', width: 64, height: 48 }); });
+    await prefs.evaluate(() => document.getElementById('btn-avatar-style').click());
+    await expect.poll(() => page.evaluate(() => [window._r.is3d(), document.getElementById('btn-avatar-style').getAttribute('aria-checked')]))
+      .toEqual([true, 'true']);
+    await page.evaluate(() => window._r.destroy());
+  });
+
   test('is opt-in: the cartoon by default, 3d by key or by ?avatar=3d', async ({ page }) => {
     expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['cartoon', false]);
     await page.evaluate(() => localStorage.setItem(FaceAvatar.STYLE_KEY, '3d'));
@@ -578,5 +614,8 @@ test.describe('3D head', () => {
     await page.evaluate(() => localStorage.removeItem(FaceAvatar.STYLE_KEY));
     await page.goto('/?avatar=3d');
     expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['3d', true]);
+    // The switch wins over the URL.
+    await page.evaluate(() => document.getElementById('btn-avatar-style').click());
+    expect(await page.evaluate(() => FaceAvatar.readStyle())).toBe('cartoon');
   });
 });

@@ -197,6 +197,8 @@
   "ui.automatic_free_public_relay": "Automatique — relais public gratuit",
   "ui.avatar_camera": "Caméra avatar",
   "ui.avatar_camera_hint": "Expérimental. Au lieu de ton image, ta caméra n'envoie que les mouvements de ton visage, et tout le monde voit une tête de dessin animé qui te suit. Utilise une infime partie de l'envoi d'une vidéo. Ton visage est suivi sur cet appareil. L'aperçu montre ton avatar ; changer ce réglage redémarre ta caméra.",
+  "ui.avatars_3d": "Avatars 3D",
+  "ui.avatars_3d_hint": "L'apparence des avatars sur cet appareil, le tien comme ceux des autres : des têtes 3D réalistes au lieu de dessins animés. Les visages sont inventés, pas ressemblants. Demande plus de puissance de calcul et télécharge 3 Mo la première fois.",
   "ui.back": "Retour",
   "ui.background": "Arrière-plan",
   "ui.best_quality": "Meilleure qualité",

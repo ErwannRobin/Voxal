@@ -195,6 +195,8 @@
   "ui.automatic_free_public_relay": "Automatic — free public relay",
   "ui.avatar_camera": "Avatar camera",
   "ui.avatar_camera_hint": "Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees a cartoon head that follows you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. Preview shows your avatar; switching restarts your camera.",
+  "ui.avatars_3d": "3D avatars",
+  "ui.avatars_3d_hint": "How avatars look on this device, yours and everyone else's: realistic 3D heads instead of cartoons. The faces are invented, not a likeness. Uses more processing power, and downloads 3 MB the first time.",
   "ui.back": "Back",
   "ui.background": "Background",
   "ui.best_quality": "Best Quality",

@@ -115,10 +115,13 @@ the same on every screen.
 
 A second look for the same frames, **off by default** and compared with the
 cartoon above: Google's GNM head, a real 3D head with eyeballs, teeth and a
-tongue. Turn it on with `localStorage['avatar-style'] = '3d'`, or `?avatar=3d`
-for one page load (which also turns avatar mode on). It is a choice of the
-**receiver**: every avatar on this device is drawn that way, nothing on the wire
-changes, and the sender does not know.
+tongue. **Settings → Video → 3D avatars** (both documents,
+`FaceAvatar.renderStyleToggle()`) stores `localStorage['avatar-style'] = '3d'`,
+or nothing when off; `?avatar=3d` turns it and avatar mode on for one page load.
+It is a choice of the **receiver**: every avatar on this device is drawn that
+way, nothing on the wire changes, and the sender does not know. It applies live
+to every avatar on screen, with no camera restart; `face-avatar.js` listens to
+`storage` itself, so a change in the preferences window needs no bridge.
 
 **The asset.** `src/assets/avatar/gnm-head.bin` (2.7 MB, committed, loaded the
 first time a 3D head is drawn) is baked by `make gnm-head`

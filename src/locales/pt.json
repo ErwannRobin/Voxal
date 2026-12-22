@@ -197,6 +197,8 @@
   "ui.automatic_free_public_relay": "Automático — relay público gratuito",
   "ui.avatar_camera": "Câmera avatar",
   "ui.avatar_camera_hint": "Experimental. Em vez da sua imagem, sua câmera envia só os movimentos do seu rosto, e todos veem uma cabeça de desenho animado que segue você. Usa uma fração mínima do envio de um vídeo. Seu rosto é rastreado neste dispositivo. A pré-visualização mostra seu avatar; mudar esta opção reinicia sua câmera.",
+  "ui.avatars_3d": "Avatares 3D",
+  "ui.avatars_3d_hint": "Como os avatares aparecem neste dispositivo, o seu e os dos outros: cabeças 3D realistas em vez de desenhos animados. Os rostos são inventados, não um retrato. Usa mais processamento e baixa 3 MB na primeira vez.",
   "ui.back": "Voltar",
   "ui.background": "Fundo",
   "ui.best_quality": "Melhor qualidade",

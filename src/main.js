@@ -16021,6 +16021,9 @@ function initVideoBackgroundUI() {
       document.getElementById('settings-avatar'),
       { id: 'btn-avatar-mode', label: tr('ui.avatar_camera', 'Avatar camera'),
         title: 'Send a cartoon head that follows your face instead of your picture' });
+    FaceAvatar.renderStyleToggle(
+      document.getElementById('settings-avatar-style'),
+      { id: 'btn-avatar-style', label: tr('ui.avatars_3d', '3D avatars') });
     var avatarCard = document.getElementById('settings-avatar-card');
     if (avatarCard) avatarCard.classList.remove('hidden');
     FaceAvatar.onModeChange(onAvatarModeChanged);
