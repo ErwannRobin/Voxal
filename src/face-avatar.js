@@ -466,6 +466,8 @@ var FaceAvatar = (function () {
 
   var MODEL_FILE = 'face_landmarker.task';
   var HAND_MODEL_FILE = 'hand_landmarker.task';
+  var HAIR_MODEL_FILE = 'hair_segmenter.tflite';
+  var TRAITS_EVERY_MS = 1000;   // repeated, so that who joins late has them within a second
   var HANDS_EVERY = 2;       // ticks between two looks at a hand in view
   var SEND_HZ = 24;          // what a sender aims for
   var MIN_HZ = 10;           // what it steps down to when detection is slow
@@ -518,9 +520,34 @@ var FaceAvatar = (function () {
     return make('GPU').catch(function () { return make('CPU'); });
   }
 
+  // Finds hair in a picture, for the "looks like me" avatar: segment(canvas) →
+  // Promise of a Float32Array, 0-1, one value a pixel. Loaded at the first use.
+  function createHairSegmenter(rt) {
+    var made = null, closed = false;
+    return {
+      segment: function (canvas) {
+        if (!made) {
+          made = rt.ImageSegmenter.createFromOptions(rt.fileset, {
+            baseOptions: { modelAssetPath: modelUrl(HAIR_MODEL_FILE), delegate: 'CPU' },
+            runningMode: 'IMAGE', outputCategoryMask: false, outputConfidenceMasks: true
+          });
+        }
+        return made.then(function (seg) {
+          if (closed) return null;
+          var res = seg.segment(canvas), masks = res.confidenceMasks || [], m = masks[masks.length - 1];
+          var out = m ? Float32Array.from(m.getAsFloat32Array()) : null;
+          masks.forEach(function (x) { x.close(); });
+          return out;
+        });
+      },
+      close: function () { closed = true; if (made) made.then(function (seg) { seg.close(); }).catch(function () {}); }
+    };
+  }
+
   // Watches `rawStream` and calls onFrame(encoded, frame, extras) for every frame
-  // worth sending; extras is { hands, tongueSide }, each as it goes on the wire, null
-  // with no hand in view and with no tongue to one side. Hands and
+  // worth sending; extras is { hands, tongueSide, traits }, each as it goes on the wire, null
+  // with no hand in view, with no tongue to one side, and between two sendings of
+  // what the sender looks like (for the avatar that does). Hands and
   // tongue follow their settings live, and neither can stop the face: a hand
   // model that will not load is an avatar without hands. Returns { ready: Promise, setSource(stream), stop(), stats() }; `ready` rejects when
   // the runtime or the model cannot be loaded, and the caller falls back.
@@ -532,8 +559,9 @@ var FaceAvatar = (function () {
     var pose = { q: [0, 0, 0, 1], t: REST_T.slice() };
     var detectAvg = 0;
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
+    var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0;
     var hands = [], handMisses = 0, tongue = 0, tongueReader = null, tongueModel = null, landmarks = null;
-    var stats = { handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
+    var stats = { traitBytes: 0, handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
 
     var video = document.createElement('video');
     video.muted = true;
@@ -551,6 +579,40 @@ var FaceAvatar = (function () {
       hands = [];
       handsAvg = handRuns = 0;
       stats.handsMs = 0;
+    }
+
+    function closeLook() {
+      lookState = 'off';
+      if (look) { look.stop(); look = null; }
+      if (hair) { hair.close(); hair = null; }
+      traits = null;
+    }
+
+    // Measures what the "looks like me" avatar is made of, while it is worn. In
+    // the same task as the detection: picture and landmarks are of one moment.
+    function trackLook(lm, shapes) {
+      if (!avatarById(readStyle()).own) { if (lookState !== 'off') closeLook(); return; }
+      if (lookState === 'off') {
+        lookState = 'loading';
+        var mine = hair = FaceAvatar.createHairSegmenter(runtime);
+        import(new URL('avatar/traits-capture.js', document.baseURI).href).then(function (mod) {
+          if (stopped || hair !== mine) return;
+          look = mod.createTraitCapture({
+            segment: function (canvas) {
+              return mine.segment(canvas).catch(function (e) {
+                if (hair === mine) { closeLook(); lookState = 'failed'; }
+                throw e;
+              });
+            },
+            onTraits: function (t) { traits = mod.encodeTraits(t); traitsSentAt = 0; }
+          });
+          lookState = 'on';
+        }).catch(function (e) {
+          if (hair === mine) lookState = 'failed';
+          console.warn('[Avatar] cannot measure your face:', e && e.message ? e.message : e);
+        });
+      }
+      if (look) look.feed(video, lm, video.videoWidth, video.videoHeight, pose.q, function (n) { return shapes[INDEX[n]]; });
     }
 
     function syncHands() {
@@ -649,6 +711,7 @@ var FaceAvatar = (function () {
       stats.ticks = tick;
       var shapes = present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length);
       landmarks = present ? res.faceLandmarks[0] : null;
+      trackLook(landmarks, shapes);
       var tongueSide = trackTongue(landmarks, shapes);
       // With nobody in front of the camera a frame is only a sign of life: the
       // first one at once, then one in IDLE_EVERY.
@@ -667,7 +730,9 @@ var FaceAvatar = (function () {
         var encodedHands = encodeHands(hands);
         if (encodedHands) stats.handBytes += 1 + hands.length * HAND_BYTES;
         var encodedSide = encodeTongueSide(tongueSide);
-        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide }); } catch (e) { /* a consumer's bug must not stop tracking */ }
+        var now = performance.now(), withTraits = traits && (!traitsSentAt || now - traitsSentAt >= TRAITS_EVERY_MS) ? traits : null;
+        if (withTraits) { traitsSentAt = now; stats.traitBytes += withTraits.length * 3 / 4; }
+        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide, traits: withTraits }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
       schedule(interval - (performance.now() - t0));
     }
@@ -698,6 +763,7 @@ var FaceAvatar = (function () {
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
         closeHands();
+        closeLook();
         if (tongueModel) { tongueModel.close(); tongueModel = null; }
         try { video.pause(); } catch (e) { /* ignore */ }
         video.srcObject = null;
@@ -754,13 +820,16 @@ var FaceAvatar = (function () {
   // versions of the app read it. `head`: drawn in 3D by avatar/gnm-head.js, with
   // these options; without it, the cartoon. `pal` overrides the colours that
   // otherwise come from the peer id, also for the cartoon that stands in while
-  // (or where) the 3D head cannot be drawn.
+  // (or where) the 3D head cannot be drawn. `own`: it looks like its sender, from
+  // the traits measured on their device (avatar/traits.js), which go with a frame
+  // now and then; the cartoon until the first ones.
   var DEFAULT_AVATAR = 'cartoon';
   function face(id, n, seed, skin, hair, shirt, style, eyes) {
     return { id: id, n: n, pal: { skin: skin, hair: hair, shirt: shirt }, head: { seed: seed, look: { hair: style, eyes: eyes } } };
   }
   var AVATARS = [
     { id: 'cartoon' },
+    { id: 'me', own: true, head: {} },
     { id: '3d', head: {} },
     face('face1', 1, 11, '#e0ac85', '#5a3825', '#3a4a5c', 0, '#4f7596'),
     face('face2', 2, 5, '#7d4f33', '#1b1b22', '#2f9e7a', 2, '#3f2a1c'),
@@ -786,6 +855,8 @@ var FaceAvatar = (function () {
     _headCosts.forEach(function (ms) { sum += ms; });
     return clamp(sum / HEAD3D_SHARE, HEAD3D_MS, HEAD3D_IDLE_MS);
   }
+
+  function toHex(rgb) { return '#' + rgb.map(function (v) { return ('0' + Math.round(clamp(v, 0, 255)).toString(16)).slice(-2); }).join(''); }
 
   function shade(hex, f) {
     var n = parseInt(hex.slice(1), 16);
@@ -886,6 +957,7 @@ var FaceAvatar = (function () {
     // The GNM head (avatar/gnm-head.js) in the 3d style. Null while it loads,
     // for good if it cannot: draw() then paints the cartoon.
     var head3d = null;
+    var traitsText = null;      // of the avatar that looks like its sender (avatar/traits.js)
     var style = null, styleGen = 0, ready3d = Promise.resolve(false);
 
     // The scene behind the head. `backdrop` is null while its module loads, and
@@ -937,14 +1009,29 @@ var FaceAvatar = (function () {
       var avatar = AVATAR_BY_ID[style];
       if (!avatar.head) dropHead();
       if (!head3d) pal = paletteFor(opts.seed, avatar);
-      ready3d = avatar.head ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
+      ready3d = avatar.head && (!avatar.own || traitsText) ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
+    }
+
+    // What the sender looks like, as it came off the wire. Another head is made
+    // only when it changed and that avatar is worn. False: not taken.
+    function setTraits(text) {
+      if (destroyed || typeof text !== 'string' || text === traitsText) return false;
+      traitsText = text;
+      var avatar = AVATAR_BY_ID[style];
+      if (avatar.own) ready3d = loadHead3d(++styleGen, avatar);
+      return true;
     }
 
     function loadHead3d(gen, avatar) {
       var colors = paletteFor(opts.seed, avatar);
       return import(new URL('avatar/gnm-head.js', document.baseURI).href).then(function (mod) {
         if (destroyed || gen !== styleGen) return null;
-        return mod.createHead(Object.assign({ seed: hash(opts.seed), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading() }, avatar.head));
+        var traits = avatar.own ? mod.decodeTraits(traitsText) : null;
+        if (avatar.own) {
+          if (!traits) return null;          // not one we can read: stay as we are
+          ['skin', 'hair', 'shirt'].forEach(function (k) { colors[k] = toHex(traits[k]); });
+        }
+        return mod.createHead(Object.assign({ traits: traits, seed: hash(opts.seed), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading() }, avatar.head));
       }).then(function (head) {
         if (!head) return false;
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }
@@ -1494,6 +1581,8 @@ var FaceAvatar = (function () {
       setCaptionMirrored: function (on) { captionMirrored = !!on; },
       setBackdrop: setBackdrop,
       setStyle: applyStyle,
+      setTraits: setTraits,
+      traits: function () { return traitsText; },
       style: function () { return style; },
       // What is behind the head: '' (the plain backdrop) or the wire's text,
       // and how it was last drawn: 'scene', 'still' or false.
@@ -1532,6 +1621,7 @@ var FaceAvatar = (function () {
     var stopped = false;
     // Through the public object, so a test (or a future tracker) can stand in.
     var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
+      if (extras && extras.traits) renderer.setTraits(extras.traits);
       renderer.push(frame);
       if (opts.onFrame) opts.onFrame(encoded, frame, extras);
     });
@@ -1677,6 +1767,7 @@ var FaceAvatar = (function () {
     if (typeof tr !== 'function') return a ? a.id : 'none';
     if (!a) return tr('js.no_avatar', 'No avatar, my camera’s picture');
     if (a.n) return tr('js.avatar_face_n', '3D face {n}', { n: a.n });
+    if (a.own) return tr('js.avatar_me', 'Looks like me');
     if (a.id === '3d') return tr('js.avatar_face_random', 'A 3D face picked at random');
     if (a.id === 'blue') return tr('js.avatar_blue', 'Blue head');
     if (a.id === 'wire') return tr('js.avatar_wireframe', 'Wireframe');
@@ -1765,6 +1856,8 @@ var FaceAvatar = (function () {
     renderHandsToggle: function (el, opts) { return renderFlagToggle(el, HANDS_KEY, opts, 'Show my hands'); },
     renderTongueToggle: function (el, opts) { return renderFlagToggle(el, TONGUE_KEY, opts, 'Show my tongue'); },
     HAND_MODEL_FILE: HAND_MODEL_FILE,
+    HAIR_MODEL_FILE: HAIR_MODEL_FILE,
+    createHairSegmenter: createHairSegmenter,
     encodeHands: encodeHands,
     decodeHands: decodeHands,
     handsFromResult: handsFromResult,

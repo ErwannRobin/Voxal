@@ -128,6 +128,7 @@ the same on every screen.
 | Id | |
 |---|---|
 | `cartoon` | the 2D head above; the default, and what an unknown id is drawn as |
+| `me` | *Looks like me*: a 3D face with the sender's own skin, hair, beard, glasses, measured on their device: `docs/avatar-lookalike.md` |
 | `3d` | a 3D face from a hash of the peer id: a different one per peer |
 | `face1` … `face4` | four fixed 3D faces |
 | `blue` | the bare 3D head in one smooth blue, after the plain heads of 3D demos |
@@ -367,9 +368,8 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
 - **Untested on real devices**: tracking quality, CPU/battery on phones, Safari
   and WKWebView (`captureStream` on a 2D canvas). Left/right has been checked on
   a rendered face only (above).
-- **The avatar is generic.** Nothing of the sender's appearance is sent. A
-  personal avatar (a GNM identity, a photo-textured mesh, a chosen character)
-  would be sent once, not per frame. Taking the face shape from the camera's
+- **Only `me` looks like its sender** (`docs/avatar-lookalike.md`); with the others
+  nothing of the sender's appearance is sent. Taking a full 3D face shape from the camera's
   landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
 
 ## Tests

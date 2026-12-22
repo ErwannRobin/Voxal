@@ -310,7 +310,9 @@ cap-sync: gen-build-info
 	      ios/App/App/public/assets/seg/face_landmarker.task \
 	      android/app/src/main/assets/public/assets/seg/face_landmarker.task \
 	      ios/App/App/public/assets/seg/hand_landmarker.task \
-	      android/app/src/main/assets/public/assets/seg/hand_landmarker.task
+	      android/app/src/main/assets/public/assets/seg/hand_landmarker.task \
+	      ios/App/App/public/assets/seg/hair_segmenter.tflite \
+	      android/app/src/main/assets/public/assets/seg/hair_segmenter.tflite
 	@rm -rf ios/App/App/public/assets/rvm android/app/src/main/assets/public/assets/rvm
 	@rm -rf ios/App/App/public/assets/p3m android/app/src/main/assets/public/assets/p3m
 	@rm -rf ios/App/App/public/assets/bgm android/app/src/main/assets/public/assets/bgm ios/App/App/public/assets/lab android/app/src/main/assets/public/assets/lab ios/App/App/public/assets/tongue android/app/src/main/assets/public/assets/tongue

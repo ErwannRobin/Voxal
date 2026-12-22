@@ -17,6 +17,7 @@
   "js.avatar_face_random": "随机选择的 3D 面孔",
   "js.avatar_loading": "正在加载你的头像…",
   "js.avatar_looking_for_your_face": "正在寻找你的脸…",
+  "js.avatar_me": "像我自己",
   "js.avatar_on": "虚拟头像：已开启",
   "js.avatar_unavailable": "头像不可用",
   "js.avatar_unavailable_camera_off": "你的头像无法启动，因此摄像头保持关闭。",

@@ -92,7 +92,7 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?, b?, t?, a?}        peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?, t?, a?, p?}        peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
@@ -104,6 +104,8 @@
  *                  (FaceAvatar.currentBackdrop, on every frame); older builds ignore or drop it.
  *                  `a` is the avatar the sender chose (an id of FaceAvatar.AVATARS, on every frame;
  *                  absent or unknown = the cartoon); older builds ignore or drop it.
+ *                  `p`, about once a second and only with the avatar that looks like its sender, is
+ *                  what they look like: some 90 measured numbers (src/avatar/traits.js), no picture.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -18334,6 +18336,8 @@ var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host r
 var AVATAR_HANDS_CHARS = [96, 188];    // one hand, two hands (FaceAvatar.encodeHands)
 var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.currentBackdrop)
 var AVATAR_ID_CHARS = 16;              // the avatar worn, `a` (an id of FaceAvatar.AVATARS)
+var AVATAR_TRAITS_CHARS = 256;         // what the sender looks like, `p` (src/avatar/traits.js)
+var AVATAR_TRAITS_MS = 2000;           // a receiver remakes that head at most this often
 var AVATAR_CHANGE_MS = 500;            // a receiver changes a peer's avatar at most this often
 var _avatarModeFromUrl = (function() {
   // Only for a page without FaceAvatar, which otherwise reads the URL itself.
@@ -18407,6 +18411,7 @@ function sendAvatarFrame(encoded, extras) {
   if (backdrop) msg.b = backdrop;
   var wearing = FaceAvatar.readStyle();
   if (wearing !== 'cartoon') msg.a = wearing;
+  if (extras && extras.traits && FaceAvatar.avatarById(wearing).own) msg.p = extras.traits;
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
   } else {
@@ -18428,17 +18433,17 @@ function avatarStats() {
     detectMs: Math.round(st.detectMs * 10) / 10,
     handsMs: Math.round((st.handsMs || 0) * 10) / 10,
     tongue: st.tongue,
-    payloadKbps: Math.round(fps * (st.bytes + (st.handBytes || 0)) / Math.max(1, st.frames) * 8 / 100) / 10,
+    payloadKbps: Math.round(fps * (st.bytes + (st.handBytes || 0) + (st.traitBytes || 0)) / Math.max(1, st.frames) * 8 / 100) / 10,
     // base64 + the JSON envelope ({type, peerId, f}) ≈ 170 bytes a frame; hands
     // are base64 too.
-    wireKbpsApprox: Math.round(fps * (170 + (st.handBytes || 0) / Math.max(1, st.frames) * 4 / 3) * 8 / 100) / 10
+    wireKbpsApprox: Math.round(fps * (170 + ((st.handBytes || 0) + (st.traitBytes || 0)) / Math.max(1, st.frames) * 4 / 3) * 8 / 100) / 10
   };
 }
 
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h, b, t, a) {
+function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18450,15 +18455,16 @@ function relayAvatarFrameAtHost(sourceId, f, h, b, t, a) {
   if (Number.isInteger(t) && Math.abs(t) <= 100) msg.t = t;
   // Not checked against this build's list: a newer joiner may wear one we lack.
   if (typeof a === 'string' && a.length <= AVATAR_ID_CHARS) msg.a = a;
+  if (typeof p === 'string' && p.length <= AVATAR_TRAITS_CHARS) msg.p = p;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h, b, t, a) {
+function handleAvatarFrame(peerId, f, h, b, t, a, p) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h, t);
@@ -18472,15 +18478,18 @@ function handleAvatarFrame(peerId, f, h, b, t, a) {
       entry.changedAt = now;
       entry.renderer.setStyle(wears);
     }
+    // They come again every second: one that is too soon is not lost.
+    if (p && now - entry.traitsAt >= AVATAR_TRAITS_MS && entry.renderer.setTraits(p)) entry.traitsAt = now;
     entry.renderer.setBackdrop(b);
     entry.renderer.push(frame);
     return;
   }
   var renderer = FaceAvatar.createRenderer({ seed: peerId, style: FaceAvatar.avatarById(a).id });
   if (!renderer.stream) { renderer.destroy(); return; }
+  renderer.setTraits(p);
   renderer.setBackdrop(b);
   renderer.push(frame);
-  _avatarReceivers.set(peerId, { renderer: renderer, changedAt: performance.now() });
+  _avatarReceivers.set(peerId, { renderer: renderer, changedAt: performance.now(), traitsAt: p ? performance.now() : -AVATAR_TRAITS_MS });
   armAvatarStaleCheck();
   scheduleStageRelayout();
   updatePeerList();
@@ -20581,7 +20590,7 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -20985,7 +20994,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;

@@ -17,6 +17,7 @@
   "js.avatar_face_random": "Случайное 3D-лицо",
   "js.avatar_loading": "Загрузка аватара…",
   "js.avatar_looking_for_your_face": "Ищем ваше лицо…",
+  "js.avatar_me": "Похож на меня",
   "js.avatar_on": "Аватар: включён",
   "js.avatar_unavailable": "Аватар недоступен",
   "js.avatar_unavailable_camera_off": "Не удалось запустить аватар, поэтому камера остаётся выключенной.",

@@ -34,8 +34,16 @@ try {
     all.width = 4 * 480; all.height = 2 * Math.ceil(FaceAvatar.AVATARS.length / 4) * 360;
     const pose = (yaw, named) => ({ seq: 0, present: true, q: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], t: [0, 0, -50], shapes: FaceAvatar.BLENDSHAPES.map((n) => named[n] || 0) });
     const smile = { mouthSmileLeft: 0.55, mouthSmileRight: 0.55 };
+    // Somebody made up, for the avatar that looks like its owner.
+    const { encodeTraits } = await import('/avatar/traits.js');
+    const somebody = encodeTraits({
+      skin: [214, 164, 136], hair: [92, 48, 26], brow: [70, 40, 26], iris: [84, 110, 84], lips: [176, 92, 86], shirt: [232, 176, 66], frame: [32, 34, 44],
+      face: Array(34).fill(0), reach: [0, 1.05, 1.15, 1.35, 1.45, 1.5, 1.5, 1.5, 1.45, 1.35, 1.15, 1.05, 0], line: [0.35, 0.65, 0.72, 0.78, 0.82, 0.7, 0.35],
+      long: [0, 0], wide: [1, 1], curl: [0.9], beard: [0, 0, 0, 0], browSize: [1.1], glasses: [1], lens: [0.33], rim: [0.8], lids: [0, 0]
+    });
     for (const [i, a] of FaceAvatar.AVATARS.entries()) {
       const r = FaceAvatar.createRenderer({ seed: 'thumb', style: a.id, width: W, height: H });
+      if (a.own) r.setTraits(somebody);
       if (!(await r.ready3d()) && a.head) throw new Error(a.id + ': no 3D head');
       r.push({ ...pose(0.3, smile), seq: 1 }); r._settle();
       const c = document.createElement('canvas');
@@ -43,6 +51,10 @@ try {
       const g = c.getContext('2d');
       g.imageSmoothingQuality = 'high';
       g.drawImage(r.canvas, W / 2 - 290, 40, 580, 580, 0, 0, 128, 128);
+      if (a.own) {                      // a viewfinder: this one is made from your camera
+        g.strokeStyle = '#fff'; g.lineWidth = 5; g.lineCap = g.lineJoin = 'round';
+        for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.beginPath(); g.moveTo(64 + x * 52, 64 + y * 32); g.lineTo(64 + x * 52, 64 + y * 52); g.lineTo(64 + x * 32, 64 + y * 52); g.stroke(); }
+      }
       out[a.id] = c.toDataURL('image/jpeg', 0.86).split(',')[1];
       if (large) {
         const x = (i % 4) * 480, y = Math.floor(i / 4) * 720, s = all.getContext('2d');
