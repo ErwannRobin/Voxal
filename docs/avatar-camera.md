@@ -129,7 +129,7 @@ the same on every screen.
 |---|---|
 | `cartoon` | the 2D head above; the default, and what an unknown id is drawn as |
 | `me` | *Looks like me*: a 3D face with the sender's own skin, hair, beard, glasses, measured on their device: `docs/avatar-lookalike.md` |
-| `3d` | a 3D face from a hash of the peer id: a different one per peer |
+| `3d` | a 3D face picked at random: a new one at every pick, kept until the next (`avatar-seed`, sent as `s`); from a hash of the peer id before the first pick and on older builds |
 | `face1` … `face4` | four fixed 3D faces |
 | `blue` | the bare 3D head in one smooth blue, after the plain heads of 3D demos |
 | `wire` | the same head as a net of lines |

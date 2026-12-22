@@ -995,7 +995,7 @@ var FaceAvatar = (function () {
     // for good if it cannot: draw() then paints the cartoon.
     var head3d = null;
     var traitsText = null;      // of the avatar that looks like its sender (avatar/traits.js)
-    var style = null, styleGen = 0, ready3d = Promise.resolve(false);
+    var style = null, variant = 0, styleGen = 0, ready3d = Promise.resolve(false);
 
     // The scene behind the head. `backdrop` is null while its module loads, and
     // for good if it cannot: the plain backdrop is drawn then.
@@ -1036,16 +1036,22 @@ var FaceAvatar = (function () {
       _headCosts.delete(cost);
     }
 
-    // Live: `next` is an avatar's id. The one on screen stays until a new 3D
+    // What a head is made from: the peer id, or for '3d' the face its sender
+    // rolled last (`variant`, 0: none yet).
+    function headSeed(avatar) { return avatar.id === '3d' && variant ? 'roll-' + variant : opts.seed; }
+
+    // Live: `next` is an avatar's id, `roll` the rolled face of '3d'. The one on screen stays until a new 3D
     // head has loaded; the cartoon needs no wait.
-    function applyStyle(next) {
+    function applyStyle(next, roll) {
       next = avatarById(next).id;
-      if (destroyed || next === style) return;
+      roll = next === '3d' ? validSeed(roll) : 0;
+      if (destroyed || (next === style && roll === variant)) return;
       style = next;
+      variant = roll;
       styleGen++;
       var avatar = AVATAR_BY_ID[style];
       if (!avatar.head) dropHead();
-      if (!head3d) pal = paletteFor(opts.seed, avatar);
+      if (!head3d) pal = paletteFor(headSeed(avatar), avatar);
       ready3d = avatar.head && (!avatar.own || traitsText) ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
     }
 
@@ -1060,7 +1066,7 @@ var FaceAvatar = (function () {
     }
 
     function loadHead3d(gen, avatar) {
-      var colors = paletteFor(opts.seed, avatar);
+      var colors = paletteFor(headSeed(avatar), avatar);
       return import(new URL('avatar/gnm-head.js', document.baseURI).href).then(function (mod) {
         if (destroyed || gen !== styleGen) return null;
         var traits = avatar.own ? mod.decodeTraits(traitsText) : null;
@@ -1068,7 +1074,7 @@ var FaceAvatar = (function () {
           if (!traits) return null;          // not one we can read: stay as we are
           ['skin', 'hair', 'shirt'].forEach(function (k) { colors[k] = toHex(traits[k]); });
         }
-        return mod.createHead(Object.assign({ traits: traits, seed: hash(opts.seed), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over }, avatar.head));
+        return mod.createHead(Object.assign({ traits: traits, seed: hash(headSeed(avatar)), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over }, avatar.head));
       }).then(function (head) {
         if (!head) return false;
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }
@@ -1774,7 +1780,7 @@ var FaceAvatar = (function () {
 
     // opts.style: an avatar's id, changed by setStyle() alone (a receiver's);
     // without it, the renderer wears this device's own choice (a self-view).
-    applyStyle(opts.style || readStyle());
+    applyStyle(opts.style || readStyle(), opts.style ? opts.roll : readSeed());
     if (!opts.style) _styled.add(applyStyle);
 
     if (over) blank(); else draw();
@@ -1816,6 +1822,7 @@ var FaceAvatar = (function () {
       setTraits: setTraits,
       traits: function () { return traitsText; },
       style: function () { return style; },
+      roll: function () { return variant; },
       // What is behind the head: '' (the plain backdrop) or the wire's text,
       // and how it was last drawn: 'scene', 'still' or false.
       backdrop: function () { return backdropSpec ? backdropText : ''; },
@@ -1941,6 +1948,7 @@ var FaceAvatar = (function () {
 
   var MODE_KEY = 'avatar-mode';
   var STYLE_KEY = 'avatar-style';
+  var SEED_KEY = 'avatar-seed';       // the face '3d' wears; absent: from the peer id
   // What YOUR avatar shows besides the face, off by default. Read by the tracker
   // on every tick, so a change (in either window) needs nothing else.
   var HANDS_KEY = 'avatar-hands';     // '1': a second model, 7.8 MB, follows your hands
@@ -2010,12 +2018,28 @@ var FaceAvatar = (function () {
     try { return avatarById(localStorage.getItem(STYLE_KEY)).id; } catch (e) { return DEFAULT_AVATAR; }
   }
 
+  // A whole number from 1 to 2^32 - 1, or 0. Also for text off the wire.
+  function validSeed(n) {
+    n = Number(n);
+    return Number.isInteger(n) && n > 0 && n <= 0xffffffff ? n : 0;
+  }
+
+  function readSeed() {
+    try { return validSeed(localStorage.getItem(SEED_KEY)); } catch (e) { return 0; }
+  }
+
+  function rollSeed() {
+    var old = readSeed(), next = old;
+    while (next === old) next = 1 + Math.floor(Math.random() * 0xffffffff);
+    try { localStorage.setItem(SEED_KEY, String(next)); } catch (e) { /* private mode */ }
+  }
+
   function syncPickers() { _pickers.forEach(function (p) { p.sync(); }); }
 
   // Puts every self-view on this page in the current choice, and its pickers.
   function applyStyleSetting() {
-    var style = readStyle();
-    _styled.forEach(function (fn) { fn(style); });
+    var style = readStyle(), roll = readSeed();
+    _styled.forEach(function (fn) { fn(style, roll); });
     syncPickers();
   }
 
@@ -2036,6 +2060,7 @@ var FaceAvatar = (function () {
   // restart; to or from the picture, the mode's listener restarts the camera.
   // The avatar goes first, so that the camera comes back wearing it.
   function choose(choice) {
+    if (choice === '3d') rollSeed();   // every pick of it is another face
     if (choice !== 'off') setStyle(choice);
     if ((choice !== 'off') !== readMode()) setMode(choice !== 'off');
     else if (choice !== 'off') writeMode(true);
@@ -2046,7 +2071,7 @@ var FaceAvatar = (function () {
   // the look; the mode's restart is main.js's. A null key is localStorage.clear().
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('storage', function (e) {
-      if (e.key === STYLE_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
+      if (e.key === STYLE_KEY || e.key === SEED_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
       if (e.key === MODE_KEY || e.key === null) { _modeFromUrl = false; syncPickers(); }
     });
   }
@@ -2138,6 +2163,8 @@ var FaceAvatar = (function () {
   var api = {
     MODE_KEY: MODE_KEY,
     STYLE_KEY: STYLE_KEY,
+    SEED_KEY: SEED_KEY,
+    readSeed: readSeed,
     readStyle: readStyle,
     setStyle: setStyle,
     HANDS_KEY: HANDS_KEY,
