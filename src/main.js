@@ -92,7 +92,7 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?, b?, t?, a?, p?, s?, v?} peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?, t?, a?, p?, i?, s?, v?} peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
@@ -106,12 +106,20 @@
  *                  absent or unknown = the cartoon); older builds ignore or drop it.
  *                  `p`, about once a second, is what that avatar is made from when its id does not
  *                  say it: what the sender looks like, some 90 measured numbers and no picture
- *                  (src/avatar/traits.js), or the avatar they made (src/avatar/recipe.js).
+ *                  (src/avatar/traits.js), or the avatar they made (src/avatar/recipe.js). `i` beside
+ *                  it, only with 'me' and once there is one, names their photo (avatar-photo below).
  *                  `s`, only with the random 3D face ('3d'), is the face the sender rolled (a uint32);
  *                  absent = the one from the peer id. Older builds ignore or drop it.
  *                  `v`, only with `b` and while the sender's phone (or hand) turns that scene, is
  *                  how far (a uint32, FaceAvatar.currentTurn); absent = a scene that stands still.
  *                  Older builds ignore or drop it.
+ *   avatar-photo-need { peerId, i }             whoever lacks photo `i` of peerId -> host, and host ->
+ *                  that peer; at most one every AVATAR_PHOTO_ASK_MS per peer. Older builds never ask, so
+ *                  they are never sent one and draw that avatar from `p` alone.
+ *   avatar-photo { peerId, i, d }               the answer, peer -> host -> all others, and host -> who
+ *                  asked later: the skin of the sender's face as a small JPEG for the 3D head
+ *                  (src/avatar/photo.js, about 15 KB, at most AVATAR_PHOTO_BYTES). The host takes only
+ *                  what it asked for. Sent only while the avatar that looks like its sender is worn.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -15892,6 +15900,7 @@ function toggleAvatarPopover(anchor) {
 function syncAvatarHints() {
   var head = FaceAvatar.readHeadOnly() || FaceAvatar.readStyle() === 'pixel';
   document.getElementById('avatar-hint-full').classList.toggle('hidden', head);
+  document.getElementById('avatar-hint-me').classList.toggle('hidden', head);
   document.getElementById('avatar-hint-head').classList.toggle('hidden', !head);
 }
 
@@ -18488,6 +18497,9 @@ var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.curren
 var AVATAR_ID_CHARS = 16;              // the avatar worn, `a` (an id of FaceAvatar.AVATARS)
 var AVATAR_TRAITS_CHARS = 256;         // what the avatar is made from, `p` (src/avatar/traits.js, recipe.js)
 var AVATAR_TRAITS_MS = 2000;           // a receiver remakes that head at most this often
+var AVATAR_PHOTO_BYTES = 65536;        // their photo, `d` of avatar-photo (src/avatar/photo.js)
+var AVATAR_PHOTO_ID_CHARS = 16;
+var AVATAR_PHOTO_ASK_MS = 3000;        // a missing photo is asked for again this long after
 var AVATAR_CHANGE_MS = 500;            // a receiver changes a peer's avatar at most this often
 var _avatarModeFromUrl = (function() {
   // Only for a page without FaceAvatar, which otherwise reads the URL itself.
@@ -18497,6 +18509,10 @@ var _avatarSend = null;                // { tracker, renderer, startedAt }
 var _avatarReceivers = new Map();      // peerId -> { renderer }
 var _avatarRelayRate = new Map();      // host: sourceId -> { second, count }
 var _avatarStaleTimer = null;
+var _avatarPhotoMine = null;           // { id, bytes }: ours, while the avatar that wears it is sent
+var _avatarPhotos = new Map();         // peerId -> { id, bytes }: theirs, as long as their avatar is here
+var _avatarPhotoAsked = new Map();     // peerId -> { id, at }
+var _avatarPhotoServed = new Map();    // who asked + '/' + whose -> { id, at }
 
 function avatarModeEnabled() {
   if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readMode();
@@ -18581,6 +18597,7 @@ function stopAvatarSend() {
   var s = _avatarSend;
   if (!s) return;
   _avatarSend = null;
+  _avatarPhotoMine = null;
   s.stop();
 }
 
@@ -18596,7 +18613,13 @@ function sendAvatarFrame(encoded, extras) {
   var wearing = FaceAvatar.readStyle();
   msg.a = wearing;
   if (wearing === '3d' && FaceAvatar.readSeed()) msg.s = FaceAvatar.readSeed();
-  if (extras && extras.traits && FaceAvatar.needsMore(wearing)) msg.p = extras.traits;
+  // The photo goes with one avatar alone: not with the same person in another style.
+  if (!FaceAvatar.wearsPhoto(wearing)) _avatarPhotoMine = null;
+  if (extras && extras.traits && FaceAvatar.needsMore(wearing)) {
+    msg.p = extras.traits;
+    if (FaceAvatar.wearsPhoto(wearing)) _avatarPhotoMine = extras.photo || null;
+    if (_avatarPhotoMine) msg.i = _avatarPhotoMine.id;
+  }
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
   } else {
@@ -18628,7 +18651,7 @@ function avatarStats() {
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v) {
+function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v, i) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18641,17 +18664,18 @@ function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v) {
   // Not checked against this build's list: a newer joiner may wear one we lack.
   if (typeof a === 'string' && a.length <= AVATAR_ID_CHARS) msg.a = a;
   if (typeof p === 'string' && p.length <= AVATAR_TRAITS_CHARS) msg.p = p;
+  if (msg.p && isAvatarPhotoId(i)) msg.i = i;
   if (Number.isInteger(s) && s > 0 && s <= 0xffffffff) msg.s = s;
   if (Number.isInteger(v) && v >= 0 && v <= 0xffffffff) msg.v = v;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v) {
+function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v, i) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h, t);
@@ -18668,6 +18692,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v) {
     }
     // They come again every second: one that is too soon is not lost.
     if (p && now - entry.traitsAt >= AVATAR_TRAITS_MS && entry.renderer.setTraits(p)) entry.traitsAt = now;
+    if (p) wearAvatarPhoto(entry.renderer, peerId, i);
     entry.renderer.setBackdrop(b);
     entry.renderer.setTurn(v);
     entry.renderer.push(frame);
@@ -18676,6 +18701,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v) {
   var renderer = FaceAvatar.createRenderer({ seed: peerId, style: FaceAvatar.avatarById(a).id, roll: s });
   if (!renderer.stream) { renderer.destroy(); return; }
   renderer.setTraits(p);
+  if (p) wearAvatarPhoto(renderer, peerId, i);
   renderer.setBackdrop(b);
   renderer.setTurn(v);
   renderer.push(frame);
@@ -18685,7 +18711,63 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v) {
   updatePeerList();
 }
 
+// --- The photo of the avatar that looks like its sender (docs/avatar-lookalike.md).
+// Only its name goes with the frames; whoever lacks it asks the host, which asks
+// its owner once and passes it on. So a late guest and a new host have it too.
+
+function isAvatarPhotoId(i) { return typeof i === 'string' && /^[a-z0-9]+$/.test(i) && i.length <= AVATAR_PHOTO_ID_CHARS; }
+
+// Puts on photo `i` of that peer, or none. While it is on its way the one before
+// stays: a better photo must not take the face away for a moment.
+function wearAvatarPhoto(renderer, peerId, i) {
+  if (!isAvatarPhotoId(i)) { _avatarPhotos.delete(peerId); renderer.setPhoto(null); return; }
+  var have = _avatarPhotos.get(peerId);
+  if (have) renderer.setPhoto(have);
+  if (have && have.id === i) return;
+  var asked = _avatarPhotoAsked.get(peerId), now = performance.now();
+  if (asked && now - asked.at < AVATAR_PHOTO_ASK_MS) return;
+  var conn = connections.get(isHost ? peerId : roomCode);
+  if (!conn || !sendDataIfOpen(conn.data, { type: 'avatar-photo-need', peerId: peerId, i: i })) return;
+  _avatarPhotoAsked.set(peerId, { id: i, at: now });
+}
+
+function handleAvatarPhoto(peerId, msg) {
+  var i = msg.i, d = msg.d;
+  if (!peerId || (peer && peerId === peer.id) || !connections.get(peerId) || !isAvatarPhotoId(i)) return;
+  var bytes = d instanceof ArrayBuffer ? new Uint8Array(d) : ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : null;
+  if (!bytes || !bytes.length || bytes.length > AVATAR_PHOTO_BYTES) return;
+  if (isHost) {
+    var asked = _avatarPhotoAsked.get(peerId);
+    if (!asked || asked.id !== i || asked.done) return;
+    asked.done = true;
+  }
+  var photo = { id: i, bytes: bytes };
+  _avatarPhotos.set(peerId, photo);
+  if (isHost) {
+    connections.forEach(function(c, id) {
+      if (id !== peerId && c.data) sendDataIfOpen(c.data, { type: 'avatar-photo', peerId: peerId, i: i, d: bytes });
+    });
+  }
+  var entry = _avatarReceivers.get(peerId);
+  if (entry) entry.renderer.setPhoto(photo);
+}
+
+// Ours, to anyone in the room, and at the host everybody's.
+function serveAvatarPhoto(askerId, dataConn, msg) {
+  if (!peer || !isAvatarPhotoId(msg.i)) return;
+  var mine = msg.peerId === peer.id;
+  if (!mine && !isHost) return;
+  var photo = mine ? (avatarSending() && FaceAvatar.wearsPhoto(FaceAvatar.readStyle()) ? _avatarPhotoMine : null) : _avatarPhotos.get(msg.peerId);
+  if (!photo || photo.id !== msg.i) return;
+  var key = askerId + '/' + msg.peerId, last = _avatarPhotoServed.get(key), now = performance.now();
+  if (last && now - last.at < AVATAR_PHOTO_ASK_MS / 2) return;
+  _avatarPhotoServed.set(key, { id: msg.i, at: now });
+  sendDataIfOpen(dataConn, { type: 'avatar-photo', peerId: msg.peerId, i: photo.id, d: photo.bytes });
+}
+
 function dropAvatarReceiver(peerId) {
+  _avatarPhotos.delete(peerId);
+  _avatarPhotoAsked.delete(peerId);
   var entry = _avatarReceivers.get(peerId);
   if (!entry) return;
   _avatarReceivers.delete(peerId);
@@ -18784,6 +18866,9 @@ function resetKeyedState() {
   _keyedSfuPullHold.clear();
   resetKeyedReceivers();
   resetAvatarReceivers();
+  _avatarPhotos.clear();
+  _avatarPhotoAsked.clear();
+  _avatarPhotoServed.clear();
   _avatarRelayRate.clear();
   _keyedFailures.clear();
   _keyedAcks.clear();
@@ -20780,7 +20865,9 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i); return; }
+    if (msg.type === 'avatar-photo') { handleAvatarPhoto(joinerId, msg); return; }
+    if (msg.type === 'avatar-photo-need') { serveAvatarPhoto(joinerId, dataConn, msg); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -21184,7 +21271,9 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i); return; }
+  if (msg.type === 'avatar-photo') { handleAvatarPhoto(msg.peerId, msg); return; }
+  if (msg.type === 'avatar-photo-need') { serveAvatarPhoto('host', (connections.get(roomCode) || {}).data, msg); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;

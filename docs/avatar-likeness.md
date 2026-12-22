@@ -9,8 +9,9 @@ conditions it was not calibrated on, it is about as wrong as the average face,
 and it gives different people the same wrong features. A real webcam is a
 condition it was not calibrated on.
 
-What came of it instead, colours, hair and front-view proportions only:
-`docs/avatar-lookalike.md`.
+What came of it: `docs/avatar-lookalike.md`. First colours, hair and front-view proportions
+only; now also a fitted shape, from Google's own landmarks (GLR, which this study did not
+test) where they are served, under a photo of the skin, which is most of the likeness.
 
 Nothing in the app changed. The study is `scripts/avatar-likeness/run.sh`.
 

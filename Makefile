@@ -3,7 +3,7 @@
         coverage-api coverage-summary coverage-badge bench bench-app bench-audio bench-video \
         bench-report bench-publish bench-history \
         cap-sync cap-ios cap-android build-android docs release release-official release-core sync-version \
-        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor gnm-head likeness-test tongue-assets tongue-clean tongue-test
+        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor gnm-head gnm-photo likeness-test tongue-assets tongue-clean tongue-test
 
 # Default target
 help:
@@ -23,6 +23,7 @@ help:
 	@echo "  tongue-assets  Download the avatar's tongue tracker (45 MB) into src/assets/tongue"
 	@echo "  tongue-test  Local page: is your tongue followed, and how fast on this computer?"
 	@echo "  gnm-head     Re-bake the avatar camera's 3D head from Google's GNM (needs Python)"
+	@echo "  gnm-photo    Re-bake what the look-like-me avatar's photo needs (needs Python)"
 	@echo "  rvm-assets   Stage the EXPERIMENTAL RVM matting engine (GPL-3.0; local + web previews only) into src/assets/rvm"
 	@echo "  p3m-fetch    Download the EXPERIMENTAL P3M-Net engine (model + ONNX Runtime, sha256-pinned) into src/assets/p3m"
 	@echo "  p3m-assets   Convert P3M-Net from its official checkpoint yourself (needs PyTorch) into src/assets/p3m"
@@ -172,6 +173,12 @@ scene-preview:
 # only for changing scripts/gnm-convert.py. See docs/avatar-camera.md.
 gnm-head:
 	@sh scripts/gnm-head.sh
+
+# And what the photo of the "looks like me" avatar needs besides (head shapes, the
+# skin's layout, the landmarks' places): src/assets/avatar/gnm-photo.bin, committed
+# too. Only for changing scripts/gnm-photo.py. See docs/avatar-lookalike.md.
+gnm-photo:
+	@sh scripts/gnm-photo.sh
 
 # A page, for this computer only, to check on a REAL face whether a 3D head
 # shaped from the camera looks like its owner (docs/avatar-likeness.md). Not

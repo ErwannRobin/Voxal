@@ -127,8 +127,8 @@ the same on every screen.
 
 | Id | |
 |---|---|
-| `me` | *Looks like me*: a 3D face with the sender's own skin, hair, beard, glasses, measured on their device: `docs/avatar-lookalike.md` |
-| `me-film`, `me-anime`, `me-manga`, `me-comic`, `me-paint`, `me-sketch` | the same person in another style. Not chips of their own: a row of styles under the chips while a *Looks like me* is worn |
+| `me` | *Looks like me*: a 3D face shaped like the sender's, with their own skin as a still picture (which is sent) and their hair, glasses and colours: `docs/avatar-lookalike.md` |
+| `me-film`, `me-anime`, `me-manga`, `me-comic`, `me-paint`, `me-sketch` | the same person in another style, drawn from what is measured alone: no picture is taken or sent. Not chips of their own: a row of styles under the chips while a *Looks like me* is worn |
 | `custom` | *My own avatar*, made in the avatar studio (below) |
 | `film1`-`film4`, `anime1`-`anime4`, `manga1`-`manga2`, `comic1`-`comic3`, `paint1`-`paint2`, `sketch1` | ready-made characters: recipes in `src/avatar/catalogue.js` |
 | `3d` | a 3D face picked at random: a new one at every pick, kept until the next (`avatar-seed`, sent as `s`); from a hash of the peer id before the first pick and on older builds |
@@ -518,8 +518,8 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
   and WKWebView (`captureStream` on a 2D canvas). Left/right has been checked on
   a rendered face only (above).
 - **Only *Looks like me* looks like its sender** (`docs/avatar-lookalike.md`); with the others
-  nothing of the sender's appearance is sent. Taking a full 3D face shape from the camera's
-  landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
+  nothing of the sender's appearance is sent. In the *real* style it sends a still picture of
+  their skin.
 
 ## Tests
 

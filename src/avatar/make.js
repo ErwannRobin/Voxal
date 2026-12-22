@@ -9,6 +9,7 @@ export { decodeRecipe, encodeRecipe, randomRecipe, whole } from './recipe.js';
 export { decodeTraits } from './traits.js';
 export { recipeFromTraits } from './likeness.js';
 export { READY } from './catalogue.js';
+export { openPhoto } from './gnm-head.js';
 
 // behind(w, h): the picture behind the head when no scene is chosen.
 const before = (head, r) => Object.assign(head, { recipe: r, behind: (w, h) => decor(r.style, r.back, w, h) });
@@ -20,7 +21,8 @@ export async function createAny(recipe, opts) {
 }
 
 // Somebody measured by traits-capture.js, in one of the STYLES. In the natural
-// one the head is shaped from the traits themselves, which say more than a recipe.
+// one the head is shaped from the traits themselves, which say more than a recipe,
+// and wears opts.photo when there is one; no other style does.
 export async function createLike(traits, style, opts) {
   const r = recipeFromTraits(traits, style || 'natural');
   return r.style === 'natural' ? before(await createHead(Object.assign({}, opts, { traits })), r) : createAny(r, opts);
