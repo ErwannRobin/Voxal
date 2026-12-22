@@ -1439,9 +1439,9 @@ test.describe('head over the picture', () => {
       window._trackers = [];
       FaceAvatar.startTracker = (stream, onFrame, opts = {}) => {
         const t = { opts, onFrame, stopped: false, sources: [stream], ready: Promise.resolve(true), setSource(s) { t.sources.push(s); }, stop() { t.stopped = true; }, stats() { return {}; } };
-        t.look = (present) => {
+        t.look = (present, hands = []) => {
           opts.grab(_picture);
-          opts.onLook({ present, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [0, 0, -60], tongueSide: 0 });
+          opts.onLook({ present, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [0, 0, -60], tongueSide: 0, hands });
         };
         _trackers.push(t);
         return t;
@@ -1476,7 +1476,7 @@ test.describe('head over the picture', () => {
       expect(out.reds).toBe(0);
       expect(out.corner).toEqual(out.camCorner);
       expect(out.middle).not.toEqual([0, 170, 0, 255]);   // the avatar, not just a wiped wall
-      expect(out).toMatchObject({ hands: false, ended: 'ended' });
+      expect(out).toMatchObject({ hands: true, ended: 'ended' });
     });
   }
 
@@ -1499,6 +1499,97 @@ test.describe('head over the picture', () => {
     });
     expect(out).toMatchObject({ before: false, cartoon: 0, after: true, reds: 0 });
     expect(out.corner).toEqual(out.camCorner);
+  });
+
+  // An open hand, fingers up, over the red face: magenta in the picture.
+  async function withHand(page) {
+    await setup(page);
+    await page.evaluate(() => {
+      // Landmarks in cm from the wrist, 45 cm from the camera (240 px high, 63°).
+      const cm = [[0, 0], [2.5, 2], [4, 4], [5, 6], [5.5, 8]];
+      [[2.6, 9], [0.9, 9.3], [-0.8, 9], [-2.4, 8.2]].forEach(([x, y]) => { for (let i = 0; i < 4; i++) cm.push([x * (1 + i * 0.12), y + i * 2.4]); });
+      const k = 120 / Math.tan(31.5 * Math.PI / 180) / 45, at = cm.map(([x, y]) => [160 + x * k, 165 - y * k]);
+      window._hand = (far = 45) => ({ right: true, p: [0, 0, -far], pts: new Float32Array(63), lm: at.map(([x, y]) => ({ x: x / 320, y: y / 240 })) });
+      window._tip = at[12].map(Math.round);
+      window._palm = [160, 145];
+      const g = _cam.getContext('2d');
+      g.strokeStyle = g.fillStyle = '#f0f'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 2.4 * k;
+      [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12], [0, 13, 14, 15, 16], [0, 17, 18, 19, 20]].forEach((f) => { g.beginPath(); f.forEach((i, n) => g[n ? 'lineTo' : 'moveTo'](...at[i])); g.stroke(); });
+      g.lineWidth = 5 * k; g.beginPath(); [0, 5, 9, 13, 17].forEach((i, n) => g[n ? 'lineTo' : 'moveTo'](...at[i])); g.closePath(); g.fill(); g.stroke();
+      g.beginPath(); g.moveTo(...at[0]); g.lineTo(160, 240); g.stroke();
+      window._pink = (c, [x, y]) => { const p = _px(c, x, y); return p[0] > 230 && p[1] < 30 && p[2] > 230; };
+    });
+  }
+
+  for (const style of ['cartoon', 'blue']) {
+    test(`${style}: your real hand is in front of the avatar, and none of your face with it`, async ({ page }) => {
+      await withHand(page);
+      const out = await page.evaluate(async (style) => {
+        FaceAvatar.setStyle(style);
+        const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' }), c = swap.renderer.canvas, t = _trackers[0];
+        await swap.renderer.ready3d();
+        const see = (...a) => { t.look(...a); return { tip: _pink(c, _tip), palm: _pink(c, _palm), reds: _reds(c) }; };
+        const r = { camera: [_pink(_cam, _tip), _pink(_cam, _palm)], front: see(true, [_hand()]), behind: see(true, [_hand(90)]), gone: see(true) };
+        swap.stop();
+        return r;
+      }, style);
+      expect(out.camera).toEqual([true, true]);
+      expect(out.front).toEqual({ tip: true, palm: true, reds: 0 });
+      expect(out.behind).toEqual({ tip: false, palm: false, reds: 0 });
+      expect(out.gone).toEqual({ tip: false, palm: false, reds: 0 });
+    });
+  }
+
+  test('a hand that hides the face does not blur the picture, for two seconds', async ({ page }) => {
+    await withHand(page);
+    const out = await page.evaluate(async () => {
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' }), c = swap.renderer.canvas, t = _trackers[0];
+      const see = (...a) => { t.look(...a); const p = _px(c, 41, 8), q = _px(c, 43, 8); return { sharp: Math.abs(p[2] - q[2]) > 200, hand: _pink(c, _palm), reds: _reds(c) }; };
+      const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+      const r = { never: see(false, [_hand()]) };      // no face found yet: a hand proves nothing
+      see(true);
+      await wait(600);                                 // longer than a lost face is held
+      r.hidden = see(false, [_hand()]);
+      await wait(1600);
+      r.late = see(false, [_hand()]);
+      swap.stop();
+      return r;
+    });
+    expect(out.never).toMatchObject({ sharp: false });
+    expect(out.hidden).toEqual({ sharp: true, hand: true, reds: 0 });
+    expect(out.late).toMatchObject({ sharp: false });
+  });
+
+  test('hands are looked for in the very picture that is drawn on, whatever "Show my hands" says', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      localStorage.removeItem('avatar-hands');
+      const cam = document.createElement('canvas');
+      cam.width = 64; cam.height = 48;
+      const paint = setInterval(() => cam.getContext('2d').fillRect(0, 0, 64, 48), 20);
+      const made = (o) => ({ createFromOptions: () => Promise.resolve(Object.assign({ close() {} }, o)) });
+      const lm = Array.from({ length: 21 }, (_, i) => ({ x: 0.3 + i * 0.01, y: 0.5 - i * 0.01, z: 0 }));
+      let looks = 0;
+      const seen = [];
+      VideoEffects.loadVisionRuntime = () => Promise.resolve({
+        FaceLandmarker: made({ detectForVideo: () => ({}) }),
+        // Seen every other time: a miss must not leave the last hand behind.
+        HandLandmarker: made({ detectForVideo: (picture) => { seen.push(picture === copy); return looks++ % 2 ? {} : { landmarks: [lm], worldLandmarks: [lm], handedness: [[{ categoryName: 'Right', score: 1 }]] }; } })
+      });
+      const copy = document.createElement('canvas'), got = [];
+      const run = (opts) => {
+        const t = FaceAvatar.startTracker(cam.captureStream(30), () => {}, opts);
+        return new Promise((ok) => setTimeout(() => { t.stop(); ok(); }, 1200));
+      };
+      await run({ hands: true, grab: () => copy, onLook: (s) => got.push([looks, s.hands.length]) });
+      const asked = seen.length;
+      await run({});                                   // the full avatar still follows the setting
+      clearInterval(paint);
+      return { same: seen.every(Boolean), asked, after: seen.length, wrong: got.filter(([n, h]) => h !== n % 2).length, with: got.filter(([, h]) => h).length };
+    });
+    expect(out.asked).toBeGreaterThan(2);
+    expect(out.after).toBe(out.asked);
+    expect(out).toMatchObject({ same: true, wrong: 0 });
+    expect(out.with).toBeGreaterThan(0);
   });
 
   test('the camera never shows before a face is found, nor once it is lost', async ({ page }) => {
