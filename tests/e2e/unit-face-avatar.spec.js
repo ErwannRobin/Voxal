@@ -791,7 +791,7 @@ test.describe('hands', () => {
       relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(2, {})), 'x'.repeat(5000));
       relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(3, {})));
       const seen = _avatarReceivers.get('a').renderer._hands().hands.length;
-      sendAvatarFrame('f', h); sendAvatarFrame('f', null);
+      sendAvatarFrame('f', { hands: h }); sendAvatarFrame('f', null);
       return { keys: sent.map((m) => Object.keys(m).sort().join()), same: sent[0].h === h, seen };
     }, [frameJs(), handJs()]);
     expect(out.keys).toEqual(['f,h,peerId,type', 'f,peerId,type', 'f,peerId,type', 'f,h,peerId,type', 'f,peerId,type']);
@@ -886,6 +886,133 @@ test.describe('tongue', () => {
         return res;
       }, [frameJs(), style]);
       expect(out[1]).toBeGreaterThan(out[0] + 60);
+    });
+  }
+});
+
+// The model behind the tongue (src/avatar/tongue-worker.js), with a stand-in
+// worker: 45 MB of files are not staged here.
+test.describe('tongue model', () => {
+  // look() on a face whose mouth corners land on (194, 300) and (254, 300) of the
+  // model's 448 px picture, then the worker's answer.
+  const bench = `(async function () {
+    var sent = [], w = { postMessage: function (m) { sent.push(m); }, terminate: function () { w.dead = true; } };
+    var model = FaceAvatar.createTongueModel({ worker: function () { return w; } });
+    var c = document.createElement('canvas'); c.width = c.height = 448;
+    c.getContext('2d').fillRect(0, 0, 448, 448);
+    var m = 448 / 2 / 1.2, lm = [], put = function (i, x, y) { lm[i] = { x: x / 448, y: y / 448 }; };
+    for (var i = 0; i < 478; i++) put(i, 224, 224);
+    put(0, 224 - m, 224 - m); put(1, 224 + m, 224 + m); put(78, 194, 300); put(308, 254, 300);
+    var say = function (d) { w.onmessage({ data: d }); };
+    var ask = async function (reading, yaw) {
+      var n = sent.length;
+      for (var k = 0; k < 40 && sent.length === n; k++) { model.look(c, lm, 448, 448, yaw || 0); await new Promise(function (r) { setTimeout(r, 10); }); }
+      if (sent.length === n) return null;
+      say(Object.assign({ type: 'reading', id: sent[n].id, ms: 5, spread: 2, side: 0, corners: [[196, 300], [252, 303]] }, reading));
+      return [model.out(), +model.side().toFixed(2)];
+    };
+    return { model: model, w: w, sent: sent, say: say, ask: ask };
+  })()`;
+
+  test('says out, in and to which side, whatever way the head is turned', async ({ page }) => {
+    const out = await page.evaluate(async (mk) => {
+      const b = await eval(mk);
+      const early = b.model.state();
+      b.say({ type: 'ready', backend: 'webgpu', ms: 5 });
+      const res = {
+        early, load: b.sent[0].type, on: b.model.state(),
+        in: await b.ask({}), out: await b.ask({ spread: 9 }),
+        between: await b.ask({ spread: 5.2 }), gone: await b.ask({ spread: 4 }), stillIn: await b.ask({ spread: 5.2 }),
+        left: await b.ask({ spread: 9, side: 0.03 }), right: await b.ask({ spread: 9, side: -0.09 }),
+        turned: await b.ask({ spread: 9, side: 0.03 }, 0.3),
+        // A hand over the mouth: points elsewhere, however "out" they look.
+        elsewhere: await b.ask({ spread: 30, corners: [[90, 200], [150, 200]] }), on2: b.model.state(),
+      };
+      await b.ask({ spread: 9 });
+      b.model.rest();
+      return { ...res, shut: b.model.out() };
+    }, bench);
+    expect(out).toEqual({
+      early: 'loading', load: 'load', on: 'on', in: [false, 0], out: [true, 0], between: [true, 0], gone: [false, 0], stillIn: [false, 0],
+      left: [true, 0.75], right: [true, -1], turned: [true, 0], elsewhere: [false, 0], on2: 'on', shut: false,
+    });
+  });
+
+  // One page load each: the reason is kept for the page's life.
+  const refusals = {
+    'too slow here (300 ms)': (b) => b.say({ type: 'ready', backend: 'wasm', ms: 300 }),
+    'glr-small.onnx: HTTP 404': (b) => b.say({ type: 'failed', error: 'glr-small.onnx: HTTP 404' }),
+    'its points do not fit the face': async (b) => {
+      b.say({ type: 'ready', backend: 'webgpu', ms: 5 });
+      for (let i = 0; i < 12; i++) await b.ask({ spread: 70, corners: [[90, 200], [150, 200]] });
+    },
+  };
+  for (const [why, act] of Object.entries(refusals)) {
+    test(`gives way to the colour rule: ${why}`, async ({ page }) => {
+      const out = await page.evaluate(async ([mk, act]) => {
+        const b = await eval(mk);
+        await eval('(' + act + ')')(b);
+        return { ...b.model.info(), out: b.model.out(), dead: !!b.w.dead };
+      }, [bench, act.toString()]);
+      expect(out).toMatchObject({ state: 'off', why, out: false, dead: true });
+    });
+  }
+
+  test('reads the tip and the side from the points, along a tilted mouth', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const T = await import('/avatar/tongue.js');
+      const xy = new Float32Array(T.POINTS * 2), v = new Float32Array(T.POINTS).fill(4);
+      const put = (i, x, y) => { xy[i * 2] = x; xy[i * 2 + 1] = y; };
+      put(T.CORNERS[0], 200, 280); put(T.CORNERS[1], 260, 340);           // 45 degrees
+      const tip = (along, down) => T.TIP.forEach((i) => { put(i, 230 + (along - down) * Math.SQRT1_2, 310 + (along + down) * Math.SQRT1_2); v[i] = 81; });
+      tip(0, 40); const straight = T.readPoints(xy, v);
+      tip(20, 40); const side = T.readPoints(xy, v);
+      return { n: T.TONGUE.length, all: T.TIP.every((i) => T.TONGUE.includes(i)), spread: straight.spread, straight: straight.side, side: side.side * T.SIZE / T.EXPAND };
+    });
+    expect(out).toMatchObject({ n: 66, all: true });
+    expect(out.spread).toBeCloseTo(9, 3);
+    expect(out.straight).toBeCloseTo(0, 4);
+    expect(out.side).toBeCloseTo(20, 2);
+  });
+
+  test('the side travels beside the frame, and the host drops a malformed one alone', async ({ page }) => {
+    await seedRoom(page, { selfId: 'host', isHost: true, connections: [{ id: 'a' }, { id: 'b' }] });
+    const out = await page.evaluate((mk) => {
+      const make = eval(mk), sent = [];
+      connections.get('b').data.send = (m) => sent.push(m.t);
+      [-60, 101, 2.5, '7', null].forEach((t, i) => relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(i + 1, {})), undefined, undefined, t));
+      sendAvatarFrame('f', { hands: null, tongueSide: 40 }); sendAvatarFrame('f', { hands: null, tongueSide: null });
+      const f = FaceAvatar.encodeFrame(make(1, {}));
+      return { sent, enc: [-1, 0, 0.004, 0.404, 3].map(FaceAvatar.encodeTongueSide), dec: [-60, 101, 2.5, '7', undefined].map((t) => FaceAvatar.decodeFrame(f, null, t).tongueSide) };
+    }, frameJs());
+    expect(out.sent).toEqual([-60, undefined, undefined, undefined, undefined, 40, undefined]);
+    expect(out.enc).toEqual([-100, null, null, 40, 100]);
+    expect(out.dec).toEqual([-0.6, 0, 0, 0, 0]);
+  });
+
+  for (const style of ['cartoon', '3d']) {
+    test(`${style}: the tongue leans to its side`, async ({ page }) => {
+      const out = await page.evaluate(async ([mk, style]) => {
+        const make = eval(mk);
+        const r = FaceAvatar.createRenderer({ seed: 'peer-b', style, width: 320, height: 240 });
+        await r.ready3d();
+        const g = r.canvas.getContext('2d');
+        const shot = (seq, side, out) => {
+          r.push({ ...make(seq, { jawOpen: 0.4, tongueOut: out }), tongueSide: side }); r._settle();
+          return g.getImageData(100, 110, 120, 90).data;
+        };
+        // Where the picture changes when the tongue comes out, on average.
+        const without = shot(1, 0, 0), middle = (d) => {
+          let x = 0, n = 0;
+          for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - without[i]) + Math.abs(d[i + 1] - without[i + 1]) > 60) { x += (i / 4) % 120; n++; }
+          return x / n;
+        };
+        const res = [-1, 0, 1].map((s, i) => middle(shot(i + 2, s, 1)));
+        r.destroy();
+        return res;
+      }, [frameJs(), style]);
+      expect(out[0]).toBeLessThan(out[1] - 1);
+      expect(out[2]).toBeGreaterThan(out[1] + 1);
     });
   }
 });

@@ -205,7 +205,7 @@
   "ui.avatar_hands": "Montrer mes mains",
   "ui.avatar_hands_hint": "Ton avatar montre aussi tes mains et tes doigts quand la caméra les voit. Ils sont suivis sur cet appareil. Demande plus de puissance de calcul et télécharge 8 Mo la première fois.",
   "ui.avatar_tongue": "Montrer ma langue",
-  "ui.avatar_tongue_hint": "Ton avatar tire la langue quand tu le fais. Il devine d'après la couleur de ta bouche, il peut donc se tromper. Ouvre un peu la bouche.",
+  "ui.avatar_tongue_hint": "Ton avatar tire la langue quand tu le fais. Il peut se tromper. Ouvre un peu la bouche. Sur un ordinateur, cela peut télécharger 45 Mo une fois.",
   "ui.back": "Retour",
   "ui.background": "Arrière-plan",
   "ui.best_quality": "Meilleure qualité",

@@ -203,7 +203,7 @@
   "ui.avatar_hands": "Show my hands",
   "ui.avatar_hands_hint": "Your avatar also shows your hands and fingers when the camera sees them. They are tracked on this device. Uses more processing power, and downloads 8 MB the first time.",
   "ui.avatar_tongue": "Show my tongue",
-  "ui.avatar_tongue_hint": "Your avatar sticks its tongue out when you do. It guesses from the color of your mouth, so it can be wrong. Open your mouth a little.",
+  "ui.avatar_tongue_hint": "Your avatar sticks its tongue out when you do. It can be wrong. Open your mouth a little. On a computer, this may download 45 MB once.",
   "ui.back": "Back",
   "ui.background": "Background",
   "ui.best_quality": "Best Quality",

@@ -100,7 +100,7 @@ var FaceAvatar = (function () {
 
   // Untrusted input (it came off the wire): anything that is not exactly one
   // frame of this version is null, never an exception.
-  function decodeFrame(s, hands) {
+  function decodeFrame(s, hands, tongueSide) {
     if (typeof s !== 'string' || s.length !== FRAME_B64_CHARS) return null;
     var bin;
     try { bin = atob(s); } catch (e) { return null; }
@@ -115,8 +115,14 @@ var FaceAvatar = (function () {
     for (var k = 0; k < 4; k++) q.push(dv.getInt16(56 + 2 * k, true) / 32767);
     var t = [];
     for (var j = 0; j < 3; j++) t.push(dv.getInt16(64 + 2 * j, true) / 10);
-    return { seq: dv.getUint16(1, true), present: !!(buf[3] & 1), shapes: shapes, q: normalizeQuat(q), t: t, hands: decodeHands(hands) };
+    return { seq: dv.getUint16(1, true), present: !!(buf[3] & 1), shapes: shapes, q: normalizeQuat(q), t: t, hands: decodeHands(hands), tongueSide: decodeTongueSide(tongueSide) };
   }
+
+  // Which side the tongue points to rides beside the frame too (`t` of
+  // avatar-frame), like the hands: a whole number, -100 to 100, + toward the
+  // subject's left (the picture's right). Straight, or no tongue = no field.
+  function encodeTongueSide(side) { return Math.round(clamp(+side || 0, -1, 1) * 100) || null; }
+  function decodeTongueSide(v) { return Number.isInteger(v) && Math.abs(v) <= 100 ? v / 100 : 0; }
 
   // --- Hands -----------------------------------------------------------------
   //
@@ -253,6 +259,137 @@ var FaceAvatar = (function () {
     return gate / (1 + Math.exp(-z));
   }
 
+  // That rule is the fallback. On a computer fast enough for it, a model that
+  // really follows the tongue is asked instead: Google's GLR-small, in a worker
+  // (src/avatar/tongue-worker.js, 45 MB fetched the first time). Its files are
+  // optional (scripts/tongue-fetch.sh); without them, on a phone, on a slow
+  // computer, or if its points do not fit this face, the rule stays in charge.
+  var TONGUE_SLOW_MS = 120;         // one look costing more: not on this computer
+  var TONGUE_MIN_OPEN = 0.1;        // a mouth more shut than this holds its tongue
+  var TONGUE_SPREAD = [4.8, 5.6];   // px: in below the first, out above the second, else as before
+  var TONGUE_APART = 28;            // px of 448: the model's mouth corners from MediaPipe's
+  var TONGUE_DISTRUST = 10;         // looks in a row that never fit: it does not work here
+  var TONGUE_SIDE = [0.008, 0.04];  // face sizes: straight below the first, full at the second
+  var TONGUE_FORWARD = 0.1;         // how far a tongue that is out stands in front of the lips (measured on the 3D head)
+  var MODEL_SIZE = 448, MODEL_EXPAND = 1.2;   // as in src/avatar/tongue.js
+  // Why the model is not used, once that is known: kept for the page's life, so
+  // that a camera turned off and on does not download and measure it again.
+  var _tongueModelOff = '';
+
+  function isComputer() {
+    var n = typeof navigator === 'undefined' ? {} : navigator;
+    return !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) &&
+      !/Mobi|Android|iPhone|iPad|iPod/i.test(n.userAgent || '') &&
+      !((n.maxTouchPoints || 0) > 1 && /Mac/.test(n.platform || ''));
+  }
+
+  // The square of the picture the model wants: the face's box, a fifth larger.
+  function tongueBox(lm, w, h) {
+    var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (var i = 0; i < lm.length; i++) {
+      x0 = Math.min(x0, lm[i].x * w); x1 = Math.max(x1, lm[i].x * w);
+      y0 = Math.min(y0, lm[i].y * h); y1 = Math.max(y1, lm[i].y * h);
+    }
+    var side = Math.max(x1 - x0, y1 - y0) * MODEL_EXPAND;
+    return { x: (x0 + x1 - side) / 2, y: (y0 + y1 - side) / 2, side: side };
+  }
+
+  // A turned head carries a straight tongue to one side of the lips: `sinYaw`
+  // takes that off.
+  function tongueSideFrom(side, sinYaw) {
+    var s = side - TONGUE_FORWARD * sinYaw, a = Math.abs(s);
+    return a < TONGUE_SIDE[0] ? 0 : clamp(s / TONGUE_SIDE[1], -1, 1);
+  }
+
+  // → { state(), info(), look(source, lm, w, h, sinYaw), rest(), out(), side(), close() }.
+  // One look at a time; the answer to a look shows in out() and side() later.
+  function createTongueModel(opts) {
+    opts = opts || {};
+    var state = 'loading', worker = null, backend = '', avg = 0;
+    var out = false, side = 0, pending = null, lastAt = -1e9, id = 0, fitted = false, unfit = 0;
+    var canvas = document.createElement('canvas');
+    canvas.width = canvas.height = MODEL_SIZE;
+    var g = canvas.getContext('2d');
+
+    function close() {
+      if (worker) worker.terminate();
+      worker = pending = null;
+      out = false; side = 0;
+      canvas.width = canvas.height = 0;
+    }
+    function giveUp(why) {
+      if (state === 'off') return;
+      state = 'off';
+      _tongueModelOff = why;
+      close();
+      console.info('[Avatar] tongue model not used: ' + why);
+    }
+    function onMessage(e) {
+      var m = e.data || {};
+      if (m.type === 'failed') return giveUp(m.error);
+      if (m.type === 'ready') {
+        backend = m.backend; avg = m.ms;
+        if (avg > TONGUE_SLOW_MS) return giveUp('too slow here (' + Math.round(avg) + ' ms)');
+        state = 'on';
+        return;
+      }
+      var p = pending;
+      if (m.type !== 'reading' || !p || p.id !== m.id) return;
+      pending = null;
+      avg = avg * 0.9 + m.ms * 0.1;
+      if (avg > TONGUE_SLOW_MS * 1.7) return giveUp('became too slow (' + Math.round(avg) + ' ms)');
+      // Its points must lie on this face. A graphics driver can return nonsense
+      // without an error, and a hand over the mouth is not a tongue.
+      var fits = Math.max(Math.hypot(m.corners[0][0] - p.corners[0][0], m.corners[0][1] - p.corners[0][1]),
+        Math.hypot(m.corners[1][0] - p.corners[1][0], m.corners[1][1] - p.corners[1][1])) < TONGUE_APART;
+      if (fits) fitted = true;
+      else if (!fitted && ++unfit >= TONGUE_DISTRUST) return giveUp('its points do not fit the face');
+      if (p.dropped) return;
+      out = fits && m.spread > TONGUE_SPREAD[out ? 0 : 1];
+      side = out ? tongueSideFrom(m.side, p.sinYaw) : 0;
+    }
+
+    try {
+      worker = opts.worker ? opts.worker() : new Worker(new URL('avatar/tongue-worker.js', document.baseURI), { type: 'module' });
+      worker.onmessage = onMessage;
+      worker.onerror = function (e) { giveUp((e && e.message) || 'worker error'); };
+      worker.postMessage({ type: 'load', base: new URL('assets/tongue/', document.baseURI).href });
+    } catch (e) { giveUp(e.message); }
+
+    return {
+      state: function () { return state; },
+      info: function () { return { state: state, backend: backend, ms: avg, why: state === 'off' ? _tongueModelOff : '' }; },
+      out: function () { return out; },
+      side: function () { return side; },
+      // The mouth is shut: in, whatever a look still on its way says.
+      rest: function () { out = false; side = 0; if (pending) pending.dropped = true; },
+      look: function (source, lm, w, h, sinYaw) {
+        var now = performance.now();
+        if (state !== 'on') return;
+        if (pending) { if (now - pending.at > 5000) giveUp('no answer'); return; }
+        // At most half of the time: the face and the call come first.
+        if (now - lastAt < Math.max(45, avg * 2)) return;
+        var box = tongueBox(lm, w, h);
+        if (!(box.side > 16)) return;
+        var k = MODEL_SIZE / box.side;
+        var corners = [lm[78], lm[308]].map(function (p) { return [(p.x * w - box.x) * k, (p.y * h - box.y) * k]; })
+          .sort(function (a, b) { return a[0] - b[0]; });
+        var mine = pending = { id: ++id, at: now, corners: corners, sinYaw: sinYaw || 0, dropped: false };
+        lastAt = now;
+        // Black outside the picture, as the model was trained.
+        g.fillStyle = '#000';
+        g.fillRect(0, 0, MODEL_SIZE, MODEL_SIZE);
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(source, -box.x * k, -box.y * k, w * k, h * k);
+        createImageBitmap(canvas).then(function (picture) {
+          if (worker && pending === mine) worker.postMessage({ type: 'read', id: mine.id, picture: picture }, [picture]);
+          else picture.close();
+        }).catch(function () { if (pending === mine) pending = null; });
+      },
+      close: function () { state = 'off'; close(); }
+    };
+  }
+
   // One small crop per reading: the mouth, copied off the video once.
   function createTongueReader() {
     var c = document.createElement('canvas');
@@ -381,8 +518,9 @@ var FaceAvatar = (function () {
     return make('GPU').catch(function () { return make('CPU'); });
   }
 
-  // Watches `rawStream` and calls onFrame(encoded, frame, encodedHands) for every
-  // frame worth sending; encodedHands is null with no hand in view. Hands and
+  // Watches `rawStream` and calls onFrame(encoded, frame, extras) for every frame
+  // worth sending; extras is { hands, tongueSide }, each as it goes on the wire, null
+  // with no hand in view and with no tongue to one side. Hands and
   // tongue follow their settings live, and neither can stop the face: a hand
   // model that will not load is an avatar without hands. Returns { ready: Promise, setSource(stream), stop(), stats() }; `ready` rejects when
   // the runtime or the model cannot be loaded, and the caller falls back.
@@ -394,7 +532,7 @@ var FaceAvatar = (function () {
     var pose = { q: [0, 0, 0, 1], t: REST_T.slice() };
     var detectAvg = 0;
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
-    var hands = [], handMisses = 0, tongue = 0, tongueReader = null;
+    var hands = [], handMisses = 0, tongue = 0, tongueReader = null, tongueModel = null, landmarks = null;
     var stats = { handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
 
     var video = document.createElement('video');
@@ -449,6 +587,36 @@ var FaceAvatar = (function () {
       stats.handsMs = handsAvg;
     }
 
+    // Fills shapes.tongueOut and returns the side. The model when it is there,
+    // the colour rule until then and otherwise; both are eased over two or three
+    // frames: no flicker.
+    function trackTongue(lm, shapes) {
+      if (!readFlag(TONGUE_KEY)) {
+        if (tongueModel) { tongueModel.close(); tongueModel = null; }
+        tongue = 0;
+        return 0;
+      }
+      if (!tongueModel && !_tongueModelOff && isComputer()) tongueModel = FaceAvatar.createTongueModel();
+      if (tongueModel && _tongueModelOff) { tongueModel = null; tongue = 0; }
+      if (!lm) { tongue = 0; if (tongueModel) tongueModel.rest(); return 0; }
+      if (!tongueReader) tongueReader = createTongueReader();
+      var w = video.videoWidth, h = video.videoHeight, f = null;
+      try { f = tongueReader.features(video, lm, w, h); } catch (e) { /* no crop */ }
+      if (!tongueModel || tongueModel.state() !== 'on') {
+        tongue += ((f ? tongueFromFeatures(f) : 0) - tongue) * 0.45;
+        shapes[INDEX.tongueOut] = clamp01((tongue - 0.5) / 0.18);
+        return 0;
+      }
+      if (f && f.open > TONGUE_MIN_OPEN) {
+        var q = pose.q;
+        tongueModel.look(video, lm, w, h, 2 * (q[0] * q[2] + q[3] * q[1]));   // the x of where the face points
+      } else tongueModel.rest();
+      tongue += ((tongueModel.out() ? 1 : 0) - tongue) * 0.45;
+      if (tongue < 0.02) tongue = 0;
+      shapes[INDEX.tongueOut] = tongue;
+      return tongueModel.side();
+    }
+
     function step() {
       timer = null;
       if (stopped || !landmarker) return;
@@ -480,12 +648,8 @@ var FaceAvatar = (function () {
       tick++;
       stats.ticks = tick;
       var shapes = present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length);
-      if (present && readFlag(TONGUE_KEY)) {
-        if (!tongueReader) tongueReader = createTongueReader();
-        // Two or three frames to be believed, as many to go: no flicker.
-        tongue += (tongueReader.read(video, res.faceLandmarks[0], video.videoWidth, video.videoHeight) - tongue) * 0.45;
-        shapes[INDEX.tongueOut] = clamp01((tongue - 0.5) / 0.18);
-      } else tongue = 0;
+      landmarks = present ? res.faceLandmarks[0] : null;
+      var tongueSide = trackTongue(landmarks, shapes);
       // With nobody in front of the camera a frame is only a sign of life: the
       // first one at once, then one in IDLE_EVERY.
       if (present || hands.length || tick === 1 || tick % IDLE_EVERY === 0) {
@@ -502,7 +666,8 @@ var FaceAvatar = (function () {
         stats.bytes += FRAME_BYTES;
         var encodedHands = encodeHands(hands);
         if (encodedHands) stats.handBytes += 1 + hands.length * HAND_BYTES;
-        try { onFrame(encoded, decodeFrame(encoded, encodedHands), encodedHands); } catch (e) { /* a consumer's bug must not stop tracking */ }
+        var encodedSide = encodeTongueSide(tongueSide);
+        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
       schedule(interval - (performance.now() - t0));
     }
@@ -521,7 +686,8 @@ var FaceAvatar = (function () {
 
     return {
       ready: ready,
-      stats: function () { return Object.assign({}, stats); },
+      landmarks: function () { return landmarks; },   // the last look's, or null: for test pages
+      stats: function () { return Object.assign({}, stats, { tongue: tongueModel ? tongueModel.info() : { state: 'off', why: _tongueModelOff } }); },
       setSource: function (stream) {
         if (stopped) return;
         video.srcObject = stream;
@@ -532,6 +698,7 @@ var FaceAvatar = (function () {
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
         closeHands();
+        if (tongueModel) { tongueModel.close(); tongueModel = null; }
         try { video.pause(); } catch (e) { /* ignore */ }
         video.srcObject = null;
       }
@@ -665,8 +832,8 @@ var FaceAvatar = (function () {
     var ctx = canvas.getContext('2d');
     var stream = (typeof canvas.captureStream === 'function') ? canvas.captureStream(opts.fps || 30) : null;
 
-    var cur = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0 };
-    var target = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0 };
+    var cur = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0, tongueSide: 0 };
+    var target = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0, tongueSide: 0 };
     var lastSeq = -1, lastAt = 0, frames = 0;
     // A line under the head while no face is reported ("Loading…", "Looking
     // for your face…"): for a self-view only. A self tile is mirrored by CSS,
@@ -744,7 +911,7 @@ var FaceAvatar = (function () {
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false;
-      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, hands: liveHands(), room: room, light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
+      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, hands: liveHands(), room: room, light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
       ctx.restore();
       if (!ok) { head3d.dispose(); head3d = null; }
       return ok;
@@ -785,6 +952,7 @@ var FaceAvatar = (function () {
     function moving() {
       if (hands[0] || hands[1] || (room > 0 && room < 0.99)) return true;
       for (var i = 0; i < cur.shapes.length; i++) if (Math.abs(cur.shapes[i] - target.shapes[i]) > 0.002) return true;
+      if (Math.abs(cur.tongueSide - target.tongueSide) > 0.01) return true;
       var tq = target.q, dot = 0;
       for (var k = 0; k < 4; k++) dot += cur.q[k] * tq[k];
       return Math.abs(dot) < 0.999999 || Math.abs(cur.present - (target.present ? 1 : 0)) > 0.005 ||
@@ -1003,14 +1171,16 @@ var FaceAvatar = (function () {
       var tongue = clamp01(S('tongueOut'));
       if (tongue > 0.05) {
         var ty = Math.min(-0.15, -open * 0.45), reach = (1.1 + open * 0.35) * tongue + open * 0.45, tw = halfW * 0.42;
+        // To one side, the root stays between the lips and the tip swings out.
+        var dx = cur.tongueSide * halfW * 0.75;
         ctx.beginPath();
         ctx.moveTo(-tw, ty);
-        ctx.bezierCurveTo(-tw * 1.1, ty - reach * 0.7, -tw * 0.8, ty - reach * 1.25, 0, ty - reach * 1.25);
-        ctx.bezierCurveTo(tw * 0.8, ty - reach * 1.25, tw * 1.1, ty - reach * 0.7, tw, ty);
+        ctx.bezierCurveTo(-tw * 1.1 + dx * 0.35, ty - reach * 0.7, -tw * 0.8 + dx, ty - reach * 1.25, dx, ty - reach * 1.25);
+        ctx.bezierCurveTo(tw * 0.8 + dx, ty - reach * 1.25, tw * 1.1 + dx * 0.35, ty - reach * 0.7, tw, ty);
         ctx.closePath();
         ctx.fillStyle = '#d9606a'; ctx.fill();
         ctx.strokeStyle = '#a63c48'; ctx.lineWidth = 0.12; ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(0, ty - 0.1); ctx.lineTo(0, ty - reach * 0.8); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, ty - 0.1); ctx.quadraticCurveTo(dx * 0.2, ty - reach * 0.45, dx * 0.6, ty - reach * 0.8); ctx.stroke();
       }
       ctx.restore();
     }
@@ -1207,6 +1377,7 @@ var FaceAvatar = (function () {
       cur.q = normalizeQuat([0, 1, 2, 3].map(function (j) { return cur.q[j] + (tq[j] * sgn - cur.q[j]) * k; }));
       for (var j = 0; j < 3; j++) cur.t[j] += (target.t[j] - cur.t[j]) * k;
       cur.present += ((target.present ? 1 : 0) - cur.present) * k;
+      cur.tongueSide += (target.tongueSide - cur.tongueSide) * k;
       easeHands(dt);
     }
 
@@ -1252,7 +1423,7 @@ var FaceAvatar = (function () {
         lastSeq = frame.seq;
         // Hands but no face: a hand is in front of it. The face stays as it was.
         var seen = frame.hands || [], hidden = !frame.present && seen.length > 0 && target.present;
-        target = { shapes: hidden ? target.shapes : Float32Array.from(frame.shapes), q: normalizeQuat(frame.q), t: frame.t.slice(), present: !!frame.present || hidden };
+        target = { shapes: hidden ? target.shapes : Float32Array.from(frame.shapes), q: normalizeQuat(frame.q), t: frame.t.slice(), present: !!frame.present || hidden, tongueSide: clamp(+frame.tongueSide || 0, -1, 1) };
         pushHands(seen);
         lastAt = performance.now();
         frames++;
@@ -1299,9 +1470,9 @@ var FaceAvatar = (function () {
     renderer.setCaption(opts.loadingText || 'Loading your avatar…');
     var stopped = false;
     // Through the public object, so a test (or a future tracker) can stand in.
-    var tracker = api.startTracker(rawStream, function (encoded, frame, encodedHands) {
+    var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
       renderer.push(frame);
-      if (opts.onFrame) opts.onFrame(encoded, frame, encodedHands);
+      if (opts.onFrame) opts.onFrame(encoded, frame, extras);
     });
     var ready = tracker.ready.then(function () {
       if (!stopped) renderer.setCaption(opts.searchingText || 'Looking for your face…');
@@ -1471,6 +1642,8 @@ var FaceAvatar = (function () {
     tongueFeatures: tongueFeatures,
     tongueFromFeatures: tongueFromFeatures,
     createTongueReader: createTongueReader,
+    createTongueModel: createTongueModel,
+    encodeTongueSide: encodeTongueSide,
     readMode: readMode,
     writeMode: writeMode,
     setMode: setMode,

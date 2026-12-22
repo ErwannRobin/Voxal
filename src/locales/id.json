@@ -201,7 +201,7 @@
   "ui.avatar_hands": "Tampilkan tangan saya",
   "ui.avatar_hands_hint": "Avatar Anda juga menampilkan tangan dan jari Anda saat terlihat kamera. Pelacakan dilakukan di perangkat ini. Memakai lebih banyak daya pemrosesan dan mengunduh 8 MB saat pertama kali.",
   "ui.avatar_tongue": "Tampilkan lidah saya",
-  "ui.avatar_tongue_hint": "Avatar Anda menjulurkan lidah saat Anda melakukannya. Ia menebak dari warna mulut Anda, jadi bisa keliru. Buka mulut sedikit.",
+  "ui.avatar_tongue_hint": "Avatar Anda menjulurkan lidah saat Anda melakukannya. Bisa keliru. Buka mulut sedikit. Di komputer, ini mungkin mengunduh 45 MB satu kali.",
   "ui.back": "Kembali",
   "ui.background": "Latar belakang",
   "ui.best_quality": "Kualitas Terbaik",

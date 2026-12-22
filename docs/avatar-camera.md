@@ -245,11 +245,60 @@ round strokes and a palm. Both add a sleeve toward an invented elbow.
 ## Tongue (`avatar-tongue`)
 
 **Settings → Video → Show my tongue**, off by default, also the sender's. MediaPipe
-has no `tongueOut`, so `tongueFeatures()` reads it from the picture: with the tongue
-out, the tracker lays the lower lip's landmarks on the tongue, and the colour runs
+has no `tongueOut`, so it comes from one of two readers.
+
+### The model: in, out, and to which side
+
+Google's **GLR-small** (GNM Prediction, Apache-2.0) places 729 points on a face, 66 of
+them on the tongue. It runs in a worker (`src/avatar/tongue-worker.js`) on ONNX Runtime
+Web, on the graphics card, else on the processor. MediaPipe still does everything else.
+
+- **Out or in.** The model always returns the tongue's points, so their place says
+  little. How *unsure* it is of the tip does: above 5.6 px of spread is out, below 4.8 in,
+  between the two as before.
+- **Side.** The tip's place along the line of the lips, less what a turned head adds.
+  Up and down are not read.
+- **Only when useful.** A look needs an open mouth, one runs at a time, and at most half
+  of the time is spent on them.
+- **When it steps aside** for the colour rule, until the page is reloaded: on a phone;
+  without its files; if a look costs more than 120 ms; if its points never fit MediaPipe's
+  mouth. `avatarStats().tongue` says which.
+
+**Files.** `make tongue-assets` stages 45 MB in the gitignored `src/assets/tongue/`:
+the model, converted from TFLite by `scripts/tongue-convert.mjs` (exact at full
+precision; stored as float16, points move 0.02 px in the median, about 1 px at most), and ONNX Runtime.
+**The web deploy has them only with `TONGUE_ASSETS=1`** (or in a preview with
+`PREVIEW_ENGINES=1`), because Vercel stores every deployment. Desktop and mobile builds
+never do: there the colour rule reads the tongue.
+
+**Wire.** In or out is the `tongueOut` byte that was there. The side is `t` in
+`avatar-frame`, a whole number from -100 to 100, absent when straight; an older build
+ignores it.
+
+**Measured** on Google's four sample clips (AI-generated people, 400 frames labelled by
+eye by one reader, 13 unclear ones left out), each frame alone, the threshold chosen on
+the other three clips:
+
+| | tongue out, found | tongue in, false alarm |
+|---|---|---|
+| Colour rule | 32 of 56 | 8 of 331 |
+| GLR-small | 55 of 56 | 1 of 331 |
+| GLR-small, picture darkened | 54 of 56 | 6 of 331 |
+
+These figures are the original TFLite model's. Through the app's own code (converted
+model, processor), 12 of 12 frames picked from the clips were right.
+
+**Speed**: 370-480 ms a look on two threads of a small cloud machine, so refused there.
+**Not measured**: a real graphics card (on an emulated one the points are right, the speed
+means nothing), a real face, Safari. `make tongue-test` opens a page, for this computer
+only, that shows the points, the speed and both readers side by side.
+
+### The colour rule
+
+With the tongue out, MediaPipe lays the lower lip's landmarks on it, and the colour runs
 on unchanged from inside the mouth to the lip; with it in, that line crosses teeth or
-dark. Four colour differences and a small logistic function, on one 48 px crop. No
-download, no change on the wire (the byte was there).
+dark. `tongueFeatures()`: four colour differences and a small logistic function, on one
+48 px crop. No download, no side.
 
 Measured on 86 stock photographs (not committed), counting the 33 with an
 open mouth that were usable; a shut mouth is always "in":
@@ -261,8 +310,7 @@ open mouth that were usable; a shut mouth is always "in":
 
 It is **not reliable**: a tongue lying flat in a wide-open mouth can read as out, a
 deep shadow over it hides it, and a tip between nearly shut lips is not seen at all
-(one more photograph, missed). Only in or out, no direction. Not tried on video of a
-real person.
+(one more photograph, missed). Not tried on video of a real person.
 
 ## Known gaps
 
