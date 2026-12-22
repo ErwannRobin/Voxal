@@ -23433,6 +23433,13 @@ window.addEventListener('DOMContentLoaded', function() {
   $('btn-share-camera').addEventListener('click', function() {
     if (localVideoActive) stopVideoShare(); else startVideoShare();
   });
+  // A click leaves the select focused; no focus ring for a mouse.
+  $('room-camera-select').addEventListener('pointerdown', function() {
+    $('room-camera-pick').classList.add('by-pointer');
+  });
+  $('room-camera-select').addEventListener('blur', function() {
+    $('room-camera-pick').classList.remove('by-pointer');
+  });
   $('room-camera-select').addEventListener('change', function(e) {
     chooseCameraDevice(e.target.value);
   });

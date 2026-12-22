@@ -1324,7 +1324,8 @@ kbd {
   border-bottom-left-radius: 0;
 }
 #screen-room .room-bottom-bar .ctrl-row .camera-pick.hidden { display: none; }
-.camera-pick:focus-within { outline: 2px solid var(--accent); }
+/* Keyboard focus only, drawn inside: outside, it reads as a taller half. */
+.camera-pick:not(.by-pointer):has(select:focus-visible) { outline: 2px solid currentColor; outline-offset: -4px; }
 .camera-pick select {
   position: absolute;
   inset: 0;
