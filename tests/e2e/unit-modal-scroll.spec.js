@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { readFileSync } from 'node:fs';
 
 // The settings modal must stay fully usable on mobile when a tall section is
 // expanded. Two coupled fixes are guarded here:
@@ -83,3 +84,33 @@ test('mobile: header/footer stay pinned and the middle scrolls with a big sectio
   const top = await page.evaluate(() => document.querySelector('#modal-settings .modal-settings-scrollable').scrollTop);
   expect(top).toBe(0);
 });
+
+// The bug-report link is the footer's last item: an ellipsis used to cut it off
+// on a phone in every language whose wording is longer than English.
+for (const lang of ['en', 'fr', 'es', 'de', 'pt', 'ro', 'ru', 'uk', 'id', 'zh', 'ja', 'ar']) {
+  test(`mobile: the footer shows the whole bug-report link (${lang})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 660 });
+    await page.addInitScript((l) => localStorage.setItem('language', l), lang);
+    await page.goto('/');
+    const label = JSON.parse(readFileSync(new URL(`../../src/locales/${lang}.json`, import.meta.url), 'utf8'))['ui.bug_report'];
+    const link = page.locator('#modal-settings [data-i18n="ui.bug_report"]');
+    await expect(link).toHaveText(label);
+    const g = await page.evaluate(() => {
+      document.getElementById('modal-settings').classList.remove('hidden');
+      document.querySelector('#modal-settings .modal-content').classList.add('modal-sheet-open');
+      // What a deployed build prints: a short sha and a date.
+      document.getElementById('about-version-modal').textContent = '925669e';
+      document.getElementById('about-build-date-modal').textContent = '22 Dec 2026';
+      const meta = document.querySelector('#modal-settings .settings-footer-meta');
+      const a = meta.querySelector('[data-i18n="ui.bug_report"]').getBoundingClientRect();
+      const m = meta.getBoundingClientRect();
+      const btn = document.getElementById('btn-close-settings-footer').getBoundingClientRect();
+      return { left: a.left - m.left, right: m.right - a.right, bottom: m.bottom - a.bottom, gap: btn.left - a.right, btnRight: window.innerWidth - btn.right };
+    });
+    expect(g.left).toBeGreaterThanOrEqual(-1);
+    expect(g.right).toBeGreaterThanOrEqual(-1);
+    expect(g.bottom).toBeGreaterThanOrEqual(-1);
+    expect(g.gap).toBeGreaterThanOrEqual(0);
+    expect(g.btnRight).toBeGreaterThanOrEqual(0);
+  });
+}
