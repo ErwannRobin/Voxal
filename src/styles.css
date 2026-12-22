@@ -5079,10 +5079,11 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   flex-wrap: nowrap;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
+  scrollbar-width: none;
   padding: 6px 4px;
   margin: -6px -4px;
 }
+.video-bg-popover .bg-picker::-webkit-scrollbar { display: none; }
 .avatar-head-row { margin: 10px 0 0; }
 
 .bg-picker + .settings-hint { margin-top: 10px; }
