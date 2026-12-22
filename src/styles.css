@@ -4256,12 +4256,21 @@ html.is-native #btn-close-settings-footer { display: none; }
   grid-column: 2;
 }
 
+/* Wraps between items, never inside one: the last item is the bug-report link,
+   and an ellipsis cut it off on phones in the longer languages. */
 .settings-footer-meta {
+  min-width: 0;
   font-size: 11px;
+  line-height: 1.6;
   color: var(--text-muted);
+}
+
+.settings-footer-meta > * {
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.settings-footer-meta ~ .btn {
+  flex-shrink: 0;
 }
 
 .settings-footer-meta a {
