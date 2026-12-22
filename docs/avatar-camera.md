@@ -266,7 +266,7 @@ relay, with nothing new on the wire. None of them ever holds a picture with your
 switch is hidden while it is worn. No wipe and no avatar: every block touching the egg
 around your head (`pixelate`, 8 blocks across) takes the average colour under it. Your
 real hands are still put back in front. **Pixelated area** (a slider under the picker and in
-Settings, `avatar-pixel-size`, 80–150 %) scales that outline around the middle of the face;
+Settings, `avatar-pixel-size`, 50–120 %; under about 80 the chin and cheeks show) scales that outline around the middle of the face;
 the blocks keep their size.
 
 **One picture at a time.** The tracker copies a frame, looks at that copy, and the head

@@ -1625,7 +1625,7 @@ var FaceAvatar = (function () {
     // the average of what is under it.
     function pixelate() {
       // The size chosen scales the outline around the middle of the face, not the
-      // egg's (higher, for the hair): the chin stays in at the smallest.
+      // egg's (higher, for the hair): a small one then stays on the face.
       var size = readPixelSize() / 100, mid = onHead(PIXEL_CENTRE);
       var rim = eggOutline(PIXEL_GROW).map(function (p) { return [mid[0] + (p[0] - mid[0]) * size, mid[1] + (p[1] - mid[1]) * size]; }), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       rim.forEach(function (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
@@ -2090,7 +2090,7 @@ var FaceAvatar = (function () {
   // How large the pixelated area is, in percent; absent: 100. Read at every
   // picture, so a change (in either window) needs nothing else.
   var PIXEL_KEY = 'avatar-pixel-size';
-  var PIXEL_MIN = 80, PIXEL_MAX = 150;   // at the smallest the face is still covered
+  var PIXEL_MIN = 50, PIXEL_MAX = 120;   // under about 80 the chin and cheeks show
   var _onMode = null;
   // ?avatar=1 or ?avatar=3d: avatar mode for this page load, without writing the
   // key (a URL parameter never writes a setting). Any choice made since wins.

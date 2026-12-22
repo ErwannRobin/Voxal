@@ -1504,11 +1504,11 @@ test.describe('head over the picture', () => {
         for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) > 20) n++;
         return n;
       };
-      const r = { before, shown, small: changed(80), normal: changed(100), large: changed(150), stored: localStorage.getItem('avatar-pixel-size') };
+      const r = { before, shown, small: changed(50), normal: changed(100), large: changed(120), stored: localStorage.getItem('avatar-pixel-size') };
       swap.stop();
       return r;
     });
-    expect(out).toMatchObject({ before: true, shown: true, stored: '150' });
+    expect(out).toMatchObject({ before: true, shown: true, stored: '120' });
     expect(out.small).toBeLessThan(out.normal);
     expect(out.large).toBeGreaterThan(out.normal);
   });
