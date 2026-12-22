@@ -23,7 +23,9 @@ if [ ! -d "$SRC" ]; then
 fi
 
 mkdir -p "$DST"
-cp "$SRC/vision_bundle.mjs"                "$DST/"
+# Not a plain copy: this one has MediaPipe's usage logger taken out, and stops
+# the build when it cannot.
+node scripts/seg-patch.mjs "$SRC/vision_bundle.mjs" "$DST/vision_bundle.mjs"
 cp "$SRC/wasm/vision_wasm_internal.js"     "$DST/"
 cp "$SRC/wasm/vision_wasm_internal.wasm"   "$DST/"
 
