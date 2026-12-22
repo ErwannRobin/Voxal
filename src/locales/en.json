@@ -220,6 +220,7 @@
   "ui.bug_report": "Bug report",
   "ui.built": "Built —",
   "ui.camera": "Camera",
+  "ui.choose_camera": "Choose camera",
   "ui.camera_2": "📹 Camera",
   "ui.camera_and_screen_share_video_can_route_dire": "Camera and screen-share video can route directly between participants (peer-to-peer) or, for large rooms, through Cloudflare's relay servers, which forward — and can technically see — the video. This never applies to voice, which always stays peer-to-peer.",
   "ui.camera_chat_participants": "Camera, chat, participants…",

@@ -1310,6 +1310,31 @@ kbd {
   min-width: 0;
   white-space: nowrap;
 }
+/* The camera button and its list read as one split control. */
+.camera-split { display: flex; min-width: 0; }
+#screen-room .room-bottom-bar .camera-split:has(.camera-pick:not(.hidden)) #btn-share-camera {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+#screen-room .room-bottom-bar .ctrl-row .camera-pick {
+  position: relative;
+  padding: 6px 4px;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+#screen-room .room-bottom-bar .ctrl-row .camera-pick.hidden { display: none; }
+.camera-pick:focus-within { outline: 2px solid var(--accent); }
+.camera-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+/* The list itself is drawn by the system, and must stay readable. */
+.camera-pick option { background: var(--bg-surface); color: var(--text); }
 @media (max-width: 360px) {
   #screen-room .room-bottom-bar .ctrl-row .room-action-btn { padding: 6px 8px; gap: 4px; }
 }

@@ -420,6 +420,11 @@ device id: Settings → Video → Camera lists front/back there
 front on leaving a room. Every self-view, the Settings preview included, is
 mirrored by CSS unless `data-facing="environment"`.
 
+On a computer with two or more cameras, a chevron beside the room's Camera
+button (`#room-camera-select`, `refreshRoomCameraPicker()`) writes
+`camera-device-id` and, on a live camera, swaps it through `swapLiveCamera()`
+(the flip's own code path: acquire first, keep the old one on failure).
+
 Changing the background mid-call goes through **`applyVideoBackground(mode)`**.
 It only swaps a track when crossing off↔on; blur↔image is a shader uniform, so
 no renegotiation reaches the far side. Same for `flipCamera()`, which repoints

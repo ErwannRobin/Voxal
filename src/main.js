@@ -15052,6 +15052,7 @@ function updateVideoModeUI() {
     shareBtn.classList.toggle('active', localVideoActive);
     shareBtn.setAttribute('aria-pressed', String(localVideoActive));
   }
+  refreshRoomCameraPicker();
   // Note there is no flip button here: front/back belongs to the self-view
   // tile (see _buildVideoTile), not to the room's control row.
   // The background control is not here: it rides on the self-view tile, beside
@@ -15298,13 +15299,21 @@ function localVideoSenderTargets() {
   return out;
 }
 
-async function flipCamera() {
+function flipCamera() {
+  var previousFacing = _cameraFacing;
+  return swapLiveCamera(
+    function() { _cameraFacing = (previousFacing === 'user') ? 'environment' : 'user'; },
+    function() { _cameraFacing = previousFacing; });
+}
+
+// Another camera under a live share. `choose` changes what
+// selectedCameraConstraints() asks for, `revert` takes that back on failure.
+async function swapLiveCamera(choose, revert) {
   if (!localVideoActive || _cameraFlipInFlight) return;
   _cameraFlipInFlight = true;
-  var previousFacing = _cameraFacing;
   var oldStream = localVideoStream;
   try {
-    _cameraFacing = (_cameraFacing === 'user') ? 'environment' : 'user';
+    choose();
     var newStream;
     try {
       newStream = await navigator.mediaDevices.getUserMedia({
@@ -15313,7 +15322,7 @@ async function flipCamera() {
       });
     } catch (e) {
       // Keep the old camera wired up, exactly as reacquireMicForRoom does.
-      _cameraFacing = previousFacing;
+      revert();
       devLog('[Video] Camera flip failed: ' + (e && e.message ? e.message : String(e)), 'warn');
       showCopyToast(tr('js.could_not_switch_camera', 'Could not switch camera'));
       return;
@@ -15321,7 +15330,7 @@ async function flipCamera() {
 
     var newTrack = newStream.getVideoTracks()[0];
     if (!newTrack) {
-      _cameraFacing = previousFacing;
+      revert();
       stopStreamTracks(newStream);
       showCopyToast(tr('js.could_not_switch_camera', 'Could not switch camera'));
       return;
@@ -15373,6 +15382,60 @@ async function flipCamera() {
     _cameraFlipInFlight = false;
     syncCameraFacingSelect();
   }
+}
+
+// --- Picking a camera from the room (desktop) --------------------------------
+
+function storeCameraDeviceId(id) {
+  if (id) localStorage.setItem(CAMERA_DEVICE_KEY, id);
+  else localStorage.removeItem(CAMERA_DEVICE_KEY);
+}
+
+async function chooseCameraDevice(id) {
+  var previous = selectedCameraDeviceId();
+  if (_videoStarting) await _videoStarting.done;
+  if (_cameraFlipInFlight) { refreshRoomCameraPicker(); return; }
+  if (localVideoActive) {
+    await swapLiveCamera(
+      function() { storeCameraDeviceId(id); },
+      function() { storeCameraDeviceId(previous); });
+  } else {
+    storeCameraDeviceId(id);
+  }
+  refreshMediaDeviceSelectors();
+  refreshRoomCameraPicker();
+}
+
+// Shown only where there is a choice. Before the first camera permission a
+// browser names no device, so it appears once the camera has been allowed.
+async function refreshRoomCameraPicker() {
+  var wrap = document.getElementById('room-camera-pick');
+  var select = document.getElementById('room-camera-select');
+  if (!wrap || !select) return;
+  var cams = [];
+  if (!IS_MOBILE_DEVICE && videoModeEnabled && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    try {
+      cams = (await navigator.mediaDevices.enumerateDevices())
+        .filter(function(d) { return d.kind === 'videoinput' && d.deviceId; });
+    } catch (e) { /* no list, no picker */ }
+  }
+  wrap.classList.toggle('hidden', cams.length < 2);
+  wrap.classList.toggle('active', localVideoActive);
+  if (cams.length < 2) return;
+  var labels = readStoredDeviceLabels();
+  var names = cams.map(function(d, i) { return d.label || labels[d.deviceId] || ('Camera ' + (i + 1)); });
+  var key = JSON.stringify(cams.map(function(d, i) { return [d.deviceId, names[i]]; }));
+  // Rebuilding an open list closes it, so only on a real change.
+  if (select.dataset.key !== key) {
+    select.dataset.key = key;
+    select.textContent = '';
+    cams.forEach(function(d, i) { select.add(new Option(names[i], d.deviceId)); });
+  }
+  var raw = localVideoActive && rawCameraStream(localVideoStream);
+  var track = raw && raw.getVideoTracks()[0];
+  var current = (track && track.getSettings().deviceId) || selectedCameraDeviceId();
+  var known = cams.some(function(d) { return d.deviceId === current; });
+  select.value = known ? current : cams[0].deviceId;
 }
 
 // --- Background effect: the picker --------------------------------------------
@@ -22636,8 +22699,8 @@ window.addEventListener('DOMContentLoaded', function() {
   if (camSelect) {
     camSelect.addEventListener('change', function(e) {
       if (IS_MOBILE_DEVICE) { chooseCameraFacing(e.target.value); return; }
-      if (e.target.value) localStorage.setItem(CAMERA_DEVICE_KEY, e.target.value);
-      else localStorage.removeItem(CAMERA_DEVICE_KEY);
+      storeCameraDeviceId(e.target.value);
+      refreshRoomCameraPicker();
       if (_cameraPreviewStream) startCameraPreview().catch(function(err) { console.warn('[Camera preview]', err.message); stopCameraPreview(); });
     });
   }
@@ -22654,6 +22717,7 @@ window.addEventListener('DOMContentLoaded', function() {
   syncVideoRoutingControls();
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', refreshMediaDeviceSelectors);
+    navigator.mediaDevices.addEventListener('devicechange', refreshRoomCameraPicker);
   }
   $('btn-open-settings').addEventListener('click', function() {
     // On web/mobile, open settings.
@@ -23368,6 +23432,9 @@ window.addEventListener('DOMContentLoaded', function() {
   if (videoModeBtnEl) videoModeBtnEl.addEventListener('click', toggleVideoMode);
   $('btn-share-camera').addEventListener('click', function() {
     if (localVideoActive) stopVideoShare(); else startVideoShare();
+  });
+  $('room-camera-select').addEventListener('change', function(e) {
+    chooseCameraDevice(e.target.value);
   });
   initSelfVideoBadge();
   initVideoBackgroundUI();

@@ -222,6 +222,7 @@
   "ui.bug_report": "Informe de error",
   "ui.built": "Compilado:",
   "ui.camera": "Cámara",
+  "ui.choose_camera": "Elegir cámara",
   "ui.camera_2": "📹 Cámara",
   "ui.camera_and_screen_share_video_can_route_dire": "El vídeo de la cámara y de la pantalla compartida puede ir directamente entre participantes (peer to peer) o, en salas grandes, a través de los servidores relay de Cloudflare, que lo reenvían y técnicamente pueden verlo. Esto nunca afecta a la voz, que siempre va de par a par.",
   "ui.camera_chat_participants": "Cámara, chat, participantes…",
