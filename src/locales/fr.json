@@ -209,6 +209,8 @@
   "ui.automatic_free_public_relay": "Automatique — relais public gratuit",
   "ui.avatar": "Avatar",
   "ui.avatar_camera_hint": "Expérimental. Au lieu de ton image, ta caméra n'envoie que les mouvements de ton visage, et tout le monde voit l'avatar que tu choisis ici, qui te suit. Utilise une infime partie de l'envoi d'une vidéo. Ton visage est suivi sur cet appareil. Les visages 3D sont inventés, pas ressemblants ; ils demandent plus de puissance de calcul et téléchargent 3 Mo la première fois. L'aperçu montre ton avatar ; passer de ton image à un avatar redémarre ta caméra. Derrière un avatar, seuls les arrière-plans animés s'affichent.",
+  "ui.avatar_head": "Remplacer seulement ma tête",
+  "ui.avatar_head_hint": "L'image de ta caméra est envoyée, avec la tête de l'avatar dessinée sur la tienne. Tous les arrière-plans fonctionnent, flou compris. Un seul visage est couvert, et des cheveux longs peuvent dépasser.",
   "ui.avatar_hands": "Montrer mes mains",
   "ui.avatar_hands_hint": "Ton avatar montre aussi tes mains et tes doigts quand la caméra les voit. Ils sont suivis sur cet appareil. Demande plus de puissance de calcul et télécharge 8 Mo la première fois.",
   "ui.avatar_popover_hint": "Avec un avatar, ton image n'est pas envoyée : tout le monde voit l'avatar bouger comme ton visage.",

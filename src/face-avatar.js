@@ -551,13 +551,17 @@ var FaceAvatar = (function () {
   // tongue follow their settings live, and neither can stop the face: a hand
   // model that will not load is an avatar without hands. Returns { ready: Promise, setSource(stream), stop(), stats() }; `ready` rejects when
   // the runtime or the model cannot be loaded, and the caller falls back.
+  // For a head drawn over the picture (startHeadSwap): opts.grab(video) copies the
+  // picture and returns the copy, which is what is then looked at, and
+  // opts.onLook({ present, shapes, q, t, tongueSide }) is told about that very
+  // picture in the same task. opts.hands === false: never look for hands.
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
     var hz = opts.hz || SEND_HZ;
     var stopped = false, landmarker = null, timer = null;
     var seq = 0, tick = 0, lastTs = 0;
     var pose = { q: [0, 0, 0, 1], t: REST_T.slice() };
-    var detectAvg = 0;
+    var detectAvg = 0, lookMs = 0;   // lookMs: what onLook cost the last time
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
     var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0;
     var hands = [], handMisses = 0, tongue = 0, tongueReader = null, tongueModel = null, landmarks = null;
@@ -590,7 +594,7 @@ var FaceAvatar = (function () {
 
     // Measures what the "looks like me" avatar is made of, while it is worn. In
     // the same task as the detection: picture and landmarks are of one moment.
-    function trackLook(lm, shapes) {
+    function trackLook(lm, shapes, picture) {
       if (!avatarById(readStyle()).own) { if (lookState !== 'off') closeLook(); return; }
       if (lookState === 'off') {
         lookState = 'loading';
@@ -612,11 +616,11 @@ var FaceAvatar = (function () {
           console.warn('[Avatar] cannot measure your face:', e && e.message ? e.message : e);
         });
       }
-      if (look) look.feed(video, lm, video.videoWidth, video.videoHeight, pose.q, function (n) { return shapes[INDEX[n]]; });
+      if (look) look.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, function (n) { return shapes[INDEX[n]]; });
     }
 
     function syncHands() {
-      if (!readFlag(HANDS_KEY)) {
+      if (opts.hands === false || !readFlag(HANDS_KEY)) {
         if (handsState !== 'off') { handsState = 'off'; closeHands(); }
         return;
       }
@@ -687,12 +691,12 @@ var FaceAvatar = (function () {
       var t0 = performance.now();
       var ts = Math.max(t0, lastTs + 1);
       lastTs = ts;
-      var res;
-      try { res = landmarker.detectForVideo(video, ts); } catch (e) { res = null; }
+      var res, picture = opts.grab ? opts.grab(video) : video;
+      try { res = landmarker.detectForVideo(picture, ts); } catch (e) { res = null; }
       var spent = performance.now() - t0;
       // The first detection compiles the model's GPU programs (seconds on a
       // software renderer): it says nothing about the steady rate.
-      if (tick > 0) detectAvg = detectAvg ? detectAvg * 0.9 + spent * 0.1 : spent;
+      if (tick > 0) detectAvg = detectAvg ? detectAvg * 0.9 + (spent + lookMs) * 0.1 : spent;
       stats.detectMs = detectAvg;
       // Detection eating most of the frame budget is a device that cannot keep
       // up: step the rate down rather than starve the page.
@@ -711,8 +715,14 @@ var FaceAvatar = (function () {
       stats.ticks = tick;
       var shapes = present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length);
       landmarks = present ? res.faceLandmarks[0] : null;
-      trackLook(landmarks, shapes);
+      trackLook(landmarks, shapes, picture);
       var tongueSide = trackTongue(landmarks, shapes);
+      if (opts.onLook) {
+        var lookAt = performance.now();
+        // Without a pose of its own, this picture's head is not placed: not seen.
+        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: tongueSide }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
+        lookMs = performance.now() - lookAt;
+      }
       // With nobody in front of the camera a frame is only a sign of life: the
       // first one at once, then one in IDLE_EVERY.
       if (present || hands.length || tick === 1 || tick % IDLE_EVERY === 0) {
@@ -932,6 +942,27 @@ var FaceAvatar = (function () {
     return { id: scene.id, light: light, key: s };
   }
 
+  // --- A head over the camera's picture ----------------------------------------
+  //
+  // createRenderer({ over: true }) draws the head on the picture itself, exactly
+  // where the tracker found the real one. MediaPipe's pose is in centimetres in
+  // front of a camera with a 63° vertical field of view, so one projection puts
+  // everything back in place. What it speaks of is the origin of MediaPipe's
+  // canonical face: 2.6 cm under the eyes' line, inside the head.
+  //
+  // First the real head is wiped (wipeHead): an egg around it, hair included,
+  // is filled with the colours around it. The avatar is drawn on top; it never
+  // has to hide a face, so one that is see-through or still loading is fine.
+  var OVER_TAN = Math.tan(31.5 * Math.PI / 180);
+  var EGG = { c: [0, 4.7, -4.5], r: [11.4, 15.2, 13] };   // cm, from the canonical origin
+  var CHIN = [0, -9.4, 4.3];
+  var CARTOON_OVER = 1.25, CARTOON_ORIGIN = [0, -1.08, 3.2];   // its size, and that origin in its own cm
+  var HEAD3D_OVER = 1.16;
+  var HEAD_PX = 640;         // the 3D head's own picture, a square around it
+  var FILL_N = 40;           // cells a side of the wiped patch
+  var LOST_HOLD_MS = 400;    // no face: the last picture stays this long, then a blur
+  var LOST_CELLS = 14;       // that blur: this many cells across, no face survives it
+
   // opts.backdrop: a function asked at every draw (the self-view); a receiver
   // calls setBackdrop() instead.
   function createRenderer(opts) {
@@ -943,7 +974,13 @@ var FaceAvatar = (function () {
     var canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
     var ctx = canvas.getContext('2d');
-    var stream = (typeof canvas.captureStream === 'function') ? canvas.captureStream(opts.fps || 30) : null;
+    // Over the picture, `canvas` is a workshop where the real face still shows
+    // for a moment; only finished pictures are copied to `out`, the one that leaves.
+    var over = !!opts.over;
+    var out = over ? document.createElement('canvas') : canvas;
+    if (over) { out.width = W; out.height = H; }
+    var outCtx = over ? out.getContext('2d') : ctx;
+    var stream = (typeof out.captureStream === 'function') ? out.captureStream(opts.fps || 30) : null;
 
     var cur = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0, tongueSide: 0 };
     var target = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0, tongueSide: 0 };
@@ -1031,7 +1068,7 @@ var FaceAvatar = (function () {
           if (!traits) return null;          // not one we can read: stay as we are
           ['skin', 'hair', 'shirt'].forEach(function (k) { colors[k] = toHex(traits[k]); });
         }
-        return mod.createHead(Object.assign({ traits: traits, seed: hash(opts.seed), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading() }, avatar.head));
+        return mod.createHead(Object.assign({ traits: traits, seed: hash(opts.seed), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over }, avatar.head));
       }).then(function (head) {
         if (!head) return false;
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }
@@ -1383,6 +1420,186 @@ var FaceAvatar = (function () {
       if (caption && cur.present < 0.5) drawCaption(caption, 1 - cur.present * 2);
     }
 
+    // --- Over the picture ---
+    var small = null, smallCtx = null, headCanvas = null, headCtx = null;
+    var place = null;          // where the head is in this picture (locate)
+    var seenAt = -1e9, overLight = 1;
+
+    function scratch(w, h) {
+      if (!small) { small = document.createElement('canvas'); smallCtx = small.getContext('2d', { willReadFrequently: true }); }
+      if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
+      smallCtx.clearRect(0, 0, w, h);
+      return smallCtx;
+    }
+
+    // Copies the camera's picture in, for the tracker to look at.
+    function grab(video) {
+      var w = video.videoWidth, h = video.videoHeight;
+      if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(video, 0, 0, W, H);
+      return canvas;
+    }
+
+    function publish() {
+      if (out.width !== W || out.height !== H) { out.width = W; out.height = H; }
+      outCtx.drawImage(canvas, 0, 0);
+    }
+
+    // Camera space (cm) → picture.
+    function toPicture(v) {
+      var k = H / 2 / OVER_TAN / Math.max(5, -v[2]);
+      return [W / 2 + v[0] * k, H / 2 - v[1] * k];
+    }
+    function onHead(v) { return toPicture(add(rotate(cur.q, v), cur.t, 1)); }
+
+    function eggOutline(grow) {
+      var pts = [];
+      for (var i = 0; i <= 10; i++) {
+        var lat = (i / 10 - 0.5) * Math.PI, ring = Math.cos(lat);
+        for (var j = 0; j < 20; j++) {
+          var lon = j / 20 * Math.PI * 2;
+          pts.push(onHead([
+            EGG.c[0] + EGG.r[0] * grow * ring * Math.cos(lon),
+            EGG.c[1] + EGG.r[1] * grow * Math.sin(lat),
+            EGG.c[2] + EGG.r[2] * grow * ring * Math.sin(lon)]));
+        }
+      }
+      return hull(pts);
+    }
+
+    function locate() {
+      var egg = eggOutline(1), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      egg.forEach(function (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
+      return { egg: egg, x: (x0 + x1) / 2, y: (y0 + y1) / 2, side: Math.max(x1 - x0, y1 - y0) };
+    }
+
+    // Fills the egg from its surroundings: the smoothest surface that meets the
+    // colours on its edge (Laplace's equation, on a small grid).
+    function wipeHead() {
+      var n = FILL_N, side = place.side * 1.3, x0 = place.x - side / 2, y0 = place.y - side / 2, cell = side / n;
+      var g = scratch(n, n), i, j, c, k;
+      g.drawImage(canvas, x0, y0, side, side, 0, 0, n, n);
+      var img = g.getImageData(0, 0, n, n), d = img.data;
+      // Which cells to make up: the egg's (a little larger, or the edge would
+      // carry hair inward), and those outside the picture.
+      var rim = eggOutline(1.07), holes = [], hole = new Uint8Array(n * n), sum = [0, 0, 0], known = 0;
+      for (j = 0; j < n; j++) for (i = 0; i < n; i++) {
+        c = j * n + i;
+        var x = x0 + (i + 0.5) * cell, y = y0 + (j + 0.5) * cell;
+        if (x < 0 || y < 0 || x >= W || y >= H || d[c * 4 + 3] < 250 || inConvex(rim, x, y)) { hole[c] = 1; holes.push(c); }
+        else { known++; for (k = 0; k < 3; k++) sum[k] += d[c * 4 + k]; }
+      }
+      var mean = sum.map(function (v) { return known ? v / known : 60; });
+      var v = new Float32Array(n * n * 3);
+      for (c = 0; c < n * n; c++) for (k = 0; k < 3; k++) v[c * 3 + k] = hole[c] ? mean[k] : d[c * 4 + k];
+      for (var pass = 0; pass < 60; pass++) {
+        for (var h = 0; h < holes.length; h++) {
+          c = holes[h]; i = c % n; j = (c / n) | 0;
+          var l = (i ? c - 1 : c + 1) * 3, r = (i < n - 1 ? c + 1 : c - 1) * 3, u = (j ? c - n : c + n) * 3, b = (j < n - 1 ? c + n : c - n) * 3;
+          for (k = 0; k < 3; k++) v[c * 3 + k] += ((v[l + k] + v[r + k] + v[u + k] + v[b + k]) / 4 - v[c * 3 + k]) * 1.8;
+        }
+      }
+      for (c = 0; c < n * n; c++) { for (k = 0; k < 3; k++) d[c * 4 + k] = v[c * 3 + k]; d[c * 4 + 3] = 255; }
+      g.putImageData(img, 0, 0);
+      // The room's light, for the 3D head: a bright head in a dim room looks glued on.
+      var luma = (mean[0] * 0.3 + mean[1] * 0.59 + mean[2] * 0.11) / 115;
+      overLight += (clamp(luma, 0.25, 1.5) - overLight) * 0.1;
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      [[1.05, 0.5], [1, 1]].forEach(function (ring) {
+        var pts = ring[0] === 1 ? place.egg : eggOutline(ring[0]);
+        ctx.save();
+        ctx.globalAlpha = ring[1];
+        ctx.beginPath();
+        pts.forEach(function (p, m) { if (m) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(small, x0, y0, side, side);
+        ctx.restore();
+      });
+      ctx.restore();
+    }
+
+    function inConvex(poly, x, y) {
+      var sign = 0;
+      for (var i = 0; i < poly.length; i++) {
+        var a = poly[i], b = poly[(i + 1) % poly.length];
+        var z = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+        if (z && sign && (z > 0) !== (sign > 0)) return false;
+        if (z) sign = z;
+      }
+      return true;
+    }
+
+    // The 3D head in its own square, its neck fading out under the chin into
+    // the real one, then onto the picture.
+    function draw3dOver() {
+      if (!head3d) return false;
+      var n = HEAD_PX, side = place.side * 1.4, x = place.x - side / 2, y = place.y - side * 0.45;
+      if (!headCanvas) { headCanvas = document.createElement('canvas'); headCanvas.width = headCanvas.height = n; headCtx = headCanvas.getContext('2d'); }
+      headCtx.clearRect(0, 0, n, n);
+      var ok = false, t0 = performance.now();
+      try {
+        ok = head3d.draw(headCtx, n, n, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide,
+          light: { exposure: overLight, tint: [1, 1, 1] }, over: { tan: OVER_TAN, scale: HEAD3D_OVER, view: [W, H, x, y, side, side] } });
+      } catch (e) { /* the cartoon */ }
+      if (!ok) { dropHead(); return false; }
+      var chin = (onHead(CHIN)[1] - y) / side * n, cm = H / 2 / OVER_TAN / Math.max(5, -cur.t[2]) / side * n;
+      var fade = headCtx.createLinearGradient(0, chin + cm * 0.8, 0, chin + cm * 4);
+      fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, '#000');
+      headCtx.save();
+      headCtx.globalCompositeOperation = 'destination-out';
+      headCtx.fillStyle = fade;
+      headCtx.fillRect(0, chin, n, n);
+      headCtx.restore();
+      ctx.drawImage(headCanvas, x, y, side, side);
+      _headCosts.set(cost, (_headCosts.get(cost) || 0) * 0.9 + (performance.now() - t0) * 0.1);
+      return true;
+    }
+
+    // What the tracker saw in the picture grab() just took. A picture without a
+    // face found in it may well show one (turned away, half hidden): it never
+    // goes out as it is.
+    function look(seen) {
+      if (destroyed) return;
+      var now = performance.now();
+      if (!seen.present) {
+        if (now - seenAt < LOST_HOLD_MS) return;
+        cur.present = 0;
+        var w = LOST_CELLS, h = Math.max(1, Math.round(w * H / W));
+        scratch(w, h).drawImage(canvas, 0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(small, 0, 0, W, H);
+        publish();
+        return;
+      }
+      // The pose as it is, not eased: the head must sit on this very picture.
+      var k = cur.present ? 0.6 : 1;
+      for (var i = 0; i < cur.shapes.length; i++) cur.shapes[i] += (seen.shapes[i] - cur.shapes[i]) * k;
+      cur.q = normalizeQuat(seen.q); cur.t = seen.t.slice(); cur.present = 1;
+      cur.tongueSide = clamp(+seen.tongueSide || 0, -1, 1);
+      seenAt = now;
+      frames++;
+      place = locate();
+      wipeHead();
+      if (!draw3dOver()) drawCartoon();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      publish();
+    }
+
+    // Before the first look: nothing of the camera, but frames all the same, or
+    // whoever waits for this track's first picture waits for good.
+    function blank() {
+      if (destroyed) return;
+      var bg = outCtx.createLinearGradient(0, 0, 0, out.height);
+      bg.addColorStop(0, pal.bg[1]); bg.addColorStop(1, pal.bg[0]);
+      outCtx.fillStyle = bg;
+      outCtx.fillRect(0, 0, out.width, out.height);
+    }
+
     function drawCartoon() {
       // Distance → size, position → a gentle offset (the head stays in frame).
       var dist = clamp(-cur.t[2], 25, 120);
@@ -1393,24 +1610,20 @@ var FaceAvatar = (function () {
         cy: H * (0.46 + 0.05 * room) - clamp(cur.t[1] / dist, -0.3, 0.3) * H * 0.4,
         s: s
       };
+      if (over) {
+        updateDrawQ();
+        s = view.s = CARTOON_OVER * H / 2 / OVER_TAN / Math.max(5, -cur.t[2]);
+        var at = toPicture(cur.t), off = rotate(drawQ, CARTOON_ORIGIN);
+        view.cx = at[0] - off[0] * s;
+        view.cy = at[1] + off[1] * s;
+      }
       var center = project(view, [0, 0, 0]);
       var up = rotate(drawQ, [0, 1, 0]);
       var roll = Math.atan2(up[0], up[1]) * (mirror ? -1 : 1);
       var jaw = S('jawOpen');
 
       // Shoulders follow the head a little, never all the way.
-      var bx = W / 2 + (center[0] - W / 2) * 0.35;
-      var top = center[1] + RY * s * 1.05;
-      ctx.fillStyle = shade(pal.skin, -0.15);
-      ctx.fillRect(center[0] - RX * s * 0.42, center[1], RX * s * 0.84, top - center[1] + s * 2);
-      ctx.fillStyle = pal.shirt;
-      ctx.beginPath();
-      var sw = W * wide;
-      ctx.moveTo(bx - sw * 0.42, H + 2);
-      ctx.bezierCurveTo(bx - sw * 0.4, top + s * 1.5, bx - sw * 0.18, top, bx, top + s * 0.6);
-      ctx.bezierCurveTo(bx + sw * 0.18, top, bx + sw * 0.4, top + s * 1.5, bx + sw * 0.42, H + 2);
-      ctx.closePath();
-      ctx.fill();
+      if (!over) drawShoulders(center, s, wide);
 
       // Hair behind, ears, head, hair in front.
       ctx.fillStyle = pal.hair;
@@ -1438,6 +1651,21 @@ var FaceAvatar = (function () {
       drawNose(view);
       drawMouth(view);
       liveHands().sort(function (a, b) { return a.p[2] - b.p[2]; }).forEach(function (h) { drawHand(view, h); });
+    }
+
+    function drawShoulders(center, s, wide) {
+      var bx = W / 2 + (center[0] - W / 2) * 0.35;
+      var top = center[1] + RY * s * 1.05;
+      ctx.fillStyle = shade(pal.skin, -0.15);
+      ctx.fillRect(center[0] - RX * s * 0.42, center[1], RX * s * 0.84, top - center[1] + s * 2);
+      ctx.fillStyle = pal.shirt;
+      ctx.beginPath();
+      var sw = W * wide;
+      ctx.moveTo(bx - sw * 0.42, H + 2);
+      ctx.bezierCurveTo(bx - sw * 0.4, top + s * 1.5, bx - sw * 0.18, top, bx, top + s * 0.6);
+      ctx.bezierCurveTo(bx + sw * 0.18, top, bx + sw * 0.4, top + s * 1.5, bx + sw * 0.42, H + 2);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // A cartoon hand: thick round strokes along the bones, a filled palm, a
@@ -1549,12 +1777,16 @@ var FaceAvatar = (function () {
     applyStyle(opts.style || readStyle());
     if (!opts.style) _styled.add(applyStyle);
 
-    draw();
-    if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(loop);
+    if (over) blank(); else draw();
+    if (!over && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(loop);
 
     return {
-      canvas: canvas,
+      canvas: out,
       stream: stream,
+      // Over the picture only (startHeadSwap).
+      grab: grab,
+      look: look,
+      blank: blank,
       // Resolves once the style is settled: true = the 3D head is drawing.
       ready3d: function () { return ready3d; },
       is3d: function () { return !!head3d; },
@@ -1600,9 +1832,54 @@ var FaceAvatar = (function () {
         dropHead();
         if (backdrop) { backdrop.dispose(); backdrop = null; }
         if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-        canvas.width = 0; canvas.height = 0;
+        [canvas, out, small, headCanvas].forEach(function (c) { if (c) c.width = c.height = 0; });
       }
     };
+  }
+
+  // --- Your picture, with the avatar's head in place of yours -------------------
+  //
+  // Camera in, camera out: the stream returned stands for the camera's everywhere
+  // after it (background effect, peers, relay), so none of those ever holds a
+  // picture with your face. Each picture is looked at, wiped and drawn on in one
+  // go, so a fast head is never ahead of its avatar. `ready` as in startSelfView.
+  //
+  // opts: { seed }
+  function startHeadSwap(rawStream, opts) {
+    opts = opts || {};
+    var track = rawStream.getVideoTracks()[0], size = track && track.getSettings ? track.getSettings() : {};
+    var renderer = createRenderer({ over: true, seed: opts.seed, width: size.width, height: size.height });
+    var stopped = false, waiting = setInterval(renderer.blank, 200);
+    function started() { clearInterval(waiting); }
+    var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
+      // What you look like, for the avatar that does: drawn here, sent to nobody.
+      if (extras && extras.traits) renderer.setTraits(extras.traits);
+    }, {
+      hz: isComputer() ? 30 : SEND_HZ,
+      hands: false,              // your real ones are in the picture
+      grab: renderer.grab,
+      onLook: function (seen) { started(); renderer.look(seen); }
+    });
+    var session = {
+      raw: rawStream,
+      stream: renderer.stream,
+      renderer: renderer,
+      tracker: tracker,
+      ready: tracker.ready,
+      setSource: function (stream) {
+        if (stopped) return;
+        session.raw = stream;
+        tracker.setSource(stream);
+      },
+      stop: function () {
+        if (stopped) return;
+        stopped = true;
+        started();
+        tracker.stop();
+        renderer.destroy();
+      }
+    };
+    return session;
   }
 
   // --- Self-view: a tracker driving a renderer --------------------------------
@@ -1668,6 +1945,9 @@ var FaceAvatar = (function () {
   // on every tick, so a change (in either window) needs nothing else.
   var HANDS_KEY = 'avatar-hands';     // '1': a second model, 7.8 MB, follows your hands
   var TONGUE_KEY = 'avatar-tongue';   // '1': the tongue, read from the picture
+  // '1': only your head is replaced, in your own picture, which is then sent as
+  // video like any camera's (startHeadSwap). Absent: the avatar is all there is.
+  var HEAD_KEY = 'avatar-head-only';
   var _onMode = null;
   // ?avatar=1 or ?avatar=3d: avatar mode for this page load, without writing the
   // key (a URL parameter never writes a setting). Any choice made since wins.
@@ -1685,6 +1965,13 @@ var FaceAvatar = (function () {
     try { return localStorage.getItem(key) === '1'; } catch (e) { return false; }
   }
 
+  // What the camera gives: 'off' (its own picture), 'head' (the picture with the
+  // avatar's head) or 'full' (an avatar, no picture).
+  function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) ? 'head' : 'full'; }
+
+  var _headToggles = [];   // one in the call, one in Settings: the same page
+  function syncHeadToggles() { _headToggles.forEach(function (t) { t.sync(); }); }
+
   function renderFlagToggle(el, key, opts, label) {
     opts = opts || {};
     if (!el || typeof VideoEffects === 'undefined' || !VideoEffects.renderToggle) return null;
@@ -1695,9 +1982,11 @@ var FaceAvatar = (function () {
       read: function () { return readFlag(key); },
       apply: function (on) {
         try { if (on) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (e) { /* private mode */ }
+        if (opts.onChange) opts.onChange(on);
       }
     });
     window.addEventListener('storage', function (e) { if (e.key === key || e.key === null) toggle.sync(); });
+    if (key === HEAD_KEY) _headToggles.push(toggle);
     return toggle;
   }
 
@@ -1855,6 +2144,17 @@ var FaceAvatar = (function () {
     TONGUE_KEY: TONGUE_KEY,
     renderHandsToggle: function (el, opts) { return renderFlagToggle(el, HANDS_KEY, opts, 'Show my hands'); },
     renderTongueToggle: function (el, opts) { return renderFlagToggle(el, TONGUE_KEY, opts, 'Show my tongue'); },
+    HEAD_KEY: HEAD_KEY,
+    readCamera: readCamera,
+    readHeadOnly: function () { return readFlag(HEAD_KEY); },
+    // A running camera must start again for this one, as for the mode itself.
+    renderHeadToggle: function (el, opts) {
+      return renderFlagToggle(el, HEAD_KEY, Object.assign({}, opts, { onChange: function (on) {
+        syncHeadToggles();
+        if (opts && opts.onChange) opts.onChange(on);
+        if (readMode() && _onMode) _onMode(true);
+      } }), 'Only replace my head');
+    },
     HAND_MODEL_FILE: HAND_MODEL_FILE,
     HAIR_MODEL_FILE: HAIR_MODEL_FILE,
     createHairSegmenter: createHairSegmenter,
@@ -1876,6 +2176,7 @@ var FaceAvatar = (function () {
     choose: choose,
     renderPicker: renderPicker,
     startSelfView: startSelfView,
+    startHeadSwap: startHeadSwap,
     currentBackdrop: currentBackdrop,
     parseBackdrop: parseBackdrop,
     FRAME_VERSION: FRAME_VERSION,

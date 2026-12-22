@@ -195,7 +195,7 @@ function addNormals(pos, nor, index, s, k) {
 // The wireframe's own geometry: two nets (face, clothes), made once per file, on
 // the head's live positions. Each is a fill, which hides the lines behind it,
 // and the lines.
-function wireNets(m, geo) {
+function wireNets(m, geo, headOnly) {
   if (!m.nets) {
     const rest = new Float32Array(m.vertices * 3), eyes = m.joints.slice(2, 4), mouth = [0, eyes[0][1] - 0.066, eyes[0][2]];
     for (let i = 0; i < rest.length; i++) rest[i] = m.a.position[i] * m.positionScale;
@@ -209,7 +209,7 @@ function wireNets(m, geo) {
   const fill = new THREE.MeshBasicMaterial({ color: WIRE.fill, transparent: true, opacity: WIRE.fillAlpha, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 });
   const line = new THREE.LineBasicMaterial({ color: WIRE.line, transparent: true, opacity: 0.85 });
   const meshes = [], geos = [];
-  for (const net of m.nets) {
+  for (const net of headOnly ? m.nets.slice(0, 1) : m.nets) {
     for (const [index, Kind, mat] of [[net.faces, THREE.Mesh, fill], [net.lines, THREE.LineSegments, line]]) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', geo.attributes.position);
@@ -229,7 +229,7 @@ function wireNets(m, geo) {
 const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
 
 // opts: { seed: uint32, skin, hair, shirt: '#rrggbb', material: 'clay' or
-// 'wire' (else a person), look: overrides of lookFor(seed), fine: the finer
+// 'wire' (else a person), headOnly: no shirt, look: overrides of lookFor(seed), fine: the finer
 // skin, hair, eyes and shadows of gnm-shading.js (a person's only), traits: the
 // looks of a real person (traits.js), instead of seed, colours and look }
 // → { draw(ctx, w, h, state) → boolean, dispose() }
@@ -349,6 +349,8 @@ export async function createHead(opts) {
   const drawn = wire ? [['mouth', 'mouth'], ['eyes', 'eyes']]
     : clay ? [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['shirt', 'top']]
       : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', fine ? 'brows' : 'hair'], ['hair', 'hair'], ['shirt', 'top']];
+  // Over the camera's picture the shoulders are the person's own.
+  if (opts.headOnly) drawn.splice(0, drawn.length, ...drawn.filter(([group]) => group !== 'shirt'));
   if (worn ? worn.long : !bare && look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
   const mats = [];
   drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
@@ -357,7 +359,7 @@ export async function createHead(opts) {
   mesh.castShadow = mesh.receiveShadow = !!fine;
   const root = new THREE.Group();
   root.add(mesh);
-  const nets = wire ? wireNets(m, geo) : null;
+  const nets = wire ? wireNets(m, geo, opts.headOnly) : null;
   if (nets) root.add(...nets.meshes);
   const glasses = worn && worn.glasses ? new THREE.Mesh(worn.glasses, new THREE.MeshStandardMaterial({ color: seen.frame, roughness: 0.35 })) : null;
   if (glasses) { glasses.frustumCulled = false; glasses.matrixAutoUpdate = false; root.add(glasses); }
@@ -516,37 +518,66 @@ export async function createHead(opts) {
     hands.root.visible = true;
   }
 
+  // The origin of MediaPipe's canonical face lies deeper than the eyeballs.
+  const origin = anchor.slice();
+  origin[2] -= 0.025;
+
+  function placeOver(st, s) {
+    const { camera } = mine, [fw, fh, x, y, w, h] = st.over.view;
+    v.set(...origin).sub(eye.set(...joints[1])).applyQuaternion(qh).add(eye).multiplyScalar(s);
+    root.position.set(st.t[0] / 100, st.t[1] / 100, st.t[2] / 100).sub(v);
+    camera.position.set(0, 0, 0);
+    camera.rotation.set(0, 0, 0);
+    camera.fov = Math.atan(st.over.tan) * 360 / Math.PI;
+    camera.aspect = fw / fh;
+    camera.near = 0.05;
+    camera.setViewOffset(fw, fh, x, y, w, h);
+    camera.updateProjectionMatrix();
+  }
+
   let disposed = false;
   return {
     look,
     deform,
     // st: { shapes, shape(name), q, t (cm, camera space), tongueSide: -1 to 1, hands: [{ right, a, p,
     // pts }] (see FaceAvatar), room: 0-1, how far the picture opens, light:
-    // { exposure, tint } of the scene behind, or null }. False = nothing was
+    // { exposure, tint } of the scene behind, or null, over: draw it where the
+    // tracker saw it in the picture instead of framing it: { tan (of half the
+    // camera's vertical field of view), scale, view: [picture width, height, and
+    // the x, y, width, height of the part this canvas shows] } }. False = nothing was
     // drawn (the context is gone): the caller falls back.
     draw(ctx, w, h, st) {
       if (disposed || mine.lost || mine !== stage) return false;
       const { renderer, scene, camera, canvas, key } = mine;
-      if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
+      // The stage only grows: heads of two sizes would otherwise resize it at
+      // every draw. Each is drawn in its lower left corner.
+      if (canvas.width < w || canvas.height < h) renderer.setSize(Math.max(canvas.width, w), Math.max(canvas.height, h), false);
+      renderer.setViewport(0, 0, w, h);
       deform(st);
       // Where the head is, gently: it stays in frame however the person moves.
       const dist = Math.min(120, Math.max(25, -st.t[2]));
       const lim = (x, l) => Math.max(-l, Math.min(l, x));
-      const s = Math.min(1.3, Math.max(0.7, 50 / dist)) * 0.98;
+      let s = Math.min(1.3, Math.max(0.7, 50 / dist)) * 0.98;
+      if (st.over) s = st.over.scale;
       root.scale.setScalar(s);
-      root.position.set(lim(st.t[0] / dist, 0.4) * 0.2, lim(st.t[1] / dist, 0.3) * 0.12 - 0.272 * s, 0);
-      camera.aspect = w / h;
-      // With a hand up the picture opens, upward and to the sides: the shoulders
-      // stay near its lower edge.
-      const half = Math.tan(10.5 * Math.PI / 180), open = 1 + 0.35 * (st.room || 0);
-      const lift = half * (open - 1) * 0.85;
-      camera.fov = Math.atan(half * open) * 360 / Math.PI;
-      camera.position.set(0, 0.02 + lift, 1.0);
-      camera.lookAt(v.set(0, lift, 0));
-      camera.updateProjectionMatrix();
+      if (st.over) placeOver(st, s);
+      else {
+        root.position.set(lim(st.t[0] / dist, 0.4) * 0.2, lim(st.t[1] / dist, 0.3) * 0.12 - 0.272 * s, 0);
+        camera.aspect = w / h;
+        // With a hand up the picture opens, upward and to the sides: the shoulders
+        // stay near its lower edge.
+        const half = Math.tan(10.5 * Math.PI / 180), open = 1 + 0.35 * (st.room || 0);
+        const lift = half * (open - 1) * 0.85;
+        camera.fov = Math.atan(half * open) * 360 / Math.PI;
+        camera.position.set(0, 0.02 + lift, 1.0);
+        camera.lookAt(v.set(0, lift, 0));
+        camera.near = 0.2;
+        camera.clearViewOffset();
+        camera.updateProjectionMatrix();
+      }
       // The light follows the head, so the shadow map is spent on it alone.
       key.castShadow = !!fine;
-      key.target.position.set(root.position.x, root.position.y + 0.29 * s, 0.03);
+      key.target.position.set(root.position.x, root.position.y + 0.29 * s, root.position.z + 0.03);
       key.position.copy(KEY_DIR).setLength(0.6).add(key.target.position);
       // An evening behind the head is an evening on it, partly: a face must stay
       // readable. Set at every draw, since all heads share the stage.
@@ -560,7 +591,7 @@ export async function createHead(opts) {
       renderer.render(scene, camera);
       scene.remove(root);
       if (hands) scene.remove(hands.root);
-      ctx.drawImage(canvas, 0, 0, w, h);
+      ctx.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
       return true;
     },
     dispose() {

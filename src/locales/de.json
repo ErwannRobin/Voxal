@@ -207,6 +207,8 @@
   "ui.automatic_free_public_relay": "Automatisch – kostenloses öffentliches Relay",
   "ui.avatar": "Avatar",
   "ui.avatar_camera_hint": "Experimentell. Statt deines Bildes sendet deine Kamera nur, wie sich dein Gesicht bewegt, und alle sehen den Avatar, den du hier auswählst und der dir folgt. Braucht nur einen winzigen Bruchteil des Uploads eines Videos. Dein Gesicht wird auf diesem Gerät erkannt. Die 3D-Gesichter sind erfunden und sehen dir nicht ähnlich; sie brauchen mehr Rechenleistung und laden beim ersten Mal 3 MB herunter. Die Vorschau zeigt deinen Avatar; der Wechsel zwischen Bild und Avatar startet deine Kamera neu. Hinter einem Avatar werden nur die animierten Hintergründe angezeigt.",
+  "ui.avatar_head": "Nur meinen Kopf ersetzen",
+  "ui.avatar_head_hint": "Dein Kamerabild wird gesendet, mit dem Kopf des Avatars über deinem. Alle Hintergründe funktionieren, auch die Unschärfe. Nur ein Gesicht wird verdeckt, und lange Haare können zu sehen sein.",
   "ui.avatar_hands": "Meine Hände zeigen",
   "ui.avatar_hands_hint": "Dein Avatar zeigt auch deine Hände und Finger, wenn die Kamera sie sieht. Sie werden auf diesem Gerät verfolgt. Braucht mehr Rechenleistung und lädt beim ersten Mal 8 MB herunter.",
   "ui.avatar_popover_hint": "Mit einem Avatar wird dein Bild nicht gesendet: Alle sehen, wie sich der Avatar wie dein Gesicht bewegt.",
