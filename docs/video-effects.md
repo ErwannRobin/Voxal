@@ -1519,7 +1519,7 @@ rather than left to look like a broken camera.
 
 | Asset | Size | Shipped how |
 |---|---|---|
-| `vision_bundle.mjs`, `vision_wasm_internal.{js,wasm}` | ~12 MB | **Not committed.** Staged out of `node_modules` by `seg-assets.sh`, which `make seg-assets`, the desktop build targets and the Vercel deploy (`vercel-build.sh`) all call. Bundled into the desktop app; fetched lazily on mobile. |
+| `vision_bundle.mjs`, `vision_wasm_internal.{js,wasm}` | ~12 MB | **Not committed.** Staged out of `node_modules` by `seg-assets.sh` (the `.mjs` with its usage logger removed, see below), which `make seg-assets`, the desktop build targets and the Vercel deploy (`vercel-build.sh`) all call. Bundled into the desktop app; fetched lazily on mobile. |
 | `selfie_segmenter_landscape.tflite` | 250 KB | Committed to `src/assets/seg/`, bundled into the apps. |
 | The scenes | 0 bytes of assets | Shaders in `src/video-scenes.js`. There is no background artwork at all. |
 
@@ -1563,6 +1563,39 @@ URL of the static site:
 Because the runtime is not committed, a fresh clone needs `npm install`
 followed by `make seg-assets` (both `make install` and `make dev` do this for
 you) before the effect will start locally.
+
+### MediaPipe's usage logger
+
+`@mediapipe/tasks-vision` 1.2.0 reports usage to Google. While a task is alive
+it POSTs a protobuf to `https://odml.pa.googleapis.com/v1/log` once a minute if
+it has anything queued, and again when the task closes. Seen in the app itself
+with a blurred background on the MediaPipe engine and with the avatar camera;
+not with the default Longpipe engine, which does not load MediaPipe.
+
+The body, decoded from captured requests, is metrics only: a log source id, the
+operating system, the MediaPipe version, which task (segmenter or face
+landmarker) and running mode, the start-up time, frame counts, average and worst
+latency, dropped frames. No picture, mask, landmarks, room or name. The request
+still shows Google the user's IP address, browser and the page's origin, and
+MediaPipe's README makes the app responsible for getting consent for it.
+
+There is no option to turn it off: every task creates the logger, whatever it is
+given. So `scripts/seg-patch.mjs`, called by `seg-assets.sh`, writes the staged
+`vision_bundle.mjs` with the logger stopped from the start and its address
+removed. That is the one copy web, desktop and mobile all run, mobile fetching
+it from `web.voxal.app`. A content-security policy would have had to list every
+broker, relay, SFU and self-hosted URL instead.
+
+- **It fails loudly.** The patterns are minified code. If one is not found
+  exactly once, no bundle is written and the build or deploy stops.
+- **The bundle's URL carries `BUNDLE_PATCH`** (`video-effects.js`) after the
+  version, because `/assets/seg/` is cached as immutable for a year. Bump it
+  whenever the patch changes. **Deploy the web app before a mobile update that
+  bumps it**: a phone asking for the new URL while the old file is still served
+  would keep the old one for that year.
+- A `seg-assets-url` override must point at files staged by `seg-assets.sh`.
+- `unit-seg-telemetry.spec.js` runs the real runtime and fails on any request to
+  that host. Its control test checks that the unpatched bundle is caught.
 
 ## The first run, and getting out of it
 

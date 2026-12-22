@@ -332,6 +332,8 @@ Every change to `src/` must be mirrored to `ios/App/App/public/` and `android/ap
 - `import('assets/seg/x.mjs')` throws (bare specifier) — use `./assets/…` or an absolute URL; `video-effects.js` runs every runtime path through `new URL(u, document.baseURI).href`.
 - MediaPipe's `canvas:` option takes over that canvas's GL context and resets its state: give it a throwaway canvas and take the mask back as a `Uint8Array`.
 - `@mediapipe/tasks-vision` unpacks to ~36 MB; the SIMD build used (`vision_wasm_internal.{js,wasm}` + `vision_bundle.mjs`) is ~12 MB. The npm package has no `.tflite`: `selfie_segmenter_landscape.tflite` (250 KB) is vendored from `storage.googleapis.com/mediapipe-models/…`.
+- **MediaPipe 1.2.0 phones home, with no opt-out**: each task POSTs usage metrics to `odml.pa.googleapis.com` every 60 s and on close. `scripts/seg-patch.mjs` (from `seg-assets.sh`) removes it and stops the build if the minified patterns moved, so a version bump needs new patterns; never `cp` the bundle by hand. A changed patch needs a new `BUNDLE_PATCH` in `video-effects.js` (`/assets/seg/` is immutable for a year), and the web deploy must go out before the mobile OTA.
+- **A "nothing is sent" test needs a control**: Longpipe is the default engine and never loads MediaPipe, so a background test without `segmentation-engine=mediapipe` passes with the logger in place. `unit-seg-telemetry.spec.js` first checks that the unpatched bundle is caught sending.
 - `ImageSegmenter` returns the mask at the size of the frame you pass → downscale the frame yourself first (check `mask.width/height`), or you resample into a wrong aspect and clip the subject. A confidence mask from `getAsUint8Array()` is 0–255; the selfie model has ONE mask (check `getLabels()`; other models put the person at index 1).
 - Every mask stage erodes the subject (feather, smoothstep, lag): dilate before feathering and bias the threshold low. Temporal blend must be asymmetric (grow ~0.85, shrink ~0.2).
 - The static site is `web.voxal.app`; `presenceBase()` is NOT it (default is a Supabase function). Anything a native build fetches from the site uses the override-key + same-origin-on-web + absolute-on-native pattern (invisible on web, breaks apps).
@@ -550,7 +552,7 @@ Design: `docs/video-effects.md`. Preview any scene/look headlessly with `make sc
 ## Dependency bumps (dependabot)
 
 - A default that changes (Full HD on by default) must update every test that asserted the old default, or EVERY open PR goes red on `E2E (unit)` and dependabot PRs look broken when main is. Pin the old behaviour in the test (`localStorage['video-resolution']='off'`), not the code. When all PRs fail the same tests, fix main first.
-- `@mediapipe/tasks-vision` bump → `SEG_RUNTIME_VERSION` in `video-effects.js` must move with it (`unit-seg-runtime-version.spec.js`). `three` bump → needs `make three-vendor` (vendored bundle) and a look at the scenes; hold it out of a grouped bump until then.
+- `@mediapipe/tasks-vision` bump → `SEG_RUNTIME_VERSION` in `video-effects.js` must move with it (`unit-seg-runtime-version.spec.js`), and so may the patterns in `scripts/seg-patch.mjs`. `three` bump → needs `make three-vendor` (vendored bundle) and a look at the scenes; hold it out of a grouped bump until then.
 - On macOS `sed -i` needs `-i ''`; without it the pattern is eaten as the backup suffix and an `&&` chain silently stops.
 
 ## Edge blending (matting bench, 2026-10-31)

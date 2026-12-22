@@ -55,6 +55,11 @@ var VideoEffects = (function () {
   // browser that cached 1.1.0's binary pairs it with 1.1.1's loader and dies on
   // `wasmExports["eg"].value`.
   var SEG_RUNTIME_VERSION = '1.2.0';
+  // The .mjs is not the package's own: scripts/seg-patch.mjs takes MediaPipe's
+  // usage logger out of it. /assets/seg/ is served immutable for a year, so a
+  // changed patch needs a new URL or browsers keep the copy they have. Bump it
+  // with every change to PATCHES there. The .wasm is untouched and keeps its URL.
+  var BUNDLE_PATCH = 'nolog1';
   var CACHE_PREFIX = 'voxal-seg-';
   var CACHE_NAME  = CACHE_PREFIX + SEG_RUNTIME_VERSION;
   var MODEL_FILE  = 'selfie_segmenter_landscape.tflite';
@@ -1797,7 +1802,7 @@ var VideoEffects = (function () {
     // Dynamic import is legal from a classic script and keeps the runtime off
     // the critical path — nothing is fetched until an effect is turned on.
     _runtime = Promise.all([
-      import(versioned(base + BUNDLE_FILE)),
+      import(versioned(base + BUNDLE_FILE) + '-' + BUNDLE_PATCH),
       runtimeBinaryUrl(versioned(base + WASM_BINARY), ctl && ctl.signal)
     ]).then(function (r) {
       _loadAbort = null;
