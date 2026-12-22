@@ -15896,6 +15896,9 @@ function initAvatarControls() {
   FaceAvatar.renderTongueToggle(
     document.getElementById('settings-avatar-tongue'),
     { id: 'btn-avatar-tongue', label: tr('ui.avatar_tongue', 'Show my tongue') });
+  ['avatar-pixel-size', 'settings-avatar-pixel'].forEach(function(id) {
+    FaceAvatar.renderPixelSize(document.getElementById(id), { id: 'btn-' + id });
+  });
   ['avatar-head-toggle', 'settings-avatar-head'].forEach(function(id) {
     FaceAvatar.renderHeadToggle(document.getElementById(id),
       { id: 'btn-' + id, label: tr('ui.avatar_head', 'Only replace my head'), onChange: function() { syncAvatarHints(); picked(); } });

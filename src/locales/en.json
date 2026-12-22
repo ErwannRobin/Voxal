@@ -211,6 +211,7 @@
   "ui.avatar_hands_hint": "Your avatar also shows your hands and fingers when the camera sees them. They are tracked on this device. Uses more processing power, and downloads 8 MB the first time.",
   "ui.avatar_head": "Only replace my head",
   "ui.avatar_head_hint": "Your camera's picture is sent, with the avatar's head drawn over yours. Every background works with it, blur included. Only one face is covered, and long hair can show.",
+  "ui.avatar_pixel_size": "Pixelated area",
   "ui.avatar_popover_hint": "With an avatar, your picture is not sent: everyone sees the avatar move like your face.",
   "ui.avatar_tongue": "Show my tongue",
   "ui.avatar_tongue_hint": "Your avatar sticks its tongue out when you do. It can be wrong. Open your mouth a little. On a computer, this may download 45 MB once.",

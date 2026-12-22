@@ -213,6 +213,7 @@
   "ui.avatar_head_hint": "A imagem da sua câmera é enviada, com a cabeça do avatar desenhada sobre a sua. Funciona com todos os fundos, inclusive o desfoque. Só um rosto é coberto, e cabelo comprido pode aparecer.",
   "ui.avatar_hands": "Mostrar minhas mãos",
   "ui.avatar_hands_hint": "Seu avatar também mostra suas mãos e dedos quando a câmera os vê. Eles são acompanhados neste dispositivo. Usa mais processamento e baixa 8 MB na primeira vez.",
+  "ui.avatar_pixel_size": "Área pixelizada",
   "ui.avatar_popover_hint": "Com um avatar, sua imagem não é enviada: todos veem o avatar se mover como o seu rosto.",
   "ui.avatar_tongue": "Mostrar minha língua",
   "ui.avatar_tongue_hint": "Seu avatar põe a língua para fora quando você faz isso. Ele pode errar. Abra um pouco a boca. Em um computador, isso pode baixar 45 MB uma vez.",

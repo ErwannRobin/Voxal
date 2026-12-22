@@ -211,6 +211,7 @@
   "ui.avatar_head_hint": "Dein Kamerabild wird gesendet, mit dem Kopf des Avatars über deinem. Alle Hintergründe funktionieren, auch die Unschärfe. Nur ein Gesicht wird verdeckt, und lange Haare können zu sehen sein.",
   "ui.avatar_hands": "Meine Hände zeigen",
   "ui.avatar_hands_hint": "Dein Avatar zeigt auch deine Hände und Finger, wenn die Kamera sie sieht. Sie werden auf diesem Gerät verfolgt. Braucht mehr Rechenleistung und lädt beim ersten Mal 8 MB herunter.",
+  "ui.avatar_pixel_size": "Verpixelter Bereich",
   "ui.avatar_popover_hint": "Mit einem Avatar wird dein Bild nicht gesendet: Alle sehen, wie sich der Avatar wie dein Gesicht bewegt.",
   "ui.avatar_tongue": "Meine Zunge zeigen",
   "ui.avatar_tongue_hint": "Dein Avatar streckt die Zunge heraus, wenn du es tust. Er kann sich irren. Öffne den Mund ein wenig. Auf einem Computer werden dafür eventuell einmalig 45 MB geladen.",

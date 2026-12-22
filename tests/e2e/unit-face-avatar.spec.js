@@ -1480,6 +1480,39 @@ test.describe('head over the picture', () => {
     expect(out.reds).toBeGreaterThan(0);
   });
 
+  test('pixelated face: the area follows the size slider, shown only for it', async ({ page }) => {
+    await setup(page);
+    const out = await page.evaluate(async () => {
+      const row = () => document.querySelector('#settings-avatar-pixel').parentElement.classList.contains('hidden');
+      FaceAvatar.choose('blue');
+      const before = row();
+      FaceAvatar.choose('pixel');
+      const shown = !row();
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+      await swap.renderer.ready3d();
+      // Stripes everywhere: whatever a block covers changes.
+      const g = _cam.getContext('2d');
+      for (let x = 0; x < 320; x += 4) { g.fillStyle = '#000'; g.fillRect(x, 0, 2, 240); }
+      const slider = document.querySelector('#btn-settings-avatar-pixel');
+      const changed = (size) => {
+        slider.value = size;
+        slider.dispatchEvent(new Event('input'));
+        _trackers[0].look(true);
+        const a = swap.renderer.canvas.getContext('2d').getImageData(0, 0, 320, 240).data;
+        const b = _cam.getContext('2d').getImageData(0, 0, 320, 240).data;
+        let n = 0;
+        for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) > 20) n++;
+        return n;
+      };
+      const r = { before, shown, small: changed(80), normal: changed(100), large: changed(150), stored: localStorage.getItem('avatar-pixel-size') };
+      swap.stop();
+      return r;
+    });
+    expect(out).toMatchObject({ before: true, shown: true, stored: '150' });
+    expect(out.small).toBeLessThan(out.normal);
+    expect(out.large).toBeGreaterThan(out.normal);
+  });
+
   for (const style of ['me', 'blue', 'wire']) {
     test(`${style}: the head is replaced and the rest of the picture is untouched`, async ({ page }) => {
       await setup(page);

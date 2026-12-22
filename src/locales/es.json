@@ -213,6 +213,7 @@
   "ui.avatar_head_hint": "Se envía la imagen de tu cámara, con la cabeza del avatar dibujada sobre la tuya. Funciona con todos los fondos, incluido el desenfoque. Solo se cubre una cara y el pelo largo puede verse.",
   "ui.avatar_hands": "Mostrar mis manos",
   "ui.avatar_hands_hint": "Tu avatar también muestra tus manos y dedos cuando la cámara los ve. Se siguen en este dispositivo. Usa más potencia de procesamiento y descarga 8 MB la primera vez.",
+  "ui.avatar_pixel_size": "Zona pixelada",
   "ui.avatar_popover_hint": "Con un avatar, tu imagen no se envía: todos ven el avatar moverse como tu cara.",
   "ui.avatar_tongue": "Mostrar mi lengua",
   "ui.avatar_tongue_hint": "Tu avatar saca la lengua cuando tú lo haces. Puede equivocarse. Abre un poco la boca. En un ordenador, puede descargar 45 MB una vez.",

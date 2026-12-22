@@ -988,6 +988,7 @@ var FaceAvatar = (function () {
   var LOST_CELLS = 14;       // that blur: this many cells across, no face survives it
   var PIXEL_CELLS = 8;       // the pixelated face: this many blocks across the head
   var PIXEL_GROW = 1.1;      // and this much wider than the egg, for the hair
+  var PIXEL_CENTRE = [0, -1, 3];   // the middle of the face: the chosen size grows from here
 
   // opts.backdrop: a function asked at every draw (the self-view); a receiver
   // calls setBackdrop() instead.
@@ -1623,9 +1624,13 @@ var FaceAvatar = (function () {
     // The head as a mosaic: every block that touches the egg is one flat colour,
     // the average of what is under it.
     function pixelate() {
-      var rim = eggOutline(PIXEL_GROW), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      // The size chosen scales the outline around the middle of the face, not the
+      // egg's (higher, for the hair): the chin stays in at the smallest.
+      var size = readPixelSize() / 100, mid = onHead(PIXEL_CENTRE);
+      var rim = eggOutline(PIXEL_GROW).map(function (p) { return [mid[0] + (p[0] - mid[0]) * size, mid[1] + (p[1] - mid[1]) * size]; }), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       rim.forEach(function (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
-      var cell = (x1 - x0) / PIXEL_CELLS, nx = PIXEL_CELLS, ny = Math.max(1, Math.ceil((y1 - y0) / cell));
+      // The blocks keep their size: a larger area has more of them.
+      var cell = (x1 - x0) / size / PIXEL_CELLS, nx = Math.ceil(PIXEL_CELLS * size - 0.001), ny = Math.max(1, Math.ceil((y1 - y0) / cell));
       var g = scratch(nx, ny);
       g.imageSmoothingEnabled = true;
       g.imageSmoothingQuality = 'high';
@@ -2082,6 +2087,10 @@ var FaceAvatar = (function () {
   // '1': only your head is replaced, in your own picture, which is then sent as
   // video like any camera's (startHeadSwap). Absent: the avatar is all there is.
   var HEAD_KEY = 'avatar-head-only';
+  // How large the pixelated area is, in percent; absent: 100. Read at every
+  // picture, so a change (in either window) needs nothing else.
+  var PIXEL_KEY = 'avatar-pixel-size';
+  var PIXEL_MIN = 80, PIXEL_MAX = 150;   // at the smallest the face is still covered
   var _onMode = null;
   // ?avatar=1 or ?avatar=3d: avatar mode for this page load, without writing the
   // key (a URL parameter never writes a setting). Any choice made since wins.
@@ -2105,7 +2114,56 @@ var FaceAvatar = (function () {
   function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) || isPixel() ? 'head' : 'full'; }
 
   var _headToggles = [];   // one in the call, one in Settings: the same page
+  function clampPixelSize(v) {
+    v = Math.round(Number(v));
+    return v ? clamp(v, PIXEL_MIN, PIXEL_MAX) : 100;
+  }
+  function readPixelSize() {
+    try { return clampPixelSize(localStorage.getItem(PIXEL_KEY)); } catch (e) { return 100; }
+  }
+  function writePixelSize(v) {
+    v = clampPixelSize(v);
+    try {
+      if (v === 100) localStorage.removeItem(PIXEL_KEY);
+      else localStorage.setItem(PIXEL_KEY, String(v));
+    } catch (e) { /* private mode */ }
+    return v;
+  }
+
+  // The slider, shown (with its row) only while the pixelated face is worn.
+  var _sizeSliders = [];
+  function renderPixelSize(el, opts) {
+    if (!el) return null;
+    opts = opts || {};
+    el.innerHTML = '';
+    el.classList.add('pixel-size-row');
+    var slider = document.createElement('input'), out = document.createElement('output');
+    slider.type = 'range';
+    slider.id = opts.id || '';
+    slider.min = PIXEL_MIN;
+    slider.max = PIXEL_MAX;
+    slider.step = 5;
+    out.className = 'pixel-size-value';
+    el.appendChild(slider);
+    el.appendChild(out);
+    function sync() {
+      slider.value = readPixelSize();
+      out.textContent = slider.value + '%';
+    }
+    slider.addEventListener('input', function () {
+      writePixelSize(slider.value);
+      _sizeSliders.forEach(function (s) { s.sync(); });
+    });
+    window.addEventListener('storage', function (e) { if (e.key === PIXEL_KEY || e.key === null) sync(); });
+    var control = { sync: sync, slider: slider, row: el.parentElement };
+    _sizeSliders.push(control);
+    sync();
+    syncHeadToggles();
+    return control;
+  }
+
   function syncHeadToggles() {
+    _sizeSliders.forEach(function (s) { if (s.row) s.row.classList.toggle('hidden', !isPixel()); });
     _headToggles.forEach(function (t) {
       t.sync();
       // The pixelated face is only ever "over your picture": no switch to offer.
@@ -2317,6 +2375,9 @@ var FaceAvatar = (function () {
     renderHandsToggle: function (el, opts) { return renderFlagToggle(el, HANDS_KEY, opts, 'Show my hands'); },
     renderTongueToggle: function (el, opts) { return renderFlagToggle(el, TONGUE_KEY, opts, 'Show my tongue'); },
     HEAD_KEY: HEAD_KEY,
+    PIXEL_KEY: PIXEL_KEY,
+    readPixelSize: readPixelSize,
+    renderPixelSize: renderPixelSize,
     readCamera: readCamera,
     readHeadOnly: function () { return readFlag(HEAD_KEY); },
     // A running camera must start again for this one, as for the mode itself.

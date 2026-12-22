@@ -980,6 +980,11 @@ html[data-theme="light"] .debug-consent-text strong { color: #b45309; }
   white-space: nowrap;
 }
 
+.avatar-pixel-row { margin-top: 10px; }
+.pixel-size-row { display: flex; align-items: center; gap: 10px; }
+.pixel-size-row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.pixel-size-value { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11px; color: var(--text); min-width: 4ch; text-align: right; }
+
 /* Device info button + popover (dev-mode diagnostics) */
 .peer-info-btn {
   flex-shrink: 0;

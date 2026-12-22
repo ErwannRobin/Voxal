@@ -209,6 +209,7 @@
   "ui.avatar_head_hint": "Gambar kamera Anda dikirim, dengan kepala avatar digambar di atas kepala Anda. Semua latar belakang bisa dipakai, termasuk buram. Hanya satu wajah yang ditutupi, dan rambut panjang bisa terlihat.",
   "ui.avatar_hands": "Tampilkan tangan saya",
   "ui.avatar_hands_hint": "Avatar Anda juga menampilkan tangan dan jari Anda saat terlihat kamera. Pelacakan dilakukan di perangkat ini. Memakai lebih banyak daya pemrosesan dan mengunduh 8 MB saat pertama kali.",
+  "ui.avatar_pixel_size": "Area piksel",
   "ui.avatar_popover_hint": "Dengan avatar, gambar Anda tidak dikirim: semua orang melihat avatar bergerak seperti wajah Anda.",
   "ui.avatar_tongue": "Tampilkan lidah saya",
   "ui.avatar_tongue_hint": "Avatar Anda menjulurkan lidah saat Anda melakukannya. Bisa keliru. Buka mulut sedikit. Di komputer, ini mungkin mengunduh 45 MB satu kali.",
