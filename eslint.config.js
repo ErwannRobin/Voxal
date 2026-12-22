@@ -27,6 +27,7 @@ export default [
       'src/assets/p3m/**',        // make p3m-assets: staged, gitignored (converted weights + ONNX Runtime)
       'src/assets/bgm/**',        // make bgm-assets: staged, gitignored (converted weights + ONNX Runtime)
       'src/assets/lab/**',        // make lab-assets: staged, gitignored (matting candidates + ONNX Runtime)
+      'src/assets/tongue/**',     // make tongue-assets: staged, gitignored (GLR-small + ONNX Runtime)
       '.cache/**',
       'src/assets/three/**',
       'src/emoji-data.js',
@@ -126,6 +127,11 @@ export default [
       sourceType: 'module',
       globals: { ...globals.node },
     },
+  },
+  // The page of `make tongue-test`: a classic script beside the app's own.
+  {
+    files: ['scripts/tongue-test/page.js'],
+    languageOptions: { sourceType: 'script', globals: { ...globals.browser, FaceAvatar: 'readonly' } },
   },
   // Tests hand callbacks to page.evaluate(), which run in the page and reach
   // the app's own globals (hundreds of main.js top-level names), so no-undef

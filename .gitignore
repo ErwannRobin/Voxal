@@ -66,6 +66,8 @@ src/assets/seg/vision_*
 # The avatar camera prototype's Face and Hand Landmarker models (`make face-assets`, 3.6 + 7.8 MB).
 src/assets/seg/face_landmarker.task
 src/assets/seg/hand_landmarker.task
+# Its tongue tracker (`make tongue-assets`): GLR-small and ONNX Runtime Web, 45 MB.
+src/assets/tongue/
 
 # The matting evaluation's RVM engine (`make rvm-assets`): GPL-3.0 weights and
 # the ONNX Runtime they run on. Never committed; staged by vercel-build.sh into

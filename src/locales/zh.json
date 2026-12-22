@@ -201,7 +201,7 @@
   "ui.avatar_hands": "显示我的双手",
   "ui.avatar_hands_hint": "当摄像头看到你的手和手指时，你的虚拟形象也会显示它们。跟踪在此设备上进行。需要更多处理能力，首次使用时下载 8 MB。",
   "ui.avatar_tongue": "显示我的舌头",
-  "ui.avatar_tongue_hint": "你吐舌头时，你的虚拟形象也会吐舌头。它根据你嘴部的颜色判断，因此可能出错。请稍微张开嘴。",
+  "ui.avatar_tongue_hint": "你吐舌头时，你的虚拟形象也会吐舌头。它可能出错。请稍微张开嘴。在电脑上，可能需要下载一次 45 MB 的数据。",
   "ui.back": "返回",
   "ui.background": "背景",
   "ui.best_quality": "最佳画质",

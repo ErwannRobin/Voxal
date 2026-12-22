@@ -205,7 +205,7 @@
   "ui.avatar_hands": "Mostrar minhas mãos",
   "ui.avatar_hands_hint": "Seu avatar também mostra suas mãos e dedos quando a câmera os vê. Eles são acompanhados neste dispositivo. Usa mais processamento e baixa 8 MB na primeira vez.",
   "ui.avatar_tongue": "Mostrar minha língua",
-  "ui.avatar_tongue_hint": "Seu avatar põe a língua para fora quando você faz isso. Ele deduz pela cor da sua boca, então pode errar. Abra um pouco a boca.",
+  "ui.avatar_tongue_hint": "Seu avatar põe a língua para fora quando você faz isso. Ele pode errar. Abra um pouco a boca. Em um computador, isso pode baixar 45 MB uma vez.",
   "ui.back": "Voltar",
   "ui.background": "Fundo",
   "ui.best_quality": "Melhor qualidade",

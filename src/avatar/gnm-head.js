@@ -23,7 +23,7 @@ const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, 
 const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
 const HAIR_LONG = 3;    // the style that also wears the 'curtain' group
 const HAIR_STYLES = 4;
-const TONGUE_UP = 0.011, TONGUE_DROOP = 0.004, TONGUE_REACH = 0.006;   // metres
+const TONGUE_UP = 0.011, TONGUE_DROOP = 0.004, TONGUE_REACH = 0.006, TONGUE_SIDE = 0.014;   // metres
 const EYE_COLORS = ['#6b4a2f', '#3f2a1c', '#4f7596', '#5f7f55', '#7d6a3f', '#5b6b78'];
 
 // ARKit blendshape (what the tracker reports and the wire carries) → GNM's
@@ -335,6 +335,7 @@ export async function createHead(opts) {
       const o = Math.min(1, out * 2);   // clear of the lip before it is far out
       tongue.forEach((i, j) => {
         const f = tip[j];
+        pos[i * 3] += o * (st.tongueSide || 0) * TONGUE_SIDE * f * f;   // the tip swings, the root stays
         pos[i * 3 + 1] += o * (TONGUE_UP - TONGUE_DROOP * f * f * f);
         pos[i * 3 + 2] += o * (0.009 + TONGUE_REACH * f);
       });
@@ -411,7 +412,7 @@ export async function createHead(opts) {
   return {
     look,
     deform,
-    // st: { shapes, shape(name), q, t (cm, camera space), hands: [{ right, a, p,
+    // st: { shapes, shape(name), q, t (cm, camera space), tongueSide: -1 to 1, hands: [{ right, a, p,
     // pts }] (see FaceAvatar), room: 0-1, how far the picture opens, light:
     // { exposure, tint } of the scene behind, or null }. False = nothing was
     // drawn (the context is gone): the caller falls back.

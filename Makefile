@@ -3,7 +3,7 @@
         coverage-api coverage-summary coverage-badge bench bench-app bench-audio bench-video \
         bench-report bench-publish bench-history \
         cap-sync cap-ios cap-android build-android docs release release-official release-core sync-version \
-        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor gnm-head likeness-test
+        seg-assets face-assets rvm-assets rvm-clean p3m-assets p3m-fetch p3m-clean bgm-assets bgm-clean lab-assets lab-clean matting-footage matting-bench integration-footage integration-bench emoji-data promo-assets promo-voice scene-preview three-vendor gnm-head likeness-test tongue-assets tongue-clean tongue-test
 
 # Default target
 help:
@@ -20,6 +20,8 @@ help:
 	@echo "  seg-assets   Stage the background-effects runtime into src/assets/seg"
 	@echo "  face-assets  Fetch the avatar camera's face and hand models (prototype)"
 	@echo "  likeness-test  Local page to test the look-like-me 3D head on a real face (docs/avatar-likeness.md)"
+	@echo "  tongue-assets  Download the avatar's tongue tracker (45 MB) into src/assets/tongue"
+	@echo "  tongue-test  Local page: is your tongue followed, and how fast on this computer?"
 	@echo "  gnm-head     Re-bake the avatar camera's 3D head from Google's GNM (needs Python)"
 	@echo "  rvm-assets   Stage the EXPERIMENTAL RVM matting engine (GPL-3.0; local + web previews only) into src/assets/rvm"
 	@echo "  p3m-fetch    Download the EXPERIMENTAL P3M-Net engine (model + ONNX Runtime, sha256-pinned) into src/assets/p3m"
@@ -100,11 +102,11 @@ debug:
 	echo "→ Launching Voxal (debug)..."; \
 	open "$$APP"
 
-build: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean
+build: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
 	@echo "→ Building release (unsigned, no updater artifacts). Use 'make build-signed' to sign."
 	npm run tauri build -- --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
-build-signed: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean
+build-signed: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
 	@export TAURI_SIGNING_PRIVATE_KEY="$${TAURI_SIGNING_PRIVATE_KEY:-$$(cat ~/.tauri/voxal.key 2>/dev/null)}"; \
 	if [ -z "$$TAURI_SIGNING_PRIVATE_KEY" ]; then \
 		echo "Error: No signing key found."; exit 1; \
@@ -116,7 +118,7 @@ build-signed: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean
 	fi; \
 	npm run tauri build
 
-build-debug: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean
+build-debug: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
 	npm run tauri build -- --debug
 	@echo ""
 	@echo "Debug bundle: src-tauri/target/debug/bundle/macos/Voxal.app"
@@ -176,6 +178,21 @@ gnm-head:
 # part of the app; sends and stores nothing.
 likeness-test: seg-assets face-assets
 	@node scripts/avatar-likeness/test-page.mjs
+
+# The avatar camera's tongue tracker (Google's GLR-small on ONNX Runtime, 45 MB;
+# docs/avatar-camera.md, Tongue). Optional: without it a colour rule reads the
+# tongue. Gitignored, deleted before every desktop build and stripped from
+# build-web and the mobile apps; the web deploy takes it only on request.
+tongue-assets:
+	@sh scripts/tongue-fetch.sh
+
+tongue-clean:
+	@rm -rf src/assets/tongue
+
+# A page, for this computer only, that follows your tongue and measures the speed.
+# Not part of the app; sends and stores nothing.
+tongue-test: seg-assets face-assets tongue-assets
+	@node scripts/tongue-test/server.mjs
 
 three-vendor:
 	@npx --yes esbuild@0.25.10 scripts/three-entry.mjs --bundle --minify --format=esm \
@@ -276,7 +293,7 @@ run-web: gen-build-info seg-assets face-assets
 build-web: gen-build-info seg-assets
 	mkdir -p dist
 	cp -r src/* dist/
-	@rm -rf dist/assets/rvm dist/assets/p3m dist/assets/bgm dist/assets/lab
+	@rm -rf dist/assets/rvm dist/assets/p3m dist/assets/bgm dist/assets/lab dist/assets/tongue
 	@echo "Web app copied to dist/"
 
 # ── Mobile (Capacitor) ────────────────────────────────────────────────────────
@@ -296,7 +313,7 @@ cap-sync: gen-build-info
 	      android/app/src/main/assets/public/assets/seg/hand_landmarker.task
 	@rm -rf ios/App/App/public/assets/rvm android/app/src/main/assets/public/assets/rvm
 	@rm -rf ios/App/App/public/assets/p3m android/app/src/main/assets/public/assets/p3m
-	@rm -rf ios/App/App/public/assets/bgm android/app/src/main/assets/public/assets/bgm ios/App/App/public/assets/lab android/app/src/main/assets/public/assets/lab
+	@rm -rf ios/App/App/public/assets/bgm android/app/src/main/assets/public/assets/bgm ios/App/App/public/assets/lab android/app/src/main/assets/public/assets/lab ios/App/App/public/assets/tongue android/app/src/main/assets/public/assets/tongue
 
 cap-ios: cap-sync
 	npx cap open ios

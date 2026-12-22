@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Tongue test</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.45 system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 1080px; padding: 24px; background: #14161b; color: #e9ebf0; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { margin: 4px 0 16px; color: #a9b0bd; max-width: 70ch; }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr); gap: 20px; align-items: start; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  canvas { width: 100%; border-radius: 10px; background: #000; display: block; }
+  #avatar { margin-top: 12px; }
+  button, select { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #3a4150; background: #232833; color: inherit; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 16px 0; }
+  dt { color: #a9b0bd; } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .out { color: #ff8c97; font-weight: 600; }
+</style>
+<h1>Tongue test</h1>
+<p>Follows your tongue with Google's face tracker, on this computer only. No picture is sent or stored. Try: tongue out, left, right, up, a wide-open mouth with the tongue in, and a darker room.</p>
+<main>
+  <canvas id="view" width="640" height="480"></canvas>
+  <div>
+    <button id="start">Start the camera</button>
+    <select id="backend" aria-label="Run on"><option value="">Best available</option><option value="webgpu">Graphics card</option><option value="wasm">Processor</option></select>
+    <dl>
+      <dt>Status</dt><dd id="status">Not started</dd>
+      <dt>Runs on</dt><dd id="on">–</dd>
+      <dt>Time per look</dt><dd id="ms">–</dd>
+      <dt>In the app</dt><dd id="verdict">–</dd>
+      <dt>New tracker</dt><dd id="model">–</dd>
+      <dt>Side</dt><dd id="side">–</dd>
+      <dt>Old colour rule</dt><dd id="rule">–</dd>
+    </dl>
+    <div id="avatar"></div>
+  </div>
+</main>
+<script src="video-scenes.js"></script>
+<script src="video-effects.js"></script>
+<script src="face-avatar.js"></script>
+<script src="tongue-test.js"></script>
+</html>
