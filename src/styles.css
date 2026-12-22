@@ -5071,9 +5071,18 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   flex-wrap: wrap;
   position: relative;
 }
-/* In the popover the chips are one strip; the settings card is wide enough to
-   let them wrap naturally. */
-.video-bg-popover .bg-picker { flex-wrap: nowrap; }
+/* In the popover the chips are one strip that scrolls sideways; the settings
+   card is wide enough to let them wrap naturally. The padding is not
+   decoration: overflow-x clips on BOTH axes, and the selected chip's ring is
+   drawn 4px outside its box. The negative margin keeps the strip in place. */
+.video-bg-popover .bg-picker {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  padding: 6px 4px;
+  margin: -6px -4px;
+}
 .avatar-head-row { margin: 10px 0 0; }
 
 .bg-picker + .settings-hint { margin-top: 10px; }
@@ -5556,20 +5565,6 @@ html.scene-preview-open, html.scene-preview-open body { overflow: hidden; }
 
 @media (max-width: 480px) {
   .video-bg-popover { max-width: calc(100vw - 16px); }
-  /* A 360 px screen has no room for seven chips in a line. Keep the strip and
-     let it scroll sideways rather than wrap into a tall block that covers the
-     video it is meant to be previewing.
-
-     The padding is not decoration: overflow-x clips on BOTH axes, and the
-     selected chip's ring is a box-shadow drawn 4px outside its box — without
-     room to breathe, the ring gets sliced off along the top and bottom edges.
-     The negative margin keeps the strip visually where it was. */
-  .video-bg-popover .bg-picker {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding: 6px 4px;
-    margin: -6px -4px;
-  }
 }
 
 /* ── Chat ────────────────────────────────────────────────────────────
