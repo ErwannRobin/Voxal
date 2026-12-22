@@ -355,7 +355,7 @@ test.describe('main.js wiring', () => {
       stopVideoShare();
       return res;
     });
-    expect(out).toEqual({ tile: true, showsAvatar: true, loading: 'Loading your avatar…', searching: 'Looking for your face…', bgAvailable: false });
+    expect(out).toEqual({ tile: true, showsAvatar: true, loading: 'Loading your avatar…', searching: 'Looking for your face…', bgAvailable: true });
   });
 });
 
@@ -903,4 +903,146 @@ test('hands and tongue are off by default, with a switch each in both windows', 
     }));
     expect(out).toEqual([['false', null, '1', null], ['false', null, '1', null]]);
   }
+});
+
+// A tracker that never sees a face, and a camera that is a canvas.
+function stubAvatarCamera() {
+  window.__sources = [];
+  const canvasStream = () => { const c = document.createElement('canvas'); c.width = 64; c.height = 48; return c.captureStream(10); };
+  navigator.mediaDevices.getUserMedia = async (c) => { const s = canvasStream(); s.asked = c.video.facingMode; return s; };
+  FaceAvatar.startTracker = (stream, onFrame) => {
+    window.__onFrame = onFrame;
+    window.__sources.push(stream);
+    return { ready: Promise.resolve(true), setSource(s) { window.__sources.push(s); }, stop() {}, stats() { return {}; } };
+  };
+}
+
+test.describe('virtual background', () => {
+  test('names a built-in scene and its light, and nothing the others do not have', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const at = (mode, light) => { VideoEffects.writeMode(mode); VideoEffects.writeSceneLight(light || 'auto'); return FaceAvatar.currentBackdrop(); };
+      VideoScenes.saveCustomScenes([{ id: 'u-0123abcd', kind: 'panorama', name: 'Mine', options: {} }]);
+      const res = { off: at('off'), blur: at('blur'), picture: at('custom'), added: at('preset:u-0123abcd'), scene: at('preset:office'),
+        legacy: at('preset:dusk'), evening: at('preset:office', 'evening'), clock: at('preset:office', 'clock'), screen: at('preset:office', 'screen') };
+      const p = FaceAvatar.parseBackdrop;
+      res.clockReads = !!p(res.clock).light;
+      res.light = p('office@evening').light.exposure;
+      res.plain = p('office').light;
+      res.bad = [undefined, null, 7, '', 'nowhere', 'u-0123abcd', 'office@', 'office@evening!', '../office', 'office'.repeat(9)].map(p);
+      at('off');
+      return res;
+    });
+    expect(out).toMatchObject({ off: '', blur: '', picture: '', added: '', scene: 'office', legacy: 'island', evening: 'office@evening', clockReads: true, light: 0.42, plain: null });
+    expect(out.clock).toMatch(/^office@\d{1,2}(\.\d+)?$/);
+    expect(out.screen).toMatch(/^office@(evening|midday)$/);
+    expect(out.bad.every((x) => x === null)).toBe(true);
+  });
+
+  for (const style of ['cartoon', '3d']) {
+    test(`${style}: the scene is drawn behind the head, and goes away again`, async ({ page }) => {
+      const out = await page.evaluate(async ({ mk, style }) => {
+        const make = eval(mk);
+        const r = FaceAvatar.createRenderer({ seed: 'peer-a', style });
+        await r.ready3d();
+        r.push(make(1, {}));
+        const px = () => { r._settle(); const c = r.canvas.getContext('2d'); return { corner: [...c.getImageData(12, 12, 1, 1).data], face: [...c.getImageData(320, 250, 1, 1).data] }; };
+        const plain = px();
+        r.setBackdrop('island');
+        // This software renderer gets the scene's still picture.
+        for (let i = 0; i < 100 && !r.backdropDrawn(); i++) { await new Promise((f) => setTimeout(f, 50)); r._settle(); }
+        const drawn = r.backdropDrawn(), scene = px();
+        r.setBackdrop(undefined);
+        const back = px();
+        r.destroy();
+        return { is3d: style === '3d', drawn, plain, scene, back };
+      }, { mk: frameJs(), style });
+      expect(out.drawn).toBe('still');
+      const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0);
+      expect(diff(out.plain.corner, out.scene.corner)).toBeGreaterThan(60);
+      expect(diff(out.plain.face, out.scene.face)).toBeLessThan(12);
+      expect(diff(out.plain.corner, out.back.corner)).toBeLessThan(3);
+    });
+  }
+
+  test('scenes share one WebGL context, released with the last avatar @slow-gl', async ({ page }) => {
+    test.setTimeout(90_000);
+    const out = await page.evaluate(async (mk) => {
+      const make = eval(mk);
+      window.__voxalThumbsOnSoftwareGL = true;
+      const gls = new Set(), real = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...a) {
+        const c = real.call(this, type, ...a);
+        if (c && /webgl/.test(type)) gls.add(c);
+        return c;
+      };
+      const heads = ['mountain', 'mountain', 'island@evening'].map((b, i) => {
+        const r = FaceAvatar.createRenderer({ seed: 's' + i, style: 'cartoon' });
+        r.push(make(1, {}));
+        r.setBackdrop(b);
+        return r;
+      });
+      const until = performance.now() + 70000;
+      while (!heads.every((r) => r.backdropDrawn() === 'scene') && performance.now() < until) await new Promise((f) => setTimeout(f, 200));
+      const drawn = heads.map((r) => r.backdropDrawn());
+      const contexts = gls.size;
+      heads.forEach((r) => r.destroy());
+      HTMLCanvasElement.prototype.getContext = real;
+      return { drawn, contexts, lost: [...gls].every((g) => g.isContextLost()) };
+    }, frameJs());
+    expect(out).toEqual({ drawn: ['scene', 'scene', 'scene'], contexts: 1, lost: true });
+  });
+
+  test('travels with the frames, live, and the host relays it', async ({ page }) => {
+    await page.goto('/?avatar=1');
+    await seedRoom(page, { selfId: 'self', isHost: true, connections: [{ id: 'peer-a' }, { id: 'peer-b' }] });
+    await page.evaluate(stubAvatarCamera);
+    const out = await page.evaluate(async (mk) => {
+      const make = eval(mk);
+      const sent = [], toasts = [];
+      connections.get('peer-b').data.send = (m) => { if (m.type === 'avatar-frame') sent.push(m); };
+      window.showCopyToast = (m) => toasts.push(m);
+      await startVideoShare();
+      const track = localVideoStream.getVideoTracks()[0];
+      const say = (seq) => { const e = FaceAvatar.encodeFrame(make(seq, {})); window.__onFrame(e, FaceAvatar.decodeFrame(e)); _avatarSend.renderer._settle(); return [sent.pop().b, _avatarSend.renderer.backdrop()]; };
+      const none = say(1);
+      await applyVideoBackground('preset:office');
+      const office = say(2);
+      const quiet = toasts.length;
+      await applyVideoBackground('blur');
+      const blur = say(3);
+      const sameTrack = localVideoStream.getVideoTracks()[0] === track && track.readyState === 'live';
+      const f = FaceAvatar.encodeFrame(make(1, {}));
+      relayAvatarFrameAtHost('peer-a', f, undefined, 'mountain@night');
+      const relayed = sent.pop();
+      const shown = _avatarReceivers.get('peer-a').renderer.backdrop();
+      relayAvatarFrameAtHost('peer-a', FaceAvatar.encodeFrame(make(2, {})), undefined, 'x'.repeat(500));
+      const long = 'b' in sent.pop();
+      stopVideoShare();
+      return { none, office, quiet, blur, toasts, sameTrack, relayed: [relayed.peerId, relayed.b], shown, long };
+    }, frameJs());
+    expect(out).toEqual({ none: [undefined, ''], office: ['office', 'office'], quiet: 0, blur: [undefined, ''],
+      toasts: ['Behind an avatar, only the animated backgrounds are shown.'], sameTrack: true,
+      relayed: ['peer-a', 'mountain@night'], shown: 'mountain@night', long: false });
+  });
+});
+
+test.describe('front and back camera', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
+
+  test('an avatar follows a flip: same track, new camera, old one released', async ({ page }) => {
+    await page.goto('/?avatar=1');
+    await seedRoom(page, { selfId: 'self', isHost: true, connections: [] });
+    await page.evaluate(stubAvatarCamera);
+    const out = await page.evaluate(async () => {
+      await startVideoShare();
+      const track = localVideoStream.getVideoTracks()[0];
+      await flipCamera();
+      const [first, second] = window.__sources;
+      const res = { asked: [first.asked, second.asked], firstEnded: first.getTracks()[0].readyState, sameTrack: localVideoStream.getVideoTracks()[0] === track,
+        raw: localVideoStream._effectsOriginal === second, select: document.getElementById('select-camera-device').value };
+      stopVideoShare();
+      return Object.assign(res, { secondEnded: second.getTracks()[0].readyState });
+    });
+    expect(out).toEqual({ asked: ['user', 'environment'], firstEnded: 'ended', sameTrack: true, raw: true, select: 'environment', secondEnded: 'ended' });
+  });
 });

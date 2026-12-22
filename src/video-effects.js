@@ -10908,6 +10908,7 @@ var VideoEffects = (function () {
     SCENE_LIGHT_KEY: SCENE_LIGHT_KEY,
     SCENE_LIGHT_MODES: SCENE_LIGHT_MODES,
     readSceneLight: readSceneLight,
+    screenIsDark: screenIsDark,
     writeSceneLight: writeSceneLight,
     sceneLight: sceneLight,
     sceneLightLabel: sceneLightLabel,

@@ -384,7 +384,7 @@ var FaceAvatar = (function () {
   // Watches `rawStream` and calls onFrame(encoded, frame, encodedHands) for every
   // frame worth sending; encodedHands is null with no hand in view. Hands and
   // tongue follow their settings live, and neither can stop the face: a hand
-  // model that will not load is an avatar without hands. Returns { ready: Promise, stop(), stats() }; `ready` rejects when
+  // model that will not load is an avatar without hands. Returns { ready: Promise, setSource(stream), stop(), stats() }; `ready` rejects when
   // the runtime or the model cannot be loaded, and the caller falls back.
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
@@ -522,6 +522,11 @@ var FaceAvatar = (function () {
     return {
       ready: ready,
       stats: function () { return Object.assign({}, stats); },
+      setSource: function (stream) {
+        if (stopped) return;
+        video.srcObject = stream;
+        if (landmarker) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
+      },
       stop: function () {
         stopped = true;
         if (timer) { clearTimeout(timer); timer = null; }
@@ -612,6 +617,44 @@ var FaceAvatar = (function () {
     } catch (e) { return false; }
   }
 
+  // --- Virtual background ------------------------------------------------------
+  //
+  // An animated scene behind the head: the sender's own choice of background
+  // (video-background), sent as a few characters beside each frame and drawn by
+  // everyone for themselves (avatar/backdrop.js). On the wire: a built-in
+  // scene's id, then optionally '@' and the scene light — a named light, or the
+  // hour for the clock's. Blur, a picture and the scenes someone added are
+  // files or a room nobody else has: an avatar shows its plain backdrop then,
+  // on the sender's own screen too, so that it shows what the others see.
+
+  // The chosen background as it goes on the wire, or '' for none.
+  function currentBackdrop() {
+    if (typeof VideoEffects === 'undefined' || typeof VideoScenes === 'undefined') return '';
+    var mode = String(VideoEffects.readMode());
+    var scene = mode.indexOf('preset:') === 0 ? VideoScenes.byId(mode.slice(7)) : null;
+    if (!scene || scene.custom) return '';
+    var light = VideoEffects.readSceneLight();
+    if (light === 'screen') light = VideoEffects.screenIsDark() ? 'evening' : 'midday';
+    if (light === 'clock') {
+      var d = new Date();
+      light = String(d.getHours() + Math.floor(d.getMinutes() / 15) / 4);
+    }
+    return scene.id + (light === 'auto' ? '' : '@' + light);
+  }
+
+  // Untrusted input: { id, light: { exposure, tint } | null, key }, or null.
+  function parseBackdrop(s) {
+    if (typeof s !== 'string' || typeof VideoScenes === 'undefined') return null;
+    var m = /^([a-z]{1,16})(?:@(?:([a-z]{1,12})|(\d{1,2}(?:\.\d{1,2})?)))?$/.exec(s);
+    if (!m) return null;
+    var scene = VideoScenes.byId(m[1]);
+    if (!scene || scene.custom) return null;
+    var light = m[2] ? VideoScenes.chosenLight(m[2]) : m[3] ? VideoScenes.lightAtHour(+m[3]) : null;
+    return { id: scene.id, light: light, key: s };
+  }
+
+  // opts.backdrop: a function asked at every draw (the self-view); a receiver
+  // calls setBackdrop() instead.
   function createRenderer(opts) {
     opts = opts || {};
     var W = opts.width || 640, H = opts.height || 480;
@@ -635,6 +678,40 @@ var FaceAvatar = (function () {
     // for good if it cannot: draw() then paints the cartoon.
     var head3d = null;
     var style = null, styleGen = 0, ready3d = Promise.resolve(false);
+
+    // The scene behind the head. `backdrop` is null while its module loads, and
+    // for good if it cannot: the plain backdrop is drawn then.
+    var backdropText = '', backdropSpec = null, backdrop = null, backdropAsked = false, backdropDrawn = false;
+
+    function setBackdrop(text) {
+      text = typeof text === 'string' ? text : '';
+      if (destroyed || text === backdropText) return;
+      backdropText = text;
+      backdropSpec = parseBackdrop(text);
+      if (!backdropSpec) {
+        if (backdrop) { backdrop.dispose(); backdrop = null; }
+        backdropAsked = false;
+      }
+    }
+
+    function drawBackdrop() {
+      if (opts.backdrop) setBackdrop(opts.backdrop());
+      if (!backdropSpec) return false;
+      if (!backdropAsked) {
+        backdropAsked = true;
+        import(new URL('avatar/backdrop.js', document.baseURI).href).then(function (mod) {
+          // Switched off and on again meanwhile: the first to arrive serves.
+          if (!destroyed && backdropSpec && !backdrop) backdrop = mod.createBackdrop();
+        }).catch(function (e) { console.warn('[Avatar] background unavailable:', e && e.message ? e.message : e); });
+      }
+      if (!backdrop) return false;
+      ctx.save();
+      if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+      var ok = false;
+      try { ok = backdrop.draw(ctx, W, H, backdropSpec); } catch (e) { /* the plain one */ }
+      ctx.restore();
+      return ok;
+    }
 
     // Live: the next draw is in the new style (once its head has loaded).
     function applyStyle(next) {
@@ -667,7 +744,7 @@ var FaceAvatar = (function () {
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false;
-      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, hands: liveHands(), room: room }); } catch (e) { /* the cartoon */ }
+      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, hands: liveHands(), room: room, light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
       ctx.restore();
       if (!ok) { head3d.dispose(); head3d = null; }
       return ok;
@@ -973,10 +1050,13 @@ var FaceAvatar = (function () {
     function draw() {
       updateDrawQ();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      var bg = ctx.createLinearGradient(0, 0, 0, H);
-      bg.addColorStop(0, pal.bg[1]); bg.addColorStop(1, pal.bg[0]);
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, W, H);
+      backdropDrawn = drawBackdrop();
+      if (!backdropDrawn) {
+        var bg = ctx.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0, pal.bg[1]); bg.addColorStop(1, pal.bg[0]);
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, W, H);
+      }
       if (!draw3d()) drawCartoon();
 
       // Nobody in front of the camera: the head stays, dimmed.
@@ -1181,6 +1261,12 @@ var FaceAvatar = (function () {
       lastAt: function () { return lastAt; },
       setCaption: function (text) { caption = text ? String(text) : null; },
       caption: function () { return caption; },
+      setCaptionMirrored: function (on) { captionMirrored = !!on; },
+      setBackdrop: setBackdrop,
+      // What is behind the head: '' (the plain backdrop) or the wire's text,
+      // and how it was last drawn: 'scene', 'still' or false.
+      backdrop: function () { return backdropSpec ? backdropText : ''; },
+      backdropDrawn: function () { return backdropDrawn; },
       frames: function () { return frames; },
       // Test hooks: jump straight to the target and draw, with no animation frame.
       _settle: function () { ease(1e6); draw(); },
@@ -1191,6 +1277,7 @@ var FaceAvatar = (function () {
         _styled.delete(applyStyle);
         if (raf) { try { cancelAnimationFrame(raf); } catch (e) { /* ignore */ } raf = null; }
         if (head3d) { head3d.dispose(); head3d = null; }
+        if (backdrop) { backdrop.dispose(); backdrop = null; }
         if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
         canvas.width = 0; canvas.height = 0;
       }
@@ -1208,7 +1295,7 @@ var FaceAvatar = (function () {
   // opts: { seed, captionMirrored, loadingText, searchingText, failedText, onFrame }
   function startSelfView(rawStream, opts) {
     opts = opts || {};
-    var renderer = createRenderer({ seed: opts.seed, captionMirrored: opts.captionMirrored });
+    var renderer = createRenderer({ seed: opts.seed, captionMirrored: opts.captionMirrored, backdrop: currentBackdrop });
     renderer.setCaption(opts.loadingText || 'Loading your avatar…');
     var stopped = false;
     // Through the public object, so a test (or a future tracker) can stand in.
@@ -1223,12 +1310,19 @@ var FaceAvatar = (function () {
       if (!stopped) renderer.setCaption(opts.failedText || 'Avatar unavailable');
       throw err;
     });
-    return {
+    var session = {
       raw: rawStream,
       stream: renderer.stream,
       renderer: renderer,
       tracker: tracker,
       ready: ready,
+      // Another camera (front/back): the avatar and its track stay. The old
+      // stream is the caller's to stop.
+      setSource: function (stream) {
+        if (stopped) return;
+        session.raw = stream;
+        tracker.setSource(stream);
+      },
       stop: function () {
         if (stopped) return;
         stopped = true;
@@ -1236,6 +1330,7 @@ var FaceAvatar = (function () {
         renderer.destroy();
       }
     };
+    return session;
   }
 
   // --- The mode: Settings → Video → Avatar camera -----------------------------
@@ -1382,6 +1477,8 @@ var FaceAvatar = (function () {
     onModeChange: onModeChange,
     renderModeToggle: renderModeToggle,
     startSelfView: startSelfView,
+    currentBackdrop: currentBackdrop,
+    parseBackdrop: parseBackdrop,
     FRAME_VERSION: FRAME_VERSION,
     FRAME_BYTES: FRAME_BYTES,
     FRAME_B64_CHARS: FRAME_B64_CHARS,

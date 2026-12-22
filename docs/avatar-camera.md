@@ -89,11 +89,10 @@ programs) is left out of that average. `localVideoStream` becomes the sender's
 own avatar (`FaceAvatar.startSelfView()`: the tracker driving a renderer, with
 the captions above), from the first instant; the real camera hangs off
 it as `_effectsOriginal`, so `stopStreamTracks()` releases it as it does for the
-effects pipeline. Every path that could publish the camera as video —
+effects pipeline. A front/back flip on a phone gives the tracker the other camera
+(`session.setSource()`); the avatar and its track stay. Every path that could publish the camera as video —
 `p2pPublishVideo()`, `reconcileVideoTopology()`, the host calling a newcomer,
-`video-call-peer` — stands down while `avatarSending()`. Background changes are
-saved but not applied, the self tile's background button is hidden, and the
-camera flip is disabled.
+`video-call-peer` — stands down while `avatarSending()`.
 
 **Receiver** (`handleAvatarFrame()`). The first frame from a peer creates a
 `FaceAvatar.createRenderer()`; its canvas's captured stream is what
@@ -185,6 +184,28 @@ with several avatars on a phone. The GPU cost was only seen in software
 rendering. Moving the deformation to the vertex shader is the next step if it is
 too much.
 
+## Virtual background
+
+An animated scene chosen in the usual picker (`video-background`) is drawn behind
+the head, in both styles, by every receiver for itself. The sender adds `b` to each
+`avatar-frame`: a built-in scene's id and, when a scene light is chosen, `@` and that
+light (`office`, `office@evening`, `office@18.25` for the clock's hour). Up to 20
+characters, about 4 kbps more. "Match my room" is a neutral day: no picture is
+measured. Nothing new is stored or restarted; the choice is read at every draw.
+
+**Blur, your own picture and scenes you added are not shown**: the others do not have
+them, and sending them would be sending a picture. The avatar keeps its plain backdrop,
+on your own screen too, and the app says so when you pick one. An older host drops `b`,
+an older receiver ignores it.
+
+`src/avatar/backdrop.js` draws the scenes on **one** WebGL context for all avatars
+(a second one beside the 3D heads'), released with the last. Same scene and light = one
+shared picture. Redraws are rationed for the page (10 a second, 5 on a phone, fewer when
+one is dear on the processor), whatever the number of avatars, and at most 4 scenes
+are alive (2 on a phone). Until a scene is ready, or where it cannot be drawn, its still
+from the picker stands in (soft: 192 px wide). A 3D head takes part of the chosen scene light.
+The cost on a real graphics chip or a phone is **not measured**.
+
 ## Hands (`avatar-hands`)
 
 **Settings → Video → Show my hands**, off by default, a choice of the **sender**
@@ -266,6 +287,9 @@ real person.
   landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
 
 ## Tests
+
+`virtual background`: what is named and refused, drawing behind both styles, the wire
+and the relay, one shared context (`@slow-gl`). `front and back camera`: the flip.
 
 `hands`, `tongue`: the codec and its refusals, the position recovered from a
 projected hand, each side drawn on its own side in both styles, the relay, drawn 3D
