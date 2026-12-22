@@ -44,6 +44,8 @@ try {
     for (const [i, a] of FaceAvatar.AVATARS.entries()) {
       const r = FaceAvatar.createRenderer({ seed: 'thumb', style: a.id, width: W, height: H });
       if (a.own) r.setTraits(somebody);
+      // The pixelated face is a mosaic of somebody's picture: of a 3D face here.
+      if (a.pixel) r.setStyle('face1');
       if (!(await r.ready3d()) && a.head) throw new Error(a.id + ': no 3D head');
       r.push({ ...pose(0.3, smile), seq: 1 }); r._settle();
       const c = document.createElement('canvas');
@@ -51,6 +53,15 @@ try {
       const g = c.getContext('2d');
       g.imageSmoothingQuality = 'high';
       g.drawImage(r.canvas, W / 2 - 290, 40, 580, 580, 0, 0, 128, 128);
+      if (a.pixel) {                    // blocks over the head, the shoulders as they are
+        const small = document.createElement('canvas');
+        small.width = small.height = 16;
+        const s = small.getContext('2d');
+        s.imageSmoothingQuality = 'high';
+        s.drawImage(c, 0, 0, 16, 16);
+        g.imageSmoothingEnabled = false;
+        g.drawImage(small, 3, 1, 10, 12, 24, 8, 80, 96);
+      }
       if (a.own) {                      // a viewfinder: this one is made from your camera
         g.strokeStyle = '#fff'; g.lineWidth = 5; g.lineCap = g.lineJoin = 'round';
         for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.beginPath(); g.moveTo(64 + x * 52, 64 + y * 32); g.lineTo(64 + x * 52, 64 + y * 52); g.lineTo(64 + x * 32, 64 + y * 52); g.stroke(); }

@@ -127,15 +127,19 @@ the same on every screen.
 
 | Id | |
 |---|---|
-| `cartoon` | the 2D head above; the default, and what an unknown id is drawn as |
 | `me` | *Looks like me*: a 3D face with the sender's own skin, hair, beard, glasses, measured on their device: `docs/avatar-lookalike.md` |
 | `3d` | a 3D face picked at random: a new one at every pick, kept until the next (`avatar-seed`, sent as `s`); from a hash of the peer id before the first pick and on older builds |
 | `face1` … `face4` | four fixed 3D faces |
 | `blue` | the bare 3D head in one smooth blue, after the plain heads of 3D demos |
 | `wire` | the same head as a net of lines |
+| `pixel` | *Pixelated face*: no avatar, your own picture with a mosaic over your head. Always sent as video (see *Only your head*) |
+
+`3d` is worn until one is picked. `cartoon`, the 2D head above, is no longer offered:
+it stands in while a 3D head loads or cannot be drawn, and is what an unknown id or a
+frame without one is drawn as.
 
 It is the **sender's** choice, like a background: `a` in every `avatar-frame` is
-the id (absent = the cartoon), and everybody draws that one. An id is therefore
+the id (absent, from an older build = the cartoon), and everybody draws that one. An id is therefore
 **for good**: never rename or reuse one. A host relays an id it does not know (16
 characters at most), and a receiver draws the cartoon for it. A receiver changes a
 peer's avatar at most twice a second (`AVATAR_CHANGE_MS`), since each 3D head has
@@ -257,6 +261,11 @@ avatar's head in place of yours: your body, your hands and your room are the rea
 that stands for it. It comes **before** the background effect, so every background
 works (blur, pictures, scenes, your own), and so do keyed sending, the mesh and the
 relay, with nothing new on the wire. None of them ever holds a picture with your face.
+
+**Pixelated face** (the `pixel` chip) goes the same way whatever the switch says, so the
+switch is hidden while it is worn. No wipe and no avatar: every block touching the egg
+around your head (`pixelate`, 8 blocks across) takes the average colour under it. Your
+real hands are still put back in front.
 
 **One picture at a time.** The tracker copies a frame, looks at that copy, and the head
 is drawn on that same copy in the same task: a fast head is never ahead of its avatar.

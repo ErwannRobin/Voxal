@@ -836,15 +836,18 @@ var FaceAvatar = (function () {
   // versions of the app read it. `head`: drawn in 3D by avatar/gnm-head.js, with
   // these options; without it, the cartoon. `pal` overrides the colours that
   // otherwise come from the peer id, also for the cartoon that stands in while
-  // (or where) the 3D head cannot be drawn. `own`: it looks like its sender, from
+  // (or where) the 3D head cannot be drawn. `pixel`: no avatar at all but a mosaic
+  // over your head, in your own picture (so it is always sent as video). `own`: it looks like its sender, from
   // the traits measured on their device (avatar/traits.js), which go with a frame
   // now and then; the cartoon until the first ones.
-  var DEFAULT_AVATAR = 'cartoon';
+  // The cartoon is not offered any more: it is what stands in, and what older
+  // versions send (no id) or an unknown id is drawn as.
+  var FALLBACK_AVATAR = 'cartoon';
+  var DEFAULT_AVATAR = '3d';   // worn until one is picked
   function face(id, n, seed, skin, hair, shirt, style, eyes) {
     return { id: id, n: n, pal: { skin: skin, hair: hair, shirt: shirt }, head: { seed: seed, look: { hair: style, eyes: eyes } } };
   }
   var AVATARS = [
-    { id: 'cartoon' },
     { id: 'me', own: true, head: {} },
     { id: '3d', head: {} },
     face('face1', 1, 11, '#e0ac85', '#5a3825', '#3a4a5c', 0, '#4f7596'),
@@ -852,13 +855,14 @@ var FaceAvatar = (function () {
     face('face3', 3, 23, '#f2c9a8', '#a0662f', '#8a55c9', 3, '#5f7f55'),
     face('face4', 4, 8, '#c68863', '#d8b067', '#d6573d', 1, '#6b4a2f'),
     { id: 'blue', pal: { skin: '#4c8dff', hair: '#2f62c4', shirt: '#2a4f96' }, head: { seed: 1, material: 'clay', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } },
-    { id: 'wire', pal: { skin: '#1d5a70', hair: '#0e3242', shirt: '#12303d', bg: ['#04090f', '#0b1c29'] }, head: { seed: 1, material: 'wire', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } }
+    { id: 'wire', pal: { skin: '#1d5a70', hair: '#0e3242', shirt: '#12303d', bg: ['#04090f', '#0b1c29'] }, head: { seed: 1, material: 'wire', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } },
+    { id: 'pixel', pixel: true }
   ];
-  var AVATAR_BY_ID = {};
+  var AVATAR_BY_ID = { cartoon: { id: FALLBACK_AVATAR } };
   AVATARS.forEach(function (a) { AVATAR_BY_ID[a.id] = a; });
   // Also for text off the wire: anything unknown is the cartoon.
   function avatarById(id) {
-    return typeof id === 'string' && Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id) ? AVATAR_BY_ID[id] : AVATAR_BY_ID[DEFAULT_AVATAR];
+    return typeof id === 'string' && Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id) ? AVATAR_BY_ID[id] : AVATAR_BY_ID[FALLBACK_AVATAR];
   }
 
   // 3D heads are worked out on this page's own thread, and the senders choose
@@ -982,6 +986,8 @@ var FaceAvatar = (function () {
     CUT_FINGERS.push([k, k + 1, r], [k + 1, k + 2, r * 0.95], [k + 2, k + 3, r * 0.87]);
   });
   var LOST_CELLS = 14;       // that blur: this many cells across, no face survives it
+  var PIXEL_CELLS = 8;       // the pixelated face: this many blocks across the head
+  var PIXEL_GROW = 1.1;      // and this much wider than the egg, for the hair
 
   // opts.backdrop: a function asked at every draw (the self-view); a receiver
   // calls setBackdrop() instead.
@@ -1614,6 +1620,30 @@ var FaceAvatar = (function () {
       ctx.restore();
     }
 
+    // The head as a mosaic: every block that touches the egg is one flat colour,
+    // the average of what is under it.
+    function pixelate() {
+      var rim = eggOutline(PIXEL_GROW), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      rim.forEach(function (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
+      var cell = (x1 - x0) / PIXEL_CELLS, nx = PIXEL_CELLS, ny = Math.max(1, Math.ceil((y1 - y0) / cell));
+      var g = scratch(nx, ny);
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(canvas, x0, y0, nx * cell, ny * cell, 0, 0, nx, ny);
+      var d = g.getImageData(0, 0, nx, ny).data;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++) {
+        var x = x0 + i * cell, y = y0 + j * cell, c = (j * nx + i) * 4;
+        var touches = [[x, y], [x + cell, y], [x, y + cell], [x + cell, y + cell], [x + cell / 2, y + cell / 2]]
+          .some(function (p) { return inConvex(rim, p[0], p[1]); }) ||
+          rim.some(function (p) { return p[0] >= x && p[0] <= x + cell && p[1] >= y && p[1] <= y + cell; });
+        if (!touches || d[c + 3] < 8) continue;
+        ctx.fillStyle = 'rgb(' + d[c] + ',' + d[c + 1] + ',' + d[c + 2] + ')';
+        var left = Math.floor(x), top = Math.floor(y);
+        ctx.fillRect(left, top, Math.ceil(x + cell) - left, Math.ceil(y + cell) - top);
+      }
+    }
+
     function inConvex(poly, x, y) {
       var sign = 0;
       for (var i = 0; i < poly.length; i++) {
@@ -1682,8 +1712,11 @@ var FaceAvatar = (function () {
       loose = hidden ? HIDDEN_LOOSE : 1;
       place = locate();
       var handsCut = cutHands(seen.hands);
-      wipeHead(handsCut);
-      if (!draw3dOver()) drawCartoon();
+      if (AVATAR_BY_ID[style].pixel) pixelate();
+      else {
+        wipeHead(handsCut);
+        if (!draw3dOver()) drawCartoon();
+      }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (handsCut) ctx.drawImage(cutCanvas, 0, 0);
       publish();
@@ -2067,11 +2100,18 @@ var FaceAvatar = (function () {
   }
 
   // What the camera gives: 'off' (its own picture), 'head' (the picture with the
-  // avatar's head) or 'full' (an avatar, no picture).
-  function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) ? 'head' : 'full'; }
+  // avatar's head, or yours pixelated) or 'full' (an avatar, no picture).
+  function isPixel() { return !!avatarById(readStyle()).pixel; }
+  function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) || isPixel() ? 'head' : 'full'; }
 
   var _headToggles = [];   // one in the call, one in Settings: the same page
-  function syncHeadToggles() { _headToggles.forEach(function (t) { t.sync(); }); }
+  function syncHeadToggles() {
+    _headToggles.forEach(function (t) {
+      t.sync();
+      // The pixelated face is only ever "over your picture": no switch to offer.
+      if (t.row) t.row.classList.toggle('hidden', isPixel());
+    });
+  }
 
   function renderFlagToggle(el, key, opts, label) {
     opts = opts || {};
@@ -2087,7 +2127,11 @@ var FaceAvatar = (function () {
       }
     });
     window.addEventListener('storage', function (e) { if (e.key === key || e.key === null) toggle.sync(); });
-    if (key === HEAD_KEY) _headToggles.push(toggle);
+    if (key === HEAD_KEY) {
+      toggle.row = el.parentElement;
+      _headToggles.push(toggle);
+      syncHeadToggles();
+    }
     return toggle;
   }
 
@@ -2102,13 +2146,16 @@ var FaceAvatar = (function () {
   }
 
   // Which avatar YOU wear (an id of AVATARS, sent with your frames); absent =
-  // the cartoon. '3d' is what the first 3D switch stored.
+  // DEFAULT_AVATAR. '3d' is what the first 3D switch stored.
   var _styleFromUrl = _urlAvatar === '3d';
   var _pickers = [];
 
   function readStyle() {
     if (_styleFromUrl) return '3d';
-    try { return avatarById(localStorage.getItem(STYLE_KEY)).id; } catch (e) { return DEFAULT_AVATAR; }
+    try {
+      var id = avatarById(localStorage.getItem(STYLE_KEY)).id;
+      return id === FALLBACK_AVATAR ? DEFAULT_AVATAR : id;
+    } catch (e) { return DEFAULT_AVATAR; }
   }
 
   // A whole number from 1 to 2^32 - 1, or 0. Also for text off the wire.
@@ -2127,7 +2174,7 @@ var FaceAvatar = (function () {
     try { localStorage.setItem(SEED_KEY, String(next)); } catch (e) { /* private mode */ }
   }
 
-  function syncPickers() { _pickers.forEach(function (p) { p.sync(); }); }
+  function syncPickers() { _pickers.forEach(function (p) { p.sync(); }); syncHeadToggles(); }
 
   // Puts every self-view on this page in the current choice, and its pickers.
   function applyStyleSetting() {
@@ -2150,13 +2197,18 @@ var FaceAvatar = (function () {
   function readChoice() { return readMode() ? readStyle() : 'off'; }
 
   // The one way to choose. Between two avatars it is live, with no camera
-  // restart; to or from the picture, the mode's listener restarts the camera.
-  // The avatar goes first, so that the camera comes back wearing it.
+  // restart; to or from the picture, or the pixelated face, the mode's listener
+  // restarts the camera. The avatar goes first, so that it comes back wearing it.
   function choose(choice) {
+    var before = readCamera();
     if (choice === '3d') rollSeed();   // every pick of it is another face
     if (choice !== 'off') setStyle(choice);
     if ((choice !== 'off') !== readMode()) setMode(choice !== 'off');
-    else if (choice !== 'off') writeMode(true);
+    else if (choice !== 'off') {
+      writeMode(true);
+      // Video instead of face frames, or the reverse.
+      if (readCamera() !== before && _onMode) _onMode(true);
+    }
     syncPickers();
   }
 
@@ -2178,7 +2230,7 @@ var FaceAvatar = (function () {
     if (a.id === '3d') return tr('js.avatar_face_random', 'A 3D face picked at random');
     if (a.id === 'blue') return tr('js.avatar_blue', 'Blue head');
     if (a.id === 'wire') return tr('js.avatar_wireframe', 'Wireframe');
-    return tr('js.avatar_cartoon', 'Cartoon');
+    return tr('js.avatar_pixelated', 'Pixelated face');
   }
   if (typeof I18N !== 'undefined') I18N.onChange(function () { syncPickers(); });
 
