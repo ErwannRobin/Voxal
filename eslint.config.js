@@ -106,9 +106,9 @@ export default [
   // The animated backgrounds' engine and scenes: ES modules, loaded with
   // import() by video-scenes.js when a scene is first drawn (see
   // src/scenes/engine.js). They import three by relative path and declare no
-  // globals.
+  // globals. The avatar camera's 3D head (src/avatar/) is loaded the same way.
   {
-    files: ['src/scenes/**/*.js'],
+    files: ['src/scenes/**/*.js', 'src/avatar/**/*.js'],
     languageOptions: { sourceType: 'module' },
   },
 

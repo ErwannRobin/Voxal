@@ -308,6 +308,8 @@ var FaceAvatar = (function () {
   // turn. Drawing only — the wire carries the true pose.
   var ROT_GAIN = 0.7;
   var SMOOTH_MS = 45;        // time constant of the easing between frames
+  var HEAD3D_MS = 30;        // 3d style: at most one draw per this (a 60 Hz page lands on 30 fps)
+  var HEAD3D_IDLE_MS = 200;
 
   var PALETTES = {
     skin: ['#f2c9a8', '#e0ac85', '#c68863', '#a56b47', '#7d4f33', '#f6d7c3'],
@@ -375,7 +377,47 @@ var FaceAvatar = (function () {
     // so its caption is drawn mirrored to come out readable.
     var caption = null;
     var captionMirrored = !!opts.captionMirrored;
-    var raf = null, lastStep = 0, destroyed = false;
+    var raf = null, lastStep = 0, lastDraw = 0, destroyed = false;
+    // The GNM head (avatar/gnm-head.js) in the 3d style. Null while it loads,
+    // for good if it cannot: draw() then paints the cartoon.
+    var head3d = null;
+    var ready3d = (opts.style || readStyle()) === '3d' ? loadHead3d() : Promise.resolve(false);
+
+    function loadHead3d() {
+      return import(new URL('avatar/gnm-head.js', document.baseURI).href).then(function (mod) {
+        if (destroyed) return null;
+        return mod.createHead({ seed: hash(opts.seed), skin: pal.skin, hair: pal.hair, shirt: pal.shirt, shapeNames: BLENDSHAPES });
+      }).then(function (head) {
+        if (!head) return false;
+        if (destroyed) { head.dispose(); return false; }
+        head3d = head;
+        return true;
+      }).catch(function (e) {
+        console.warn('[Avatar] 3D head unavailable, drawing the cartoon:', e && e.message ? e.message : e);
+        return false;
+      });
+    }
+
+    // Draws the 3D head, or says it did not. A lost context is final for this
+    // renderer: the cartoon needs none.
+    function draw3d() {
+      if (!head3d) return false;
+      ctx.save();
+      if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+      var ok = false;
+      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t }); } catch (e) { /* the cartoon */ }
+      ctx.restore();
+      if (!ok) { head3d.dispose(); head3d = null; }
+      return ok;
+    }
+
+    function moving() {
+      for (var i = 0; i < cur.shapes.length; i++) if (Math.abs(cur.shapes[i] - target.shapes[i]) > 0.002) return true;
+      var tq = target.q, dot = 0;
+      for (var k = 0; k < 4; k++) dot += cur.q[k] * tq[k];
+      return Math.abs(dot) < 0.999999 || Math.abs(cur.present - (target.present ? 1 : 0)) > 0.005 ||
+        Math.abs(cur.t[0] - target.t[0]) + Math.abs(cur.t[1] - target.t[1]) + Math.abs(cur.t[2] - target.t[2]) > 0.02;
+    }
 
     function S(name) { return cur.shapes[INDEX[name]]; }
 
@@ -627,7 +669,18 @@ var FaceAvatar = (function () {
       bg.addColorStop(0, pal.bg[1]); bg.addColorStop(1, pal.bg[0]);
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
+      if (!draw3d()) drawCartoon();
 
+      // Nobody in front of the camera: the head stays, dimmed.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (cur.present < 0.99) {
+        ctx.fillStyle = 'rgba(10,12,18,' + ((1 - cur.present) * 0.5).toFixed(3) + ')';
+        ctx.fillRect(0, 0, W, H);
+      }
+      if (caption && cur.present < 0.5) drawCaption(caption, 1 - cur.present * 2);
+    }
+
+    function drawCartoon() {
       // Distance → size, position → a gentle offset (the head stays in frame).
       var dist = clamp(-cur.t[2], 25, 120);
       var s = (H / 30) * clamp(50 / dist, 0.65, 1.45);
@@ -679,14 +732,6 @@ var FaceAvatar = (function () {
       drawEye(view, -1); drawEye(view, 1);
       drawNose(view);
       drawMouth(view);
-
-      // Nobody in front of the camera: the head stays, dimmed.
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      if (cur.present < 0.99) {
-        ctx.fillStyle = 'rgba(10,12,18,' + ((1 - cur.present) * 0.5).toFixed(3) + ')';
-        ctx.fillRect(0, 0, W, H);
-      }
-      if (caption && cur.present < 0.5) drawCaption(caption, 1 - cur.present * 2);
     }
 
     function drawCaption(text, alpha) {
@@ -723,6 +768,14 @@ var FaceAvatar = (function () {
     function loop(now) {
       raf = null;
       if (destroyed) return;
+      // The 3D head costs milliseconds of CPU a draw: 30 a second while it
+      // moves, a few while it does not (never none: the captured track of a
+      // canvas nobody draws on sends no frames).
+      if (head3d && now - lastDraw < (moving() ? HEAD3D_MS : HEAD3D_IDLE_MS)) {
+        raf = requestAnimationFrame(loop);
+        return;
+      }
+      lastDraw = now;
       var dt = lastStep ? Math.min(200, now - lastStep) : 16;
       lastStep = now;
       ease(dt);
@@ -736,6 +789,9 @@ var FaceAvatar = (function () {
     return {
       canvas: canvas,
       stream: stream,
+      // Resolves once the style is settled: true = the 3D head is drawing.
+      ready3d: ready3d,
+      is3d: function () { return !!head3d; },
       // A newer frame replaces the target; an older or repeated one (the
       // sequence wraps at 16 bits) is dropped. Returns whether it was taken.
       push: function (frame) {
@@ -760,6 +816,7 @@ var FaceAvatar = (function () {
       destroy: function () {
         destroyed = true;
         if (raf) { try { cancelAnimationFrame(raf); } catch (e) { /* ignore */ } raf = null; }
+        if (head3d) { head3d.dispose(); head3d = null; }
         if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
         canvas.width = 0; canvas.height = 0;
       }
@@ -814,6 +871,7 @@ var FaceAvatar = (function () {
   // reaches the other through the `storage` event.
 
   var MODE_KEY = 'avatar-mode';
+  var STYLE_KEY = 'avatar-style';
   var _onMode = null;
 
   function readMode() {
@@ -827,6 +885,14 @@ var FaceAvatar = (function () {
       else localStorage.removeItem(MODE_KEY);
     } catch (e) { /* private mode — nothing to remember it in */ }
     return on;
+  }
+
+  // Which head is drawn, on THIS device, for every avatar (the frames are the
+  // same): 'cartoon' (absent) or '3d', the GNM head. A prototype under
+  // comparison, so it has no switch in Settings: the key, or ?avatar=3d.
+  function readStyle() {
+    try { if (new URLSearchParams(location.search).get('avatar') === '3d') return '3d'; } catch (e) { /* no URL */ }
+    try { return localStorage.getItem(STYLE_KEY) === '3d' ? '3d' : 'cartoon'; } catch (e) { return 'cartoon'; }
   }
 
   function setMode(on) {
@@ -852,6 +918,8 @@ var FaceAvatar = (function () {
 
   var api = {
     MODE_KEY: MODE_KEY,
+    STYLE_KEY: STYLE_KEY,
+    readStyle: readStyle,
     readMode: readMode,
     writeMode: writeMode,
     setMode: setMode,
