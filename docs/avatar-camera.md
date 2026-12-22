@@ -143,6 +143,37 @@ module loads, when it cannot, or once its context is lost, the cartoon is drawn.
 A peer's face shape, hair and eye colour come from a hash of the peer id, like
 the palette: a different face per peer, **not that person's face**.
 
+**Finer shading** (prototype, **off by default**): `?avatar=3d&shading=fine`, or
+`localStorage['avatar-shading'] = 'fine'` (never written by the app; read when a
+head is created). `src/avatar/gnm-shading.js` edits Three's physical shader: skin
+with a soft warm edge to its shadows, slow colour patches, faint relief and lip
+creases; hair and brows with strands that follow a flow per style and shine in a
+band across it (Kajiya-Kay). All computed from the head at rest: no texture, no
+download, nothing on the wire. Each layer of detail fades before it is smaller
+than a pixel. If a new Three.js no longer matches, the plain material is used.
+
+![Today above, finer shading below](avatar-shading.jpg)
+
+**Eyes** (`EYE_DETAIL`): iris fibres, a dark rim and a soft pupil from the distance
+to the eye's axis; a white that reddens toward the corners; a window-shaped
+reflection on the cornea's own dome; shade under the lids. `lidEdges()` finds three
+vertices on each lid's edge once per head file (about 40 ms), and a parabola through
+them follows every blink. **Shadows**: the main light casts, from a 512 px shadow
+map that follows the head, so a chin shades the neck and shirt and long hair
+the cheek. Ten steady samples replace Three's dithered five. Only finer heads turn
+the shadow on; a plain head on the same renderer is unchanged (tested).
+
+`node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu`
+for the machine's own graphics chip). In **software rendering**, median per head:
+
+| | today | finer, no shadows | finer |
+|---|---|---|---|
+| 640x480 | 70-71 ms | 105 ms | 137 ms |
+| 1280x960 | 126-144 ms | 198 ms | 281 ms |
+
+So about twice today's cost there. On a real chip or a phone it is **not
+measured**. Not done: the hair's hard outline and the seam of the long style.
+
 **Checked** by closing the loop: 3D heads in known poses, shown to the real Face
 Landmarker, read back as the same expression on the same side (blinks, one-sided
 smile, jaw, pucker, gaze, mouth left) and the same yaw/pitch/roll (within ~3°).
@@ -169,7 +200,8 @@ too much.
   a rendered face only (above).
 - **The avatar is generic.** Nothing of the sender's appearance is sent. A
   personal avatar (a GNM identity, a photo-textured mesh, a chosen character)
-  would be sent once, not per frame.
+  would be sent once, not per frame. Taking the face shape from the camera's
+  landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
 
 ## Tests
 

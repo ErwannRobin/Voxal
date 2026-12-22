@@ -519,6 +519,40 @@ test.describe('3D head', () => {
     expect(out.blinkL.x).toBeGreaterThan(160);     // unmirrored: the subject's left is on the right
   });
 
+  test('the finer skin, hair, eyes and shadows: off by default, and really taken by this Three.js', async ({ page }) => {
+    const said = [];
+    page.on('console', (m) => { if (['warning', 'error'].includes(m.type())) said.push(m.text()); });
+    const out = await page.evaluate(async (mk) => {
+      const make = eval(mk);
+      const shot = async () => {
+        const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: '3d', width: 320, height: 240 });
+        const ready = await r.ready3d();
+        r.push(make(1, {}));
+        r._settle();
+        const d = r.canvas.getContext('2d').getImageData(0, 0, 320, 240).data;
+        const is3d = r.is3d();
+        r.destroy();
+        return { ok: ready && is3d, d };
+      };
+      const plain = await shot(), again = await shot();
+      localStorage.setItem('avatar-shading', 'fine');
+      const fine = await shot();
+      // One renderer for both kinds: a finer head leaves nothing on a plain one.
+      const held = FaceAvatar.createRenderer({ seed: 'peer-c', style: '3d', width: 320, height: 240 });
+      await held.ready3d(); held.push(make(1, {})); held._settle();
+      localStorage.removeItem('avatar-shading');
+      const after = await shot();
+      held.destroy();
+      const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+      return { ok: [plain.ok, again.ok, fine.ok], same: diff(plain.d, again.d), fine: diff(plain.d, fine.d), after: diff(plain.d, after.d) };
+    }, frameJs());
+    expect(out.ok).toEqual([true, true, true]);
+    expect(out.same).toBeLessThan(0.01);
+    expect(out.after).toBeLessThan(0.01);
+    expect(out.fine).toBeGreaterThan(0.5);
+    expect(said.filter((t) => /shader|program|finer/i.test(t))).toEqual([]);
+  });
+
   test('all heads share one WebGL context, released with the last of them', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const gls = new Set();

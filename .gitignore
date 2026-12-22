@@ -89,3 +89,9 @@ src/assets/lab/
 # licence allows its system voices for personal, non-commercial use only, so
 # they are never committed. Tracks to publish go to docs/promo-voice/ itself.
 docs/promo-voice/draft/
+
+# Python bytecode (scripts/avatar-likeness)
+__pycache__/
+
+# scripts/avatar-preview.mjs
+avatar-previews/
