@@ -15784,6 +15784,20 @@ function positionVideoBackgroundPopover() {
   placeTilePopover(pop, _videoBgAnchor);
 }
 
+// A mouse wheel only turns vertically: over a popover's chip strip it scrolls
+// the strip. A trackpad's sideways swipe is left to the browser.
+function scrollStripByWheel(e) {
+  var strip = e.target.closest('.bg-picker');
+  if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+  if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+  e.preventDefault();
+  strip.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+}
+['video-bg-popover', 'avatar-popover'].forEach(function(id) {
+  var pop = document.getElementById(id);
+  if (pop) pop.addEventListener('wheel', scrollStripByWheel, { passive: false });
+});
+
 function placeTilePopover(pop, anchor) {
   var a = anchor.getBoundingClientRect();
   var box = pop.getBoundingClientRect();
