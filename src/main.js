@@ -10789,8 +10789,10 @@ async function maybeApplyVideoEffects(rawStream) {
 // The real capture behind a stream, whether or not it is wrapped. Anything that
 // wants the camera itself — to stop it, to disable it, to read its settings —
 // must go through here rather than assuming localVideoStream is the device.
+// Two wrappers can be stacked: a background effect over a replaced head.
 function rawCameraStream(stream) {
-  return (stream && stream._effectsOriginal) || stream;
+  while (stream && stream._effectsOriginal) stream = stream._effectsOriginal;
+  return stream;
 }
 
 function getNoiseSuppressionMode() {
@@ -12266,7 +12268,7 @@ async function startCameraPreview() {
   });
   // In avatar mode the preview is your avatar: the one place to see it on your
   // own, outside a call.
-  if (avatarModeEnabled() && typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
+  if (avatarCamera() === 'full' && typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
     _cameraPreviewAvatar = FaceAvatar.startSelfView(rawPreview, avatarSelfViewOpts({
       seed: (peer && peer.id) || 'preview',
       captionMirrored: _cameraFacing === 'user'
@@ -12275,6 +12277,12 @@ async function startCameraPreview() {
     _cameraPreviewStream = _cameraPreviewAvatar.stream;
     _cameraPreviewStream._effectsOriginal = rawPreview;
   } else {
+    if (avatarCamera() === 'head') {
+      rawPreview = wrapHeadSwap(rawPreview);
+      if (!rawPreview) throw new Error('avatar unavailable'); // never the bare picture
+      var previewSwap = rawPreview._headSwap;
+      previewSwap.ready.catch(function() { if (headSwapOf(_cameraPreviewStream) === previewSwap) stopCameraPreview(); });
+    }
     // Show the preview through the chosen background, so the picker in Settings
     // means something outside a call. Not while sharing, though: there is one
     // pipeline, and stealing it would blank the call's outgoing video.
@@ -15183,7 +15191,8 @@ async function startVideoShareNow(run) {
   if (run.cancelled) { stopStreamTracks(rawStream); return; }
   // Avatar mode: no video goes out at all, only face frames — and never video
   // as a fallback (see startAvatarSend).
-  if (avatarModeEnabled()) {
+  var camera = avatarCamera();
+  if (camera === 'full') {
     var avatarStream = startAvatarSend(rawStream);
     if (!avatarStream) {
       rawStream.getTracks().forEach(function(t) { t.stop(); });
@@ -15197,12 +15206,26 @@ async function startVideoShareNow(run) {
     probeCameraFlip();
     return;
   }
+  // Only the head replaced: from here on, that picture IS the camera's. The
+  // effect, the peers and the relay never see the other one.
+  if (camera === 'head') {
+    var bare = rawStream;
+    rawStream = wrapHeadSwap(bare);
+    if (!rawStream) {
+      stopStreamTracks(bare);
+      showCopyToast(tr('js.avatar_unavailable_camera_off', 'Your avatar could not start, so your camera stays off.'));
+      return;
+    }
+    var swap = rawStream._headSwap;
+    swap.ready.catch(function(e) { headSwapFailed(swap, run, e); });
+    showCopyToast(tr('js.avatar_loading', 'Loading your avatar…'));
+  }
   // Wrap before publishing, so peers only ever see the composited track and
   // nobody catches a frame of the unprocessed room.
   var stream = await maybeApplyVideoEffects(rawStream);
   // An avatar picked while the effect was loading (it can be a download): this
   // picture must not go out. Start over, as the avatar.
-  if (run.cancelled || avatarModeEnabled()) {
+  if (run.cancelled || avatarCamera() !== camera) {
     stopStreamTracks(stream);
     if (!run.cancelled) await startVideoShareNow(run);
     return;
@@ -15344,6 +15367,21 @@ async function flipCamera() {
       _avatarSend.renderer.setCaptionMirrored(_cameraFacing === 'user');
       localVideoStream._effectsOriginal = newStream;
       if (trackedRaw && trackedRaw !== newStream) stopStreamTracks(trackedRaw);
+      updateVideoModeUI();
+      updatePeerList();
+      return;
+    }
+
+    // A replaced head: only its tracker looks elsewhere, and what it draws keeps
+    // its stream. The effect behind it, if any, is told that the room changed.
+    var swap = headSwapOf(localVideoStream);
+    if (swap) {
+      var oldCamera = swap.raw;
+      swap.setSource(newStream);
+      swap.stream._effectsOriginal = newStream;
+      if (oldCamera !== newStream) stopStreamTracks(oldCamera);
+      if (localVideoStream._effectsProcessor) await VideoEffects.setSource(swap.stream);
+      syncBackgroundTilt();
       updateVideoModeUI();
       updatePeerList();
       return;
@@ -15751,11 +15789,19 @@ function toggleAvatarPopover(anchor) {
   if (!pop.classList.contains('hidden')) { closeAvatarPopover(); return; }
   closeVideoBackgroundPopover();
   _avatarAnchor = anchor;
+  syncAvatarHints();
   pop.classList.remove('hidden');
   anchor.setAttribute('aria-expanded', 'true');
   positionAvatarPopover();
   var chosen = pop.querySelector('.bg-chip[aria-checked="true"]');
   if (chosen) chosen.focus();
+}
+
+// What is sent differs with "Only replace my head": say the right one.
+function syncAvatarHints() {
+  var head = FaceAvatar.readHeadOnly();
+  document.getElementById('avatar-hint-full').classList.toggle('hidden', head);
+  document.getElementById('avatar-hint-head').classList.toggle('hidden', !head);
 }
 
 function initAvatarControls() {
@@ -15771,12 +15817,18 @@ function initAvatarControls() {
   FaceAvatar.renderTongueToggle(
     document.getElementById('settings-avatar-tongue'),
     { id: 'btn-avatar-tongue', label: tr('ui.avatar_tongue', 'Show my tongue') });
+  ['avatar-head-toggle', 'settings-avatar-head'].forEach(function(id) {
+    FaceAvatar.renderHeadToggle(document.getElementById(id),
+      { id: 'btn-' + id, label: tr('ui.avatar_head', 'Only replace my head'), onChange: function() { syncAvatarHints(); picked(); } });
+  });
   var card = document.getElementById('settings-avatar-card');
   if (card) card.classList.remove('hidden');
   FaceAvatar.onModeChange(onAvatarModeChanged);
 
   var pop = document.getElementById('avatar-popover');
   if (pop) pop.addEventListener('click', function(ev) { ev.stopPropagation(); });
+  // Kept from the room's own keys, where Enter opens the microphone.
+  if (pop) pop.addEventListener('keydown', function(ev) { if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation(); });
   document.addEventListener('click', closeAvatarPopover);
   document.addEventListener('keydown', function(ev) {
     if (ev.key !== 'Escape' || !_avatarAnchor) return;
@@ -16496,9 +16548,8 @@ function stopStreamTracks(stream) {
     closeCameraCallsOnKeyedTrack();
     try { VideoEffects.stop(stream); } catch (e) { /* ignore */ }
   }
-  if (raw) {
-    try { raw.getTracks().forEach(function(t) { t.stop(); }); } catch (e) { /* ignore */ }
-  }
+  if (stream._headSwap) { stream._headSwap.stop(); stream._headSwap = null; }
+  if (raw) stopStreamTracks(raw); // the camera, or a replaced head with the camera behind it
   try { stream.getTracks().forEach(function(t) { t.stop(); }); } catch (e) { /* ignore */ }
   stream._effectsOriginal = null;
   stream._effectsProcessor = null;
@@ -18330,6 +18381,7 @@ function keyedFrameSeenRecently(peerId) {
 // Opt-in while it is a prototype: localStorage['avatar-mode'] = '1', or
 // ?avatar=1 for this page load only (a URL parameter never writes a Settings key).
 var AVATAR_MODE_KEY = 'avatar-mode';
+var AVATAR_HEAD_KEY = 'avatar-head-only'; // FaceAvatar.HEAD_KEY
 var AVATAR_STALE_MS = 3000;
 var AVATAR_RELAY_MAX_PER_S = 32;
 var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host relays without FaceAvatar
@@ -18352,6 +18404,38 @@ function avatarModeEnabled() {
   if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readMode();
   if (_avatarModeFromUrl) return true;
   try { return localStorage.getItem(AVATAR_MODE_KEY) === '1'; } catch (_) { return false; }
+}
+
+// What the camera gives: 'off' (its own picture), 'head' (that picture with the
+// avatar's head in place of yours, sent as video) or 'full' (an avatar, no video).
+function avatarCamera() {
+  if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readCamera();
+  return avatarModeEnabled() ? 'full' : 'off';
+}
+
+// The camera with your head replaced, as a stream that stopStreamTracks() and
+// rawCameraStream() see through, or null where that cannot be drawn.
+function wrapHeadSwap(rawStream) {
+  if (typeof FaceAvatar === 'undefined' || !FaceAvatar.isSupported()) return null;
+  var swap = FaceAvatar.startHeadSwap(rawStream, { seed: (peer && peer.id) || 'preview' });
+  if (!swap.stream) { swap.stop(); return null; }
+  swap.stream._effectsOriginal = rawStream;
+  swap.stream._headSwap = swap;
+  return swap.stream;
+}
+
+function headSwapOf(stream) {
+  while (stream && !stream._headSwap) stream = stream._effectsOriginal;
+  return stream ? stream._headSwap : null;
+}
+
+// As avatarTrackingFailed: the camera goes off, your face never goes out instead.
+function headSwapFailed(swap, run, err) {
+  if (run.cancelled || (localVideoStream && headSwapOf(localVideoStream) !== swap)) return;
+  if (!localVideoStream && _videoStarting !== run) return;
+  devLog('[Avatar] tracking unavailable, camera off: ' + (err && err.message ? err.message : err), 'warn');
+  showCopyToast(tr('js.avatar_unavailable_camera_off', 'Your avatar could not start, so your camera stays off.'));
+  stopVideoShare();
 }
 
 function avatarSelfViewOpts(extra) {
@@ -22918,9 +23002,9 @@ window.addEventListener('DOMContentLoaded', function() {
                           VIDEO_BLUR_STRENGTH_KEY, VIDEO_EDGE_SHARPNESS_KEY,
                           VIDEO_DETECTION_QUALITY_KEY, VIDEO_LIGHT_ADAPT_KEY,
                           VIDEO_REFERENCE_KEY, VIDEO_SUBJECT_ONLY_KEY, VIDEO_FULLHD_KEY,
-                          AVATAR_MODE_KEY];
+                          AVATAR_MODE_KEY, AVATAR_HEAD_KEY];
     if (relevantKeys.indexOf(e.key) === -1) return;
-    if (e.key === AVATAR_MODE_KEY) {
+    if (e.key === AVATAR_MODE_KEY || (e.key === AVATAR_HEAD_KEY && avatarModeEnabled())) {
       // Avatar mode, flipped in the preferences window: this window holds the camera.
       onAvatarModeChanged();
       return;

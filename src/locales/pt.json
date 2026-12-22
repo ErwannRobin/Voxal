@@ -209,6 +209,8 @@
   "ui.automatic_free_public_relay": "Automático — relay público gratuito",
   "ui.avatar": "Avatar",
   "ui.avatar_camera_hint": "Experimental. Em vez da sua imagem, sua câmera envia só os movimentos do seu rosto, e todos veem o avatar que você escolher aqui, seguindo você. Usa uma fração mínima do envio de um vídeo. Seu rosto é rastreado neste dispositivo. Os rostos 3D são inventados, não se parecem com você; usam mais processamento e baixam 3 MB na primeira vez. A pré-visualização mostra seu avatar; trocar entre sua imagem e um avatar reinicia sua câmera. Atrás de um avatar, só aparecem os fundos animados.",
+  "ui.avatar_head": "Substituir só a minha cabeça",
+  "ui.avatar_head_hint": "A imagem da sua câmera é enviada, com a cabeça do avatar desenhada sobre a sua. Funciona com todos os fundos, inclusive o desfoque. Só um rosto é coberto, e cabelo comprido pode aparecer.",
   "ui.avatar_hands": "Mostrar minhas mãos",
   "ui.avatar_hands_hint": "Seu avatar também mostra suas mãos e dedos quando a câmera os vê. Eles são acompanhados neste dispositivo. Usa mais processamento e baixa 8 MB na primeira vez.",
   "ui.avatar_popover_hint": "Com um avatar, sua imagem não é enviada: todos veem o avatar se mover como o seu rosto.",

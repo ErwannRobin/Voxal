@@ -5048,6 +5048,7 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
 /* In the popover the chips are one strip; the settings card is wide enough to
    let them wrap naturally. */
 .video-bg-popover .bg-picker { flex-wrap: nowrap; }
+.avatar-head-row { margin: 10px 0 0; }
 
 .bg-picker + .settings-hint { margin-top: 10px; }
 

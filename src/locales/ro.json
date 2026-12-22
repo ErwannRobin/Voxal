@@ -209,6 +209,8 @@
   "ui.automatic_free_public_relay": "Automat — releu public gratuit",
   "ui.avatar": "Avatar",
   "ui.avatar_camera_hint": "Experimental. În loc de imaginea ta, camera trimite doar cum se mișcă fața ta, iar toți văd avatarul pe care îl alegi aici, care te urmează. Folosește o fracțiune infimă din upload-ul unui video. Fața ta este urmărită pe acest dispozitiv. Fețele 3D sunt inventate, nu îți seamănă; cer mai multă putere de calcul și descarcă 3 MB prima dată. Previzualizarea îți arată avatarul; trecerea de la imaginea ta la un avatar repornește camera. În spatele unui avatar apar doar fundalurile animate.",
+  "ui.avatar_head": "Înlocuiește doar capul meu",
+  "ui.avatar_head_hint": "Imaginea camerei tale este trimisă, cu capul avatarului desenat peste al tău. Merg toate fundalurile, inclusiv estomparea. Este acoperită o singură față, iar părul lung se poate vedea.",
   "ui.avatar_hands": "Arată-mi mâinile",
   "ui.avatar_hands_hint": "Avatarul tău îți arată și mâinile și degetele când camera le vede. Sunt urmărite pe acest dispozitiv. Folosește mai multă putere de procesare și descarcă 8 MB prima dată.",
   "ui.avatar_popover_hint": "Cu un avatar, imaginea ta nu este trimisă: toți văd avatarul mișcându-se ca fața ta.",

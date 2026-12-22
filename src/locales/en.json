@@ -207,6 +207,8 @@
   "ui.automatic_free_public_relay": "Automatic — free public relay",
   "ui.avatar": "Avatar",
   "ui.avatar_camera_hint": "Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees the avatar you pick here, following you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. The 3D faces are invented, not a likeness; they use more processing power and download 3 MB the first time. Preview shows your avatar; switching between your picture and an avatar restarts your camera. Behind an avatar, only the animated backgrounds are shown.",
+  "ui.avatar_head": "Only replace my head",
+  "ui.avatar_head_hint": "Your camera's picture is sent, with the avatar's head drawn over yours. Every background works with it, blur included. Only one face is covered, and long hair can show.",
   "ui.avatar_hands": "Show my hands",
   "ui.avatar_hands_hint": "Your avatar also shows your hands and fingers when the camera sees them. They are tracked on this device. Uses more processing power, and downloads 8 MB the first time.",
   "ui.avatar_popover_hint": "With an avatar, your picture is not sent: everyone sees the avatar move like your face.",

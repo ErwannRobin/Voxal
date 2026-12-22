@@ -1396,3 +1396,224 @@ test.describe('front and back camera', () => {
     expect(out).toEqual({ asked: ['user', 'environment'], firstEnded: 'ended', sameTrack: true, raw: true, select: 'environment', secondEnded: 'ended' });
   });
 });
+
+// "Only replace my head" (avatar-head-only): the camera's picture is sent, with
+// the avatar's head drawn over the real one. The tracker is a stand-in that hands
+// over what a real one would: a picture, and what was seen in it.
+test.describe('head over the picture', () => {
+  // A red "face" on green: any red that comes out is the user's.
+  async function setup(page) {
+    await page.evaluate(() => {
+      const cam = window._cam = document.createElement('canvas');
+      cam.width = 320; cam.height = 240;
+      const g = cam.getContext('2d');
+      g.fillStyle = '#0a0'; g.fillRect(0, 0, 320, 240);
+      g.fillStyle = '#f00'; g.beginPath(); g.ellipse(160, 118, 26, 32, 0, 0, Math.PI * 2); g.fill();
+      // Finer than the blur of a lost face can show.
+      for (let x = 0; x < 320; x += 4) { g.fillStyle = '#00f'; g.fillRect(x, 0, 2, 20); }
+      window._picture = { videoWidth: 320, videoHeight: 240 };
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (src, ...rest) { return draw.call(this, src === _picture ? cam : src, ...rest); };
+      window._trackers = [];
+      FaceAvatar.startTracker = (stream, onFrame, opts = {}) => {
+        const t = { opts, onFrame, stopped: false, sources: [stream], ready: Promise.resolve(true), setSource(s) { t.sources.push(s); }, stop() { t.stopped = true; }, stats() { return {}; } };
+        t.look = (present) => {
+          opts.grab(_picture);
+          opts.onLook({ present, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [0, 0, -60], tongueSide: 0 });
+        };
+        _trackers.push(t);
+        return t;
+      };
+      window._px = (c, x, y) => Array.from(c.getContext('2d').getImageData(x, y, 1, 1).data);
+      window._reds = (c) => {
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 40 && d[i + 2] < 40) n++;
+        return n;
+      };
+    });
+  }
+
+  for (const style of ['cartoon', 'blue', 'wire']) {
+    test(`${style}: the head is replaced and the rest of the picture is untouched`, async ({ page }) => {
+      await setup(page);
+      const out = await page.evaluate(async (style) => {
+        FaceAvatar.setStyle(style);
+        const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+        const is3d = await swap.renderer.ready3d();
+        _trackers[0].look(true);
+        const c = swap.renderer.canvas;
+        const r = { is3d, size: [c.width, c.height], reds: _reds(c), before: _reds(_cam), middle: _px(c, 160, 125), corner: _px(c, 20, 200), camCorner: _px(_cam, 20, 200), hands: _trackers[0].opts.hands };
+        swap.stop();
+        r.ended = swap.stream.getVideoTracks()[0].readyState;
+        return r;
+      }, style);
+      expect(out.is3d).toBe(style !== 'cartoon');
+      expect(out.size).toEqual([320, 240]);
+      expect(out.before).toBeGreaterThan(2000);
+      expect(out.reds).toBe(0);
+      expect(out.corner).toEqual(out.camCorner);
+      expect(out.middle).not.toEqual([0, 170, 0, 255]);   // the avatar, not just a wiped wall
+      expect(out).toMatchObject({ hands: false, ended: 'ended' });
+    });
+  }
+
+  test('"Looks like me": your measured looks reach the head over the picture', async ({ page }) => {
+    await page.evaluate(lookalikeHelpers);
+    await setup(page);
+    const out = await page.evaluate(async () => {
+      FaceAvatar.setStyle('me');
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+      const before = await swap.renderer.ready3d();      // not measured yet: the cartoon
+      _trackers[0].look(true);
+      const cartoon = _reds(swap.renderer.canvas);
+      _trackers[0].onFrame('', null, { traits: lookalike.text({ glasses: [1], long: [1.6, 1.6], beard: [1, 1, 1, 1] }) });
+      const after = await swap.renderer.ready3d();
+      _trackers[0].look(true);
+      const c = swap.renderer.canvas;
+      const r = { before, cartoon, after, reds: _reds(c), corner: _px(c, 20, 200), camCorner: _px(_cam, 20, 200), url: c.toDataURL() };
+      swap.stop();
+      return r;
+    });
+    expect(out).toMatchObject({ before: false, cartoon: 0, after: true, reds: 0 });
+    expect(out.corner).toEqual(out.camCorner);
+  });
+
+  test('the camera never shows before a face is found, nor once it is lost', async ({ page }) => {
+    await setup(page);
+    const out = await page.evaluate(async () => {
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+      const c = swap.renderer.canvas;
+      const fresh = () => c.toDataURL();
+      const stripes = () => { const a = _px(c, 41, 8), b = _px(c, 43, 8); return Math.abs(a[2] - b[2]); };
+      const r = { waiting: _px(c, 20, 200)[1] };
+      _trackers[0].look(false);              // nobody found yet: blurred at once
+      r.blurred = stripes();
+      _trackers[0].look(true);
+      r.found = stripes();
+      const held = fresh();
+      _trackers[0].look(false);              // just lost: the last picture stays
+      r.held = fresh() === held;
+      await new Promise((ok) => setTimeout(ok, 450));
+      _trackers[0].look(false);
+      r.lost = stripes();
+      swap.stop();
+      return r;
+    });
+    expect(out.waiting).toBeLessThan(120);
+    expect(out.found).toBeGreaterThan(200);
+    expect(out.held).toBe(true);
+    expect(out.blurred).toBeLessThan(30);
+    expect(out.lost).toBeLessThan(30);
+  });
+
+  async function room(page) {
+    await setup(page);
+    await seedRoom(page, { selfId: 'self', hostId: 'host-1', connections: [{ id: 'host-1' }] });
+    await page.evaluate(() => {
+      localStorage.setItem('avatar-mode', '1');
+      localStorage.setItem('avatar-head-only', '1');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'avatar-head-only', newValue: '1' }));   // the switches follow
+      window._sent = []; window._published = []; window._raws = [];
+      connections.get('host-1').data.send = (m) => _sent.push(m.type);
+      navigator.mediaDevices.getUserMedia = async () => { const s = _cam.captureStream(5); _raws.push(s); return s; };
+      window.publishLocalTrack = async (kind, s) => { _published.push(s); };
+      window._idle = async () => { do { await new Promise((r) => setTimeout(r, 10)); } while (_cameraRestarting || _videoStarting); };
+    });
+  }
+
+  test('is published as video like a camera, and releases the camera on stop', async ({ page }) => {
+    await room(page);
+    const out = await page.evaluate(async () => {
+      await startVideoShare();
+      _trackers[0].look(true);
+      const s = localVideoStream;
+      const r = { sending: avatarSending(), one: _published.length, swapped: _published[0] === s && s !== _raws[0], raw: rawCameraStream(s) === _raws[0], frames: _sent.includes('avatar-frame') };
+      stopVideoShare();
+      return { ...r, ended: _raws[0].getVideoTracks()[0].readyState, tracker: _trackers[0].stopped };
+    });
+    expect(out).toEqual({ sending: false, one: 1, swapped: true, raw: true, frames: false, ended: 'ended', tracker: true });
+  });
+
+  test('sits under the background effect, which never gets the bare camera', async ({ page }) => {
+    await room(page);
+    const out = await page.evaluate(async () => {
+      let given = null;
+      window.maybeApplyVideoEffects = async (s) => { given = s; const fx = _cam.captureStream(5); fx._effectsOriginal = s; return fx; };
+      await startVideoShare();
+      const r = { bare: given === _raws[0], raw: rawCameraStream(localVideoStream) === _raws[0], swap: headSwapOf(localVideoStream).stream === given };
+      stopVideoShare();
+      return { ...r, ended: _raws[0].getVideoTracks()[0].readyState, tracker: _trackers[0].stopped };
+    });
+    expect(out).toEqual({ bare: false, raw: true, swap: true, ended: 'ended', tracker: true });
+  });
+
+  test('tracking that cannot start turns the camera off', async ({ page }) => {
+    await room(page);
+    const out = await page.evaluate(async () => {
+      const real = FaceAvatar.startTracker;
+      FaceAvatar.startTracker = (...a) => Object.assign(real(...a), { ready: Promise.reject(new Error('no model')) });
+      await startVideoShare();
+      await _idle();
+      return { active: localVideoActive, ended: _raws[0].getVideoTracks()[0].readyState, bare: _published.includes(_raws[0]) };
+    });
+    expect(out).toEqual({ active: false, ended: 'ended', bare: false });
+  });
+
+  test('switched on while the picture is starting, the bare picture stays in', async ({ page }) => {
+    await room(page);
+    const out = await page.evaluate(async () => {
+      FaceAvatar.writeMode(false);
+      let done;
+      const real = maybeApplyVideoEffects;
+      window.maybeApplyVideoEffects = (s) => new Promise((r) => { done = () => r(s); });
+      const started = startVideoShare();
+      await new Promise((r) => setTimeout(r, 20));
+      FaceAvatar.choose('blue');
+      window.maybeApplyVideoEffects = real;
+      done();
+      await started;
+      return { n: _published.length, swap: !!headSwapOf(_published[0]) };
+    });
+    expect(out).toEqual({ n: 1, swap: true });
+  });
+
+  test('a flip gives the tracker the other camera and keeps the published track', async ({ page }) => {
+    await room(page);
+    const out = await page.evaluate(async () => {
+      await startVideoShare();
+      const s = localVideoStream;
+      await flipCamera();
+      return { same: localVideoStream === s, followed: _trackers[0].sources.at(-1) === _raws[1], raw: rawCameraStream(s) === _raws[1], old: _raws[0].getVideoTracks()[0].readyState };
+    });
+    expect(out).toEqual({ same: true, followed: true, raw: true, old: 'ended' });
+  });
+
+  test('the switch: off by default, in both windows and in the call, and live', async ({ page }) => {
+    for (const [url, id] of [['/', 'btn-settings-avatar-head'], ['/', 'btn-avatar-head-toggle'], ['/settings.html', 'btn-settings-avatar-head']]) {
+      await page.goto(url);
+      expect(await page.evaluate((id) => {
+        const b = document.getElementById(id), read = () => localStorage.getItem('avatar-head-only');
+        const r = [b.getAttribute('aria-checked'), read()];
+        b.click(); r.push(read()); b.click(); r.push(read());
+        return r;
+      }, id)).toEqual(['false', null, '1', null]);
+    }
+    await page.goto('/');
+    await room(page);
+    const out = await page.evaluate(async () => {
+      const r = [];
+      await startVideoShare();
+      r.push(!!headSwapOf(localVideoStream));
+      document.getElementById('btn-avatar-head-toggle').click();
+      await _idle();
+      r.push(avatarSending(), document.getElementById('btn-settings-avatar-head').getAttribute('aria-checked'));
+      localStorage.setItem('avatar-head-only', '1');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'avatar-head-only', newValue: '1' }));
+      await _idle();
+      r.push(avatarSending(), !!headSwapOf(localVideoStream));
+      return r;
+    });
+    expect(out).toEqual([true, true, 'false', false, true]);
+  });
+});

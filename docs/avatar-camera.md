@@ -245,6 +245,46 @@ are alive (2 on a phone). Until a scene is ready, or where it cannot be drawn, i
 from the picker stands in (soft: 192 px wide). A 3D head takes part of the chosen scene light.
 The cost on a real graphics chip or a phone is **not measured**.
 
+## Only your head (`avatar-head-only`)
+
+*Only replace my head*, in the avatar picker of the call and in **Settings → Video**,
+off by default. Your camera's picture **is** sent then, as ordinary video, with the
+avatar's head in place of yours: your body, your hands and your room are the real ones.
+
+![The camera above; below, your room, blur and a scene](avatar-head.jpg)
+
+**Where it sits.** `FaceAvatar.startHeadSwap()` takes the camera and returns a stream
+that stands for it. It comes **before** the background effect, so every background
+works (blur, pictures, scenes, your own), and so do keyed sending, the mesh and the
+relay, with nothing new on the wire. None of them ever holds a picture with your face.
+
+**One picture at a time.** The tracker copies a frame, looks at that copy, and the head
+is drawn on that same copy in the same task: a fast head is never ahead of its avatar.
+So the video runs at the tracker's rate (up to 30 a second on a computer, 24 on a
+phone, down to 10 when it is slow).
+
+1. **Wipe** (`wipeHead`): an egg around the head, hair included, is placed from the pose
+   and filled with the colours around it (Laplace's equation on a 40 x 40 grid).
+2. **Draw**: the 3D head through MediaPipe's own camera (63° field of view), 1.16 times
+   life size, no shirt, its neck fading into yours; or the cartoon head alone. The 3D
+   head takes some of the room's brightness.
+
+*Looks like me* works here too: you are measured on the same frames, before the wipe, and
+the numbers stay on your device (the others get the finished video). Until you are
+measured the cartoon stands in.
+
+**What never goes out**: the bare camera. Before a face is first found the picture is
+blank or blurred; when the face is lost (turned away, hidden) the last picture stays
+0.4 s, then the whole picture is blurred until it is found. If tracking cannot start,
+the camera turns off.
+
+**Limits.** One face only: a second person in view is shown as they are, and if the
+tracker moves to them, **yours shows**. Long hair below the chin and big hair stay
+visible. The wiped patch is smooth, so it can show beside a small avatar on a busy wall.
+A hand in front of your face goes behind the avatar. *Show my hands* does nothing here.
+Checked with drawn 3D people only: **not tried on a real face**, nor timed on a real
+graphics chip or a phone.
+
 ## Hands (`avatar-hands`)
 
 **Settings → Video → Show my hands**, off by default, a choice of the **sender**
@@ -376,6 +416,10 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
 
 `virtual background`: what is named and refused, drawing behind both styles, the wire
 and the relay, one shared context (`@slow-gl`). `front and back camera`: the flip.
+
+`head over the picture`: nothing of the face left in any style, the rest of the picture
+untouched, blur when no face is found, the camera published and released, the effect
+fed with the replaced picture, a failed start, a late switch, a flip, the switches.
 
 `hands`, `tongue`: the codec and its refusals, the position recovered from a
 projected hand, each side drawn on its own side in both styles, the relay, drawn 3D
