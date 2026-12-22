@@ -36,10 +36,10 @@ chose an avatar may have chosen it precisely not to show their face.
 `avatarStats()` in the console reports the sending rate, detection time and
 payload bandwidth.
 
-The model (`face_landmarker.task`, 3.6 MB, Apache-2.0) is fetched by
-`make face-assets` / `scripts/face-fetch.sh` into `src/assets/seg/`, pinned by
-sha256 and gitignored. `make dev`, `make run-web` and the Vercel build stage it;
-`make cap-sync` strips it from the mobile bundles, which fetch it from
+The models (`face_landmarker.task`, 3.6 MB, and `hand_landmarker.task`, 7.8 MB,
+both Apache-2.0) are fetched by `make face-assets` / `scripts/face-fetch.sh` into
+`src/assets/seg/`, pinned by sha256 and gitignored. `make dev`, `make run-web` and the Vercel build stage it;
+`make cap-sync` strips them from the mobile bundles, which fetch them from
 `web.voxal.app` like the rest of the runtime (`VideoEffects.visionAssetBase()`).
 
 ## Footprint
@@ -65,7 +65,7 @@ obvious next cut.
 | 0 | version (1) |
 | 1–2 | sequence, uint16 LE, wraps |
 | 3 | flags (bit 0 = a face was found) |
-| 4–55 | the 52 ARKit blendshapes, 0–1 as 0–255 (`FaceAvatar.BLENDSHAPES`; MediaPipe reports 51 — `tongueOut` stays 0) |
+| 4–55 | the 52 ARKit blendshapes, 0–1 as 0–255 (`FaceAvatar.BLENDSHAPES`; MediaPipe reports 51 — `tongueOut` is ours, see *Tongue*, and 0 without it) |
 | 56–63 | head rotation, unit quaternion, int16 / 32767 |
 | 64–69 | head translation, camera space, int16 mm |
 
@@ -185,7 +185,69 @@ with several avatars on a phone. The GPU cost was only seen in software
 rendering. Moving the deformation to the vertex shader is the next step if it is
 too much.
 
+## Hands (`avatar-hands`)
+
+**Settings → Video → Show my hands**, off by default, a choice of the **sender**
+(everyone sees them, in either style). It applies live, with no camera restart:
+the tracker reads the setting at every tick.
+
+![Hands and tongue, 3D and cartoon](avatar-hands.jpg)
+
+**Tracking.** MediaPipe's Hand Landmarker on the runtime already loaded, a second
+7.8 MB model fetched when first needed and after the face is running. Up to two
+hands, one a side; its `handedness` is anatomical on an unmirrored camera (checked
+on photographs). A look every 2nd tick with a hand in view, every 4th without, and
+further apart when one look is expensive: hands may lag, the face must not. If the
+model cannot load, the avatar simply has no hands.
+
+**Wire.** `h`, a second base64 string in `avatar-frame`, absent with no hand in
+view: a version byte, then 70 bytes a hand (side, centre in camera space, 21
+landmarks in mm). It is beside the 70-byte face frame and not in it because every
+older build refuses a frame of another length. So an older receiver sees the face
+without hands, and an older host relays the face and drops the hands. At 24 fps two
+hands add 27 kbps of payload to the face's 13.
+
+**Placing.** The shape comes from the world landmarks, the distance from how large
+that shape is in the picture, with the 63° field of view MediaPipe's face geometry
+assumes. A hand is drawn where the camera saw it *relative to the head*, at the size
+it had there. Its depth estimate is rough, so the 3D hand is moved along the line of
+sight to stay 15–42 cm in front of the face: same picture, no fingers inside a cheek.
+While a hand is up the view opens by a third, and closes 1.5 s after the last one. A
+hand that hides the face keeps the last expression.
+
+**Drawing.** 3D: `src/avatar/hands.js` bends one modelled hand
+(`src/assets/avatar/hand-left.glb`, 95 KB, the WebXR input profiles' generic hand,
+MIT, unmodified; the right hand is its mirror image). Only bone *directions* are
+taken from the landmarks, so noise bends a finger and never stretches it. Cartoon:
+round strokes and a palm. Both add a sleeve toward an invented elbow.
+
+## Tongue (`avatar-tongue`)
+
+**Settings → Video → Show my tongue**, off by default, also the sender's. MediaPipe
+has no `tongueOut`, so `tongueFeatures()` reads it from the picture: with the tongue
+out, the tracker lays the lower lip's landmarks on the tongue, and the colour runs
+on unchanged from inside the mouth to the lip; with it in, that line crosses teeth or
+dark. Four colour differences and a small logistic function, on one 48 px crop. No
+download, no change on the wire (the byte was there).
+
+Measured on 86 stock photographs (not committed), counting the 33 with an
+open mouth that were usable; a shut mouth is always "in":
+
+| | tongue out, found | tongue in, false alarm |
+|---|---|---|
+| 23 used to fit it (each left out in turn) | 11 of 13 | 2 of 10 |
+| 10 never used to fit it | 4 of 4 | 1 of 6 |
+
+It is **not reliable**: a tongue lying flat in a wide-open mouth can read as out, a
+deep shadow over it hides it, and a tip between nearly shut lips is not seen at all
+(one more photograph, missed). Only in or out, no direction. Not tried on video of a
+real person.
+
 ## Known gaps
+
+- **Hands on real devices**: the cost was only seen in software rendering (about
+  300 ms a look, against 76 ms for the face), which says little about a real chip.
+  Crossed hands, a hand edge-on and fast gestures were not tried.
 
 - **No lip sync guarantee.** Frames ride a reliable, ordered data channel through
   the host, audio rides RTP peer to peer; there is no shared clock or playout
@@ -204,6 +266,11 @@ too much.
   landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
 
 ## Tests
+
+`hands`, `tongue`: the codec and its refusals, the position recovered from a
+projected hand, each side drawn on its own side in both styles, the relay, drawn 3D
+hands read back by the real Hand Landmarker (skipped when not staged), the tongue
+rule on drawn mouths, and both switches.
 
 The `3D head` group covers the name table against the baked file, movement and
 side, the single shared context and its release, both fallbacks and the opt-in.

@@ -627,6 +627,9 @@ Design: `docs/video-effects.md`. Preview any scene/look headlessly with `make sc
 ## Avatar camera (`src/face-avatar.js`, `docs/avatar-camera.md`)
 
 - **MediaPipe Face Landmarker reports 51 ARKit blendshapes (+ `_neutral`), not 52**: no `tongueOut`. Map by `categoryName`, never by index; the wire carries all 52 with `tongueOut` = 0.
+- **With the tongue out, MediaPipe lays the lower lip's landmarks (14, 17) ON the tongue**: use that (colour continuity inside mouth → lip) to detect it; do not expect a lip under the tongue.
+- **MediaPipe Hand Landmarker's `handedness` (tasks-vision) is anatomical on an UNMIRRORED picture**: no swap for a raw camera, whatever older docs say. Checked on photographs.
+- **A decoder that checks an exact length cannot be extended in place**: `avatar-frame`'s `f` must stay 70 bytes for older builds; new data goes in a new field (`h`).
 - **The first `detectForVideo` costs seconds** (2.4 s on SwiftShader: GPU program compile); steady state was ~12 ms. Leave it out of any rate-adaptation average or the tracker throttles itself to the floor on its first frame.
 - **The self camera tile is mirrored by CSS** (`.video-tile-self.video-tile-camera video { transform: scaleX(-1) }`): a self-view stream must be drawn unmirrored or it is mirrored twice.
 - **An avatar is not video signaling**: never set `conn.videoActive` for one (the host would put it in `peer-list` and peers would wait for a `MediaConnection`). The tile loop and `displayVideoStreamFor()` consult `_avatarReceivers` instead.

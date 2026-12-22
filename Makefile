@@ -18,7 +18,7 @@ help:
 	@echo "  build-debug  Build the Tauri desktop app (debug bundle — registers voxal:// scheme)"
 	@echo "  build-web    Bundle the web version into dist/"
 	@echo "  seg-assets   Stage the background-effects runtime into src/assets/seg"
-	@echo "  face-assets  Fetch the avatar camera's Face Landmarker model (prototype)"
+	@echo "  face-assets  Fetch the avatar camera's face and hand models (prototype)"
 	@echo "  likeness-test  Local page to test the look-like-me 3D head on a real face (docs/avatar-likeness.md)"
 	@echo "  gnm-head     Re-bake the avatar camera's 3D head from Google's GNM (needs Python)"
 	@echo "  rvm-assets   Stage the EXPERIMENTAL RVM matting engine (GPL-3.0; local + web previews only) into src/assets/rvm"
@@ -291,7 +291,9 @@ cap-sync: gen-build-info
 	@rm -f ios/App/App/public/assets/seg/vision_* \
 	      android/app/src/main/assets/public/assets/seg/vision_* \
 	      ios/App/App/public/assets/seg/face_landmarker.task \
-	      android/app/src/main/assets/public/assets/seg/face_landmarker.task
+	      android/app/src/main/assets/public/assets/seg/face_landmarker.task \
+	      ios/App/App/public/assets/seg/hand_landmarker.task \
+	      android/app/src/main/assets/public/assets/seg/hand_landmarker.task
 	@rm -rf ios/App/App/public/assets/rvm android/app/src/main/assets/public/assets/rvm
 	@rm -rf ios/App/App/public/assets/p3m android/app/src/main/assets/public/assets/p3m
 	@rm -rf ios/App/App/public/assets/bgm android/app/src/main/assets/public/assets/bgm ios/App/App/public/assets/lab android/app/src/main/assets/public/assets/lab

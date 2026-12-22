@@ -100,7 +100,7 @@ var FaceAvatar = (function () {
 
   // Untrusted input (it came off the wire): anything that is not exactly one
   // frame of this version is null, never an exception.
-  function decodeFrame(s) {
+  function decodeFrame(s, hands) {
     if (typeof s !== 'string' || s.length !== FRAME_B64_CHARS) return null;
     var bin;
     try { bin = atob(s); } catch (e) { return null; }
@@ -115,7 +115,174 @@ var FaceAvatar = (function () {
     for (var k = 0; k < 4; k++) q.push(dv.getInt16(56 + 2 * k, true) / 32767);
     var t = [];
     for (var j = 0; j < 3; j++) t.push(dv.getInt16(64 + 2 * j, true) / 10);
-    return { seq: dv.getUint16(1, true), present: !!(buf[3] & 1), shapes: shapes, q: normalizeQuat(q), t: t };
+    return { seq: dv.getUint16(1, true), present: !!(buf[3] & 1), shapes: shapes, q: normalizeQuat(q), t: t, hands: decodeHands(hands) };
+  }
+
+  // --- Hands -----------------------------------------------------------------
+  //
+  // Hands ride beside the face frame, in a second string (`h` of avatar-frame),
+  // because a FACE frame of any other length is refused by every build that
+  // knows only faces. No hands = no string.
+  //
+  //   byte 0       version (HANDS_VERSION)
+  //   then, per hand (at most one left and one right), HAND_BYTES:
+  //     byte 0     bit 0 = the subject's RIGHT hand
+  //     1-6        its centre in camera space, millimetres as int16 (the same
+  //                space as the head's translation)
+  //     7-69       the 21 landmarks around that centre, x right, y up, z toward
+  //                the camera, millimetres as int8
+
+  var HANDS_VERSION = 1;
+  var HAND_BYTES = 70;
+  var HAND_POINTS = 21;
+
+  function handsChars(n) { return Math.ceil((1 + n * HAND_BYTES) / 3) * 4; }
+
+  // hands: [{ right, p: [x, y, z] cm, pts: 63 numbers, cm }]
+  function encodeHands(hands) {
+    var n = Math.min(2, (hands || []).length);
+    if (!n) return null;
+    var buf = new Uint8Array(1 + n * HAND_BYTES);
+    var dv = new DataView(buf.buffer);
+    buf[0] = HANDS_VERSION;
+    for (var i = 0; i < n; i++) {
+      var at = 1 + i * HAND_BYTES, h = hands[i];
+      buf[at] = h.right ? 1 : 0;
+      for (var j = 0; j < 3; j++) dv.setInt16(at + 1 + 2 * j, i16((+h.p[j] || 0) * 10), true);
+      for (var k = 0; k < HAND_POINTS * 3; k++) dv.setInt8(at + 7 + k, clamp(Math.round((+h.pts[k] || 0) * 10), -127, 127));
+    }
+    return toBase64(buf);
+  }
+
+  // Untrusted, like decodeFrame: anything malformed is "no hands".
+  function decodeHands(s) {
+    if (typeof s !== 'string' || (s.length !== handsChars(1) && s.length !== handsChars(2))) return [];
+    var bin;
+    try { bin = atob(s); } catch (e) { return []; }
+    var n = (bin.length - 1) / HAND_BYTES;
+    if ((n !== 1 && n !== 2) || bin.charCodeAt(0) !== HANDS_VERSION) return [];
+    var buf = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    var dv = new DataView(buf.buffer), out = [];
+    for (var h = 0; h < n; h++) {
+      var at = 1 + h * HAND_BYTES, p = [], pts = new Float32Array(HAND_POINTS * 3);
+      for (var j = 0; j < 3; j++) p.push(dv.getInt16(at + 1 + 2 * j, true) / 10);
+      for (var k = 0; k < pts.length; k++) pts[k] = dv.getInt8(at + 7 + k) / 10;
+      out.push({ right: !!(buf[at] & 1), p: p, pts: pts });
+    }
+    if (n === 2 && out[0].right === out[1].right) out.pop();
+    return out;
+  }
+
+  // The camera MediaPipe's face geometry assumes; hands must share it to land
+  // in the right place beside the head.
+  var CAMERA_VFOV = 63 * Math.PI / 180;
+
+  // HandLandmarker's result → hands. A hand's shape is its world landmarks
+  // (metres, true to scale); its distance is how large that shape is in the
+  // picture. `handedness` is anatomical for an UNMIRRORED picture, which a raw
+  // camera is. One hand a side: of two claiming the same, the less sure one is
+  // the other.
+  function handsFromResult(res, w, h) {
+    var lms = (res && res.landmarks) || [], worlds = (res && res.worldLandmarks) || [];
+    var sides = (res && (res.handedness || res.handednesses)) || [];
+    var focal = h / 2 / Math.tan(CAMERA_VFOV / 2), out = [];
+    for (var i = 0; i < Math.min(2, lms.length); i++) {
+      var lm = lms[i], wl = worlds[i], side = sides[i] && sides[i][0];
+      if (!wl || !side || lm.length < HAND_POINTS || wl.length < HAND_POINTS) continue;
+      var c = [0, 0], o = [0, 0, 0], k;
+      for (k = 0; k < HAND_POINTS; k++) {
+        c[0] += (lm[k].x - 0.5) * w / HAND_POINTS; c[1] += (0.5 - lm[k].y) * h / HAND_POINTS;
+        o[0] += wl[k].x / HAND_POINTS; o[1] += wl[k].y / HAND_POINTS; o[2] += wl[k].z / HAND_POINTS;
+      }
+      var px = 0, m = 0, pts = new Float32Array(HAND_POINTS * 3);
+      for (k = 0; k < HAND_POINTS; k++) {
+        var x = wl[k].x - o[0], y = o[1] - wl[k].y;
+        px += Math.pow((lm[k].x - 0.5) * w - c[0], 2) + Math.pow((0.5 - lm[k].y) * h - c[1], 2);
+        m += x * x + y * y;
+        pts[3 * k] = x * 100; pts[3 * k + 1] = y * 100; pts[3 * k + 2] = (o[2] - wl[k].z) * 100;
+      }
+      if (!(px > 0) || !(m > 0)) continue;
+      var dist = clamp(focal * Math.sqrt(m / px) * 100, 10, 300);
+      out.push({ right: side.categoryName === 'Right', score: +side.score || 0, p: [c[0] / focal * dist, c[1] / focal * dist, -dist], pts: pts });
+    }
+    if (out.length === 2 && out[0].right === out[1].right) {
+      var weak = out[0].score < out[1].score ? out[0] : out[1];
+      weak.right = !weak.right;
+    }
+    return out;
+  }
+
+  // --- Tongue ----------------------------------------------------------------
+  //
+  // MediaPipe has no tongueOut, so it is read from the picture. With the tongue
+  // out, the tracker lays the lower lip's landmarks ON the tongue: going down
+  // from inside the open mouth to the lip, the colour does not change. With the
+  // tongue in, that line crosses teeth or the dark of the mouth, then a lip that
+  // is a different colour. Everything is a ratio between points of that line, so
+  // skin tone and the room's light cancel out. Needs an open mouth: a tongue tip
+  // between closed lips is not seen.
+
+  var TONGUE_CROP = 48;       // px, the mouth resampled upright; TONGUE_SPAN mouth widths
+  var TONGUE_SPAN = 1.7;
+  var TONGUE_OPEN = [0.26, 0.34];
+  // Logistic weights, fitted on photographs (docs/avatar-camera.md, Tongue).
+  var TONGUE_W = { bias: 1.58, y2: -2.01, y35: -1.62, c2: -2, c35: -1.35 };
+
+  // read(x, y) → [r, g, b] of the small area at a picture position (px).
+  function tongueFeatures(lm, w, h, read) {
+    function P(i) { return [lm[i].x * w, lm[i].y * h]; }
+    function mix(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; }
+    var up = P(13), low = P(14), lip = P(17), l = P(78), r = P(308);
+    var width = Math.hypot(r[0] - l[0], r[1] - l[1]) || 1;
+    var open = Math.hypot(up[0] - low[0], up[1] - low[1]) / width;
+    function tone(q) {
+      var c = read(q[0], q[1]);
+      return [Math.log(0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] + 6), Math.log((c[0] + 8) / (c[1] + 8))];
+    }
+    var ref = tone(mix(low, lip, 0.5)), a = tone(mix(low, up, 0.2)), b = tone(mix(low, up, 0.35));
+    function gap(t, i) { return Math.min(0.8, Math.abs(t[i] - ref[i])); }
+    return { open: open, y2: gap(a, 0), y35: gap(b, 0), c2: gap(a, 1), c35: gap(b, 1) };
+  }
+
+  function tongueFromFeatures(f) {
+    var gate = clamp01((f.open - TONGUE_OPEN[0]) / (TONGUE_OPEN[1] - TONGUE_OPEN[0]));
+    if (!gate) return 0;
+    var z = TONGUE_W.bias;
+    ['y2', 'y35', 'c2', 'c35'].forEach(function (k) { z += TONGUE_W[k] * f[k]; });
+    return gate / (1 + Math.exp(-z));
+  }
+
+  // One small crop per reading: the mouth, copied off the video once.
+  function createTongueReader() {
+    var c = document.createElement('canvas');
+    c.width = c.height = TONGUE_CROP;
+    var g = c.getContext('2d', { willReadFrequently: true });
+    function features(source, lm, w, h) {
+      var cx = (lm[13].x + lm[17].x) / 2 * w, cy = (lm[13].y + lm[17].y) / 2 * h;
+      var side = Math.hypot((lm[78].x - lm[308].x) * w, (lm[78].y - lm[308].y) * h) * TONGUE_SPAN;
+      if (!(side > 8)) return null;
+      g.fillStyle = '#000';
+      g.fillRect(0, 0, TONGUE_CROP, TONGUE_CROP);
+      g.drawImage(source, cx - side / 2, cy - side / 2, side, side, 0, 0, TONGUE_CROP, TONGUE_CROP);
+      var d = g.getImageData(0, 0, TONGUE_CROP, TONGUE_CROP).data;
+      return tongueFeatures(lm, w, h, function (x, y) {
+        var u = Math.round((x - cx) / side * TONGUE_CROP + TONGUE_CROP / 2), v = Math.round((y - cy) / side * TONGUE_CROP + TONGUE_CROP / 2);
+        var sum = [0, 0, 0], n = 0;
+        for (var j = v - 2; j <= v + 1; j++) for (var i = u - 2; i <= u + 1; i++) {
+          if (i < 0 || j < 0 || i >= TONGUE_CROP || j >= TONGUE_CROP) continue;
+          var at = (j * TONGUE_CROP + i) * 4;
+          sum[0] += d[at]; sum[1] += d[at + 1]; sum[2] += d[at + 2]; n++;
+        }
+        return n ? sum.map(function (s) { return s / n; }) : sum;
+      });
+    }
+    return {
+      features: features,
+      read: function (source, lm, w, h) {
+        try { var f = features(source, lm, w, h); return f ? tongueFromFeatures(f) : 0; } catch (e) { return 0; }
+      }
+    };
   }
 
   // MediaPipe's facial transformation matrix (4x4, column-major, camera space
@@ -161,6 +328,8 @@ var FaceAvatar = (function () {
   // --- Tracker -------------------------------------------------------------
 
   var MODEL_FILE = 'face_landmarker.task';
+  var HAND_MODEL_FILE = 'hand_landmarker.task';
+  var HANDS_EVERY = 2;       // ticks between two looks at a hand in view
   var SEND_HZ = 24;          // what a sender aims for
   var MIN_HZ = 10;           // what it steps down to when detection is slow
   var IDLE_EVERY = 6;        // with no face, send one frame in this many
@@ -169,10 +338,11 @@ var FaceAvatar = (function () {
     return (typeof VideoEffects !== 'undefined' && VideoEffects.loadVisionRuntime) ? VideoEffects : null;
   }
 
-  function modelUrl() {
+  function modelUrl(file) {
+    file = file || MODEL_FILE;
     var api = runtimeApi();
     var base = api && api.visionAssetBase ? api.visionAssetBase() : 'assets/seg/';
-    try { return new URL(base + MODEL_FILE, document.baseURI).href; } catch (e) { return base + MODEL_FILE; }
+    try { return new URL(base + file, document.baseURI).href; } catch (e) { return base + file; }
   }
 
   function isSupported() {
@@ -198,8 +368,23 @@ var FaceAvatar = (function () {
     return make('GPU').catch(function () { return make('CPU'); });
   }
 
-  // Watches `rawStream` and calls onFrame(encoded, frame) for every frame worth
-  // sending. Returns { ready: Promise, stop(), stats() }; `ready` rejects when
+  function createHandLandmarker(rt) {
+    if (!rt || !rt.HandLandmarker) return Promise.reject(new Error('HandLandmarker missing from the vision runtime'));
+    function make(delegate) {
+      return rt.HandLandmarker.createFromOptions(rt.fileset, {
+        baseOptions: { modelAssetPath: modelUrl(HAND_MODEL_FILE), delegate: delegate },
+        canvas: delegate === 'GPU' ? document.createElement('canvas') : undefined,
+        runningMode: 'VIDEO',
+        numHands: 2
+      });
+    }
+    return make('GPU').catch(function () { return make('CPU'); });
+  }
+
+  // Watches `rawStream` and calls onFrame(encoded, frame, encodedHands) for every
+  // frame worth sending; encodedHands is null with no hand in view. Hands and
+  // tongue follow their settings live, and neither can stop the face: a hand
+  // model that will not load is an avatar without hands. Returns { ready: Promise, stop(), stats() }; `ready` rejects when
   // the runtime or the model cannot be loaded, and the caller falls back.
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
@@ -208,7 +393,9 @@ var FaceAvatar = (function () {
     var seq = 0, tick = 0, lastTs = 0;
     var pose = { q: [0, 0, 0, 1], t: REST_T.slice() };
     var detectAvg = 0;
-    var stats = { frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
+    var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
+    var hands = [], handMisses = 0, tongue = 0, tongueReader = null;
+    var stats = { handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
 
     var video = document.createElement('video');
     video.muted = true;
@@ -219,6 +406,47 @@ var FaceAvatar = (function () {
     function schedule(delay) {
       if (stopped) return;
       timer = setTimeout(step, Math.max(0, delay));
+    }
+
+    function closeHands() {
+      if (handmarker) { try { handmarker.close(); } catch (e) { /* ignore */ } handmarker = null; }
+      hands = [];
+      handsAvg = handRuns = 0;
+      stats.handsMs = 0;
+    }
+
+    function syncHands() {
+      if (!readFlag(HANDS_KEY)) {
+        if (handsState !== 'off') { handsState = 'off'; closeHands(); }
+        return;
+      }
+      if (handsState !== 'off') return;
+      handsState = 'loading';
+      createHandLandmarker(runtime).then(function (lm) {
+        if (stopped || handsState !== 'loading' || handmarker) { try { lm.close(); } catch (e) { /* ignore */ } return; }
+        handmarker = lm;
+        handsState = 'on';
+      }).catch(function (e) {
+        if (handsState === 'loading') handsState = 'failed';
+        console.warn('[Avatar] hands unavailable:', e && e.message ? e.message : e);
+      });
+    }
+
+    // With a hand in view every HANDS_EVERY-th tick, else half as often: looking
+    // for a hand (the palm detector) costs more than following one.
+    // A device where one look costs much spaces them out: hands may lag, the
+    // face must not.
+    function handsEvery() { return clamp(Math.ceil(handsAvg / (1000 / hz * 0.35)), HANDS_EVERY, 12); }
+
+    function trackHands(ts) {
+      if (!handmarker || tick % (hands.length ? handsEvery() : handsEvery() * 2)) return;
+      var t0 = performance.now(), found = [];
+      try { found = handsFromResult(handmarker.detectForVideo(video, ts), video.videoWidth, video.videoHeight); } catch (e) { /* none */ }
+      // One missed look is a blur, not a hand put away.
+      if (found.length || ++handMisses > 1) { hands = found; handMisses = 0; }
+      var ms = performance.now() - t0;
+      if (handRuns++) handsAvg = handsAvg ? handsAvg * 0.9 + ms * 0.1 : ms;
+      stats.handsMs = handsAvg;
     }
 
     function step() {
@@ -238,7 +466,9 @@ var FaceAvatar = (function () {
       stats.detectMs = detectAvg;
       // Detection eating most of the frame budget is a device that cannot keep
       // up: step the rate down rather than starve the page.
-      if (detectAvg > interval * 0.6 && hz > MIN_HZ) { hz = Math.max(MIN_HZ, hz - 2); stats.hz = hz; }
+      syncHands();
+      trackHands(ts);
+      if (detectAvg + handsAvg / handsEvery() > interval * 0.6 && hz > MIN_HZ) { hz = Math.max(MIN_HZ, hz - 2); stats.hz = hz; }
 
       var blend = res && res.faceBlendshapes && res.faceBlendshapes[0];
       var present = !!(blend && blend.categories && blend.categories.length);
@@ -249,28 +479,37 @@ var FaceAvatar = (function () {
       }
       tick++;
       stats.ticks = tick;
+      var shapes = present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length);
+      if (present && readFlag(TONGUE_KEY)) {
+        if (!tongueReader) tongueReader = createTongueReader();
+        // Two or three frames to be believed, as many to go: no flicker.
+        tongue += (tongueReader.read(video, res.faceLandmarks[0], video.videoWidth, video.videoHeight) - tongue) * 0.45;
+        shapes[INDEX.tongueOut] = clamp01((tongue - 0.5) / 0.18);
+      } else tongue = 0;
       // With nobody in front of the camera a frame is only a sign of life: the
       // first one at once, then one in IDLE_EVERY.
-      if (present || tick === 1 || tick % IDLE_EVERY === 0) {
+      if (present || hands.length || tick === 1 || tick % IDLE_EVERY === 0) {
         seq = (seq + 1) & 0xffff;
         var frame = {
           seq: seq,
           present: present,
-          shapes: present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length),
+          shapes: shapes,
           q: pose.q,
           t: pose.t
         };
         var encoded = encodeFrame(frame);
         stats.frames++;
         stats.bytes += FRAME_BYTES;
-        try { onFrame(encoded, decodeFrame(encoded)); } catch (e) { /* a consumer's bug must not stop tracking */ }
+        var encodedHands = encodeHands(hands);
+        if (encodedHands) stats.handBytes += 1 + hands.length * HAND_BYTES;
+        try { onFrame(encoded, decodeFrame(encoded, encodedHands), encodedHands); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
-      schedule(interval - spent);
+      schedule(interval - (performance.now() - t0));
     }
 
     var api = runtimeApi();
     var ready = (api ? api.loadVisionRuntime() : Promise.reject(new Error('vision runtime unavailable')))
-      .then(createLandmarker)
+      .then(function (rt) { runtime = rt; return createLandmarker(rt); })
       .then(function (lm) {
         if (stopped) { try { lm.close(); } catch (e) { /* ignore */ } throw new Error('stopped'); }
         landmarker = lm;
@@ -287,6 +526,7 @@ var FaceAvatar = (function () {
         stopped = true;
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
+        closeHands();
         try { video.pause(); } catch (e) { /* ignore */ }
         video.srcObject = null;
       }
@@ -310,6 +550,9 @@ var FaceAvatar = (function () {
   var SMOOTH_MS = 45;        // time constant of the easing between frames
   var HEAD3D_MS = 30;        // 3d style: at most one draw per this (a 60 Hz page lands on 30 fps)
   var HEAD3D_IDLE_MS = 200;
+  var SMOOTH_HAND_MS = 60;
+  var HAND_HOLD_MS = 350;    // a hand unseen this long is put away
+  var HAND_ROOM_MS = 1500;   // the picture stays wide this long after the last one
 
   var PALETTES = {
     skin: ['#f2c9a8', '#e0ac85', '#c68863', '#a56b47', '#7d4f33', '#f6d7c3'],
@@ -424,13 +667,46 @@ var FaceAvatar = (function () {
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false;
-      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t }); } catch (e) { /* the cartoon */ }
+      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, hands: liveHands(), room: room }); } catch (e) { /* the cartoon */ }
       ctx.restore();
       if (!ok) { head3d.dispose(); head3d = null; }
       return ok;
     }
 
+    // Hands: one slot a side, eased like the face. `a` grows a hand in and out;
+    // `room` pulls the picture back while any is up, and lingers so that a
+    // waving hand does not pump the zoom.
+    var hands = [null, null], room = 0, handsAt = -1e9;
+
+    function pushHands(list) {
+      var now = performance.now();
+      list.forEach(function (h) {
+        var i = h.right ? 1 : 0, cur = hands[i];
+        if (!cur || cur.a < 0.02) hands[i] = { right: h.right, a: 0, p: h.p.slice(), pts: Float32Array.from(h.pts), to: h, at: now };
+        else { cur.to = h; cur.at = now; }
+        handsAt = now;
+      });
+    }
+
+    function easeHands(dt) {
+      var now = performance.now(), k = 1 - Math.exp(-dt / SMOOTH_HAND_MS);
+      for (var i = 0; i < 2; i++) {
+        var h = hands[i];
+        if (!h) continue;
+        var up = now - h.at < HAND_HOLD_MS;
+        h.a += ((up ? 1 : 0) - h.a) * (1 - Math.exp(-dt / 70));
+        if (!up && h.a < 0.02) { hands[i] = null; continue; }
+        for (var j = 0; j < 3; j++) h.p[j] += (h.to.p[j] - h.p[j]) * k;
+        for (var n = 0; n < h.pts.length; n++) h.pts[n] += (h.to.pts[n] - h.pts[n]) * k;
+      }
+      room += ((now - handsAt < HAND_ROOM_MS ? 1 : 0) - room) * (1 - Math.exp(-dt / 260));
+      if (room < 0.002) room = 0;
+    }
+
+    function liveHands() { return hands.filter(Boolean); }
+
     function moving() {
+      if (hands[0] || hands[1] || (room > 0 && room < 0.99)) return true;
       for (var i = 0; i < cur.shapes.length; i++) if (Math.abs(cur.shapes[i] - target.shapes[i]) > 0.002) return true;
       var tq = target.q, dot = 0;
       for (var k = 0; k < 4; k++) dot += cur.q[k] * tq[k];
@@ -646,6 +922,19 @@ var FaceAvatar = (function () {
         ctx.quadraticCurveTo(0, (cornerL + cornerR) * 0.15 - 0.05, xl, cornerL);
         ctx.stroke();
       }
+      // The tongue hangs over the lower lip.
+      var tongue = clamp01(S('tongueOut'));
+      if (tongue > 0.05) {
+        var ty = Math.min(-0.15, -open * 0.45), reach = (1.1 + open * 0.35) * tongue + open * 0.45, tw = halfW * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(-tw, ty);
+        ctx.bezierCurveTo(-tw * 1.1, ty - reach * 0.7, -tw * 0.8, ty - reach * 1.25, 0, ty - reach * 1.25);
+        ctx.bezierCurveTo(tw * 0.8, ty - reach * 1.25, tw * 1.1, ty - reach * 0.7, tw, ty);
+        ctx.closePath();
+        ctx.fillStyle = '#d9606a'; ctx.fill();
+        ctx.strokeStyle = '#a63c48'; ctx.lineWidth = 0.12; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, ty - 0.1); ctx.lineTo(0, ty - reach * 0.8); ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -702,10 +991,11 @@ var FaceAvatar = (function () {
     function drawCartoon() {
       // Distance → size, position → a gentle offset (the head stays in frame).
       var dist = clamp(-cur.t[2], 25, 120);
-      var s = (H / 30) * clamp(50 / dist, 0.65, 1.45);
+      var wide = 1 - 0.3 * room;
+      var s = (H / 30) * clamp(50 / dist, 0.65, 1.45) * wide;
       var view = {
         cx: W / 2 + clamp(cur.t[0] / dist, -0.4, 0.4) * W * 0.5,
-        cy: H * 0.46 - clamp(cur.t[1] / dist, -0.3, 0.3) * H * 0.4,
+        cy: H * (0.46 + 0.05 * room) - clamp(cur.t[1] / dist, -0.3, 0.3) * H * 0.4,
         s: s
       };
       var center = project(view, [0, 0, 0]);
@@ -720,9 +1010,10 @@ var FaceAvatar = (function () {
       ctx.fillRect(center[0] - RX * s * 0.42, center[1], RX * s * 0.84, top - center[1] + s * 2);
       ctx.fillStyle = pal.shirt;
       ctx.beginPath();
-      ctx.moveTo(bx - W * 0.42, H + 2);
-      ctx.bezierCurveTo(bx - W * 0.4, top + s * 1.5, bx - W * 0.18, top, bx, top + s * 0.6);
-      ctx.bezierCurveTo(bx + W * 0.18, top, bx + W * 0.4, top + s * 1.5, bx + W * 0.42, H + 2);
+      var sw = W * wide;
+      ctx.moveTo(bx - sw * 0.42, H + 2);
+      ctx.bezierCurveTo(bx - sw * 0.4, top + s * 1.5, bx - sw * 0.18, top, bx, top + s * 0.6);
+      ctx.bezierCurveTo(bx + sw * 0.18, top, bx + sw * 0.4, top + s * 1.5, bx + sw * 0.42, H + 2);
       ctx.closePath();
       ctx.fill();
 
@@ -751,6 +1042,60 @@ var FaceAvatar = (function () {
       drawEye(view, -1); drawEye(view, 1);
       drawNose(view);
       drawMouth(view);
+      liveHands().sort(function (a, b) { return a.p[2] - b.p[2]; }).forEach(function (h) { drawHand(view, h); });
+    }
+
+    // A cartoon hand: thick round strokes along the bones, a filled palm, a
+    // sleeve. It sits where the camera saw it relative to the head, at the size
+    // it had there: both are divided by its own distance.
+    function drawHand(view, h) {
+      var near = clamp(-cur.t[2], 25, 120) / clamp(-h.p[2], 12, 200);
+      var u = view.s * near * h.a;
+      var ox = view.cx + (h.p[0] * near - cur.t[0]) * view.s, oy = view.cy - (h.p[1] * near - cur.t[1]) * view.s;
+      function at(i) {
+        var x = ox + h.pts[3 * i] * u;
+        return [mirror ? W - x : x, oy - h.pts[3 * i + 1] * u, h.pts[3 * i + 2]];
+      }
+      var p = [];
+      for (var i = 0; i < HAND_POINTS; i++) p.push(at(i));
+      var wrist = p[0], mid = p[9];
+      var dx = wrist[0] - mid[0], dy = wrist[1] - mid[1], len = Math.hypot(dx, dy) || 1;
+      // The forearm runs on from the hand, and down toward its own shoulder.
+      var ax = dx / len + (h.right !== mirror ? -0.3 : 0.3), ay = dy / len + 0.7, al = Math.hypot(ax, ay) || 1;
+      var line = shade(pal.skin, -0.42);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.save();
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      function stroke(pts, width, color) {
+        ctx.strokeStyle = color; ctx.lineWidth = Math.max(0.5, width);
+        ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+        for (var k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+        ctx.stroke();
+      }
+      var elbow = [wrist[0] + ax / al * 30 * u, wrist[1] + ay / al * 30 * u];
+      var cuff = [wrist[0] + ax / al * 5 * u, wrist[1] + ay / al * 5 * u];
+      stroke([wrist, cuff], 5 * u, line); stroke([wrist, cuff], 4.4 * u, pal.skin);
+      stroke([cuff, elbow], 8.6 * u, shade(pal.shirt, -0.35)); stroke([cuff, elbow], 8 * u, pal.shirt);
+      function palm(grow, color) {
+        ctx.fillStyle = ctx.strokeStyle = color; ctx.lineWidth = (2.2 + grow) * u;
+        ctx.beginPath();
+        [0, 1, 5, 9, 13, 17].forEach(function (j, k) { if (k) ctx.lineTo(p[j][0], p[j][1]); else ctx.moveTo(p[j][0], p[j][1]); });
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+      // Far fingers first; those behind the palm go under it.
+      var palmZ = (p[0][2] + p[5][2] + p[17][2]) / 3, palmDone = false;
+      var fingers = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]].map(function (ids, k) {
+        return { pts: ids.map(function (j) { return p[j]; }), w: k === 0 ? 2.1 : k === 4 ? 1.6 : 1.9, z: (p[ids[2]][2] + p[ids[3]][2]) / 2 };
+      }).sort(function (a, b) { return a.z - b.z; });
+      function drawPalm() { palmDone = true; palm(0.6, line); palm(0, pal.skin); }
+      fingers.forEach(function (f) {
+        if (!palmDone && f.z > palmZ - 0.5) drawPalm();
+        stroke(f.pts, (f.w + 0.6) * u, line);
+        stroke(f.pts, f.w * u, pal.skin);
+        if (palmDone) stroke(f.pts.slice(0, 1).concat([[(f.pts[0][0] * 2 + p[0][0]) / 3, (f.pts[0][1] * 2 + p[0][1]) / 3]]), f.w * u, pal.skin);
+      });
+      if (!palmDone) drawPalm();
+      ctx.restore();
     }
 
     function drawCaption(text, alpha) {
@@ -782,6 +1127,7 @@ var FaceAvatar = (function () {
       cur.q = normalizeQuat([0, 1, 2, 3].map(function (j) { return cur.q[j] + (tq[j] * sgn - cur.q[j]) * k; }));
       for (var j = 0; j < 3; j++) cur.t[j] += (target.t[j] - cur.t[j]) * k;
       cur.present += ((target.present ? 1 : 0) - cur.present) * k;
+      easeHands(dt);
     }
 
     function loop(now) {
@@ -824,7 +1170,10 @@ var FaceAvatar = (function () {
           if (d === 0 || d > 0x8000) return false;
         }
         lastSeq = frame.seq;
-        target = { shapes: Float32Array.from(frame.shapes), q: normalizeQuat(frame.q), t: frame.t.slice(), present: !!frame.present };
+        // Hands but no face: a hand is in front of it. The face stays as it was.
+        var seen = frame.hands || [], hidden = !frame.present && seen.length > 0 && target.present;
+        target = { shapes: hidden ? target.shapes : Float32Array.from(frame.shapes), q: normalizeQuat(frame.q), t: frame.t.slice(), present: !!frame.present || hidden };
+        pushHands(seen);
         lastAt = performance.now();
         frames++;
         return true;
@@ -836,6 +1185,7 @@ var FaceAvatar = (function () {
       // Test hooks: jump straight to the target and draw, with no animation frame.
       _settle: function () { ease(1e6); draw(); },
       _state: function () { return cur; },
+      _hands: function () { return { hands: liveHands(), room: room }; },
       destroy: function () {
         destroyed = true;
         _styled.delete(applyStyle);
@@ -862,9 +1212,9 @@ var FaceAvatar = (function () {
     renderer.setCaption(opts.loadingText || 'Loading your avatar…');
     var stopped = false;
     // Through the public object, so a test (or a future tracker) can stand in.
-    var tracker = api.startTracker(rawStream, function (encoded, frame) {
+    var tracker = api.startTracker(rawStream, function (encoded, frame, encodedHands) {
       renderer.push(frame);
-      if (opts.onFrame) opts.onFrame(encoded, frame);
+      if (opts.onFrame) opts.onFrame(encoded, frame, encodedHands);
     });
     var ready = tracker.ready.then(function () {
       if (!stopped) renderer.setCaption(opts.searchingText || 'Looking for your face…');
@@ -896,10 +1246,34 @@ var FaceAvatar = (function () {
 
   var MODE_KEY = 'avatar-mode';
   var STYLE_KEY = 'avatar-style';
+  // What YOUR avatar shows besides the face, off by default. Read by the tracker
+  // on every tick, so a change (in either window) needs nothing else.
+  var HANDS_KEY = 'avatar-hands';     // '1': a second model, 7.8 MB, follows your hands
+  var TONGUE_KEY = 'avatar-tongue';   // '1': the tongue, read from the picture
   var _onMode = null;
 
   function readMode() {
     try { return localStorage.getItem(MODE_KEY) === '1'; } catch (e) { return false; }
+  }
+
+  function readFlag(key) {
+    try { return localStorage.getItem(key) === '1'; } catch (e) { return false; }
+  }
+
+  function renderFlagToggle(el, key, opts, label) {
+    opts = opts || {};
+    if (!el || typeof VideoEffects === 'undefined' || !VideoEffects.renderToggle) return null;
+    var toggle = VideoEffects.renderToggle(el, {
+      id: opts.id,
+      label: opts.label || label,
+      title: opts.title,
+      read: function () { return readFlag(key); },
+      apply: function (on) {
+        try { if (on) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch (e) { /* private mode */ }
+      }
+    });
+    window.addEventListener('storage', function (e) { if (e.key === key || e.key === null) toggle.sync(); });
+    return toggle;
   }
 
   function writeMode(on) {
@@ -991,6 +1365,17 @@ var FaceAvatar = (function () {
     readStyle: readStyle,
     setStyle: setStyle,
     renderStyleToggle: renderStyleToggle,
+    HANDS_KEY: HANDS_KEY,
+    TONGUE_KEY: TONGUE_KEY,
+    renderHandsToggle: function (el, opts) { return renderFlagToggle(el, HANDS_KEY, opts, 'Show my hands'); },
+    renderTongueToggle: function (el, opts) { return renderFlagToggle(el, TONGUE_KEY, opts, 'Show my tongue'); },
+    HAND_MODEL_FILE: HAND_MODEL_FILE,
+    encodeHands: encodeHands,
+    decodeHands: decodeHands,
+    handsFromResult: handsFromResult,
+    tongueFeatures: tongueFeatures,
+    tongueFromFeatures: tongueFromFeatures,
+    createTongueReader: createTongueReader,
     readMode: readMode,
     writeMode: writeMode,
     setMode: setMode,

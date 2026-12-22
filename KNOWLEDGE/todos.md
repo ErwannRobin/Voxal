@@ -13,6 +13,7 @@ Opt-in (Settings → Video → Avatar camera, or `?avatar=1`): blendshapes + hea
 - [ ] Delta/entropy-code the frame; most blendshapes sit near zero.
 - [ ] Switch mode mid-call without a camera restart (peers see the tile drop today).
 - [ ] Decide on the 3D GNM head (Settings → Video → 3D avatars, off by default) against the cartoon: look, and CPU per head on a phone. If not kept: remove the switch, `src/avatar/`, `src/assets/avatar/`, `scripts/gnm-*`.
+- [ ] Hands and tongue (Settings → Video → *Show my hands* / *Show my tongue*, off by default): try on a real person and a phone. Hands: cost of the second model, shaking, crossed hands. Tongue: false alarms with a wide-open mouth; remove it if it is not good enough.
 - [ ] A personal avatar sent once (a GNM identity, a chosen character) instead of the generic head.
   - Face shape from MediaPipe's landmarks: measured on synthetic people, **no-go as is** (`docs/avatar-likeness.md`). Open: the owner's real-face check with `make likeness-test`, GNM's `edge_xxs` landmark model, or shape/colours/hair chosen by hand.
   - Finer skin, hair, eyes and shadows for the 3D head: prototype behind `?avatar=3d&shading=fine`. Open: the cost on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`), then on by default or not; hair outline, seam of the long style.

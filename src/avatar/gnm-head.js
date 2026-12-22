@@ -17,11 +17,13 @@
 // additions, where 64 dense targets would be a texture of tens of megabytes.
 import * as THREE from '../assets/three/three.min.js';
 import { fineMaterials, lidEdges } from './gnm-shading.js';
+import { createHands, loadHand } from './hands.js';
 
 const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, CLOTH = 11;
 const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
 const HAIR_LONG = 3;    // the style that also wears the 'curtain' group
 const HAIR_STYLES = 4;
+const TONGUE_UP = 0.011, TONGUE_DROOP = 0.004, TONGUE_REACH = 0.006;   // metres
 const EYE_COLORS = ['#6b4a2f', '#3f2a1c', '#4f7596', '#5f7f55', '#7d6a3f', '#5b6b78'];
 
 // ARKit blendshape (what the tracker reports and the wire carries) → GNM's
@@ -218,6 +220,11 @@ export async function createHead(opts) {
   };
   const color = new Uint8Array(n * 3);
   const c = new THREE.Color();
+  // The tongue's vertices, each with how near the tip it is (0-1).
+  const tongue = [];
+  for (let i = 0; i < n; i++) if (a.cls[i] === TONGUE) tongue.push(i);
+  const zs = tongue.map((i) => base[i * 3 + 2]), z0 = Math.min(...zs), z1 = Math.max(...zs);
+  const tip = zs.map((z) => (z - z0) / (z1 - z0));
   for (let i = 0; i < n; i++) {
     const k = a.cls[i], ao = a.ao[i] / 255;
     if (k === SKIN) c.copy(skin).lerp(flush, a.blush[i] / 255).lerp(lip, a.aux[i] / 255);
@@ -239,7 +246,8 @@ export async function createHead(opts) {
   const norAttr = new THREE.BufferAttribute(nor, 3).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('position', posAttr);
   geo.setAttribute('normal', norAttr);
-  geo.setAttribute('color', new THREE.BufferAttribute(color, 3, true));
+  const colAttr = new THREE.BufferAttribute(color, 3, true);
+  geo.setAttribute('color', colAttr);
   geo.setIndex(new THREE.BufferAttribute(a.index, 1));
   const materials = {
     skin: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.52, sheen: 0.35, sheenRoughness: 0.5, sheenColor: flush }),
@@ -281,6 +289,21 @@ export async function createHead(opts) {
 
   const nudge = (name, w) => { const s = m.shapeByName.get(name); weights.set(s, (weights.get(s) || 0) + w); };
 
+  // The baked shade of the tongue is that of a shut mouth: out in the light, it
+  // has its own colour.
+  let litTongue = 0;
+  function lightTongue(out) {
+    if (Math.abs(out - litTongue) < 0.02) return;
+    litTongue = out;
+    const pink = col('#c9626c');
+    tongue.forEach((i, j) => {
+      const ao = a.ao[i] / 255, k = out * Math.min(1, tip[j] * 1.6);
+      c.copy(flat[TONGUE]).lerp(pink, k);
+      [0.75, 1.15, 1.2].forEach((e2, x) => { color[i * 3 + x] = 255 * Math.min(1, [c.r, c.g, c.b][x] * (ao ** e2 * (1 - k) + 0.95 * k)); });
+    });
+    colAttr.needsUpdate = true;
+  }
+
   function deform(st) {
     weights.clear();
     for (let i = 0; i < targets.length; i++) {
@@ -294,6 +317,9 @@ export async function createHead(opts) {
       nudge('upper_lid_raiser' + l, 0.45 * (1 - Math.min(1, st.shape('eyeBlink' + side) * 1.5)));
       nudge('lip_corner_puller' + l, 0.1 * (1 - Math.min(1, st.shape('mouthFrown' + side) * 3)));
     }
+    // A tongue needs the lips apart, whatever the jaw was measured at.
+    const out = st.shape('tongueOut') || 0;
+    if (out > 0.01) nudge('jaw_drop', Math.max(0, 0.45 * Math.min(1, out * 2) - (st.shape('jawOpen') || 0)));
     pos.set(base);
     for (const [s, w0] of weights) {
       const k = Math.min(1, w0) * s[3];
@@ -302,6 +328,17 @@ export async function createHead(opts) {
         pos[p] += a.shapeDelta[d] * k; pos[p + 1] += a.shapeDelta[d + 1] * k; pos[p + 2] += a.shapeDelta[d + 2] * k;
       }
     }
+    if (out > 0.01) {
+      // The baked file sets the tongue back and down so that it does not hide
+      // the teeth; coming out it must clear them and the lip, and hangs a little.
+      const o = Math.min(1, out * 2);   // clear of the lip before it is far out
+      tongue.forEach((i, j) => {
+        const f = tip[j];
+        pos[i * 3 + 1] += o * (TONGUE_UP - TONGUE_DROOP * f * f * f);
+        pos[i * 3 + 2] += o * (0.009 + TONGUE_REACH * f);
+      });
+    }
+    lightTongue(Math.min(1, out));
     // Eyes turn in their sockets, then the head turns on the neck.
     const S = st.shape;
     const eyes = [1, 2].map((k) => {
@@ -344,11 +381,37 @@ export async function createHead(opts) {
     norAttr.needsUpdate = true;
   }
 
+  // --- Hands: made the first time this avatar shows one ---
+  let hands = null, handsAsked = false;
+  // The point the tracker's head translation speaks of: between the eyes and
+  // a little under them (the origin of MediaPipe's canonical face).
+  const anchor = joints[2].map((x, i) => (x + joints[3][i]) / 2);
+  anchor[1] -= 0.027;
+  const eye = new THREE.Vector3();
+
+  function placeHands(st, s, dist) {
+    if (hands) hands.root.visible = false;
+    if (!st.hands || !st.hands.length) return;
+    if (!hands) {
+      if (!handsAsked) {
+        handsAsked = true;
+        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin, flush, shirt, shadows: !!fine }); })
+          .catch((err) => console.warn('[Avatar] 3D hands unavailable:', err && err.message ? err.message : err));
+      }
+      return;
+    }
+    // Where that point is drawn, the head having turned on its neck.
+    v.set(...anchor).sub(eye.set(...joints[1])).applyQuaternion(qh).add(eye).multiplyScalar(s).add(root.position);
+    hands.place(st.hands, { head: v, t: st.t, dist, scale: s, camera: mine.camera.position });
+    hands.root.visible = true;
+  }
+
   let disposed = false;
   return {
     look,
     deform,
-    // st: { shapes, shape(name), q, t (cm, camera space) }. False = nothing was
+    // st: { shapes, shape(name), q, t (cm, camera space), hands: [{ right, a, p,
+    // pts }] (see FaceAvatar), room: 0-1, how far the picture opens }. False = nothing was
     // drawn (the context is gone): the caller falls back.
     draw(ctx, w, h, st) {
       if (disposed || mine.lost || mine !== stage) return false;
@@ -362,16 +425,24 @@ export async function createHead(opts) {
       root.scale.setScalar(s);
       root.position.set(lim(st.t[0] / dist, 0.4) * 0.2, lim(st.t[1] / dist, 0.3) * 0.12 - 0.272 * s, 0);
       camera.aspect = w / h;
-      camera.position.set(0, 0.02, 1.0);
-      camera.lookAt(v.set(0, 0, 0));
+      // With a hand up the picture opens, upward and to the sides: the shoulders
+      // stay near its lower edge.
+      const half = Math.tan(10.5 * Math.PI / 180), open = 1 + 0.35 * (st.room || 0);
+      const lift = half * (open - 1) * 0.85;
+      camera.fov = Math.atan(half * open) * 360 / Math.PI;
+      camera.position.set(0, 0.02 + lift, 1.0);
+      camera.lookAt(v.set(0, lift, 0));
       camera.updateProjectionMatrix();
       // The light follows the head, so the shadow map is spent on it alone.
       key.castShadow = !!fine;
       key.target.position.set(root.position.x, root.position.y + 0.29 * s, 0.03);
       key.position.copy(KEY_DIR).setLength(0.6).add(key.target.position);
+      placeHands(st, s, dist);
       scene.add(root);
+      if (hands) scene.add(hands.root);
       renderer.render(scene, camera);
       scene.remove(root);
+      if (hands) scene.remove(hands.root);
       ctx.drawImage(canvas, 0, 0, w, h);
       return true;
     },
@@ -379,6 +450,7 @@ export async function createHead(opts) {
       if (disposed) return;
       disposed = true;
       geo.dispose();
+      if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
       if (--heads === 0) releaseStage();
     },
