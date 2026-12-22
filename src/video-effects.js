@@ -1811,6 +1811,7 @@ var VideoEffects = (function () {
         ImageSegmenter: r[0].ImageSegmenter,
         // The avatar camera (face-avatar.js) shares this runtime.
         FaceLandmarker: r[0].FaceLandmarker,
+        HandLandmarker: r[0].HandLandmarker,
         fileset: { wasmLoaderPath: versioned(base + WASM_LOADER), wasmBinaryPath: r[1] }
       };
     }, function (err) {

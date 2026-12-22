@@ -653,3 +653,254 @@ test.describe('3D head', () => {
     expect(await page.evaluate(() => FaceAvatar.readStyle())).toBe('cartoon');
   });
 });
+
+// Hands and tongue (docs/avatar-camera.md). A flat, open hand as MediaPipe would
+// report it: 21 points in cm, x right, y up, palm to the camera.
+function handJs() {
+  return `(function (right, p) {
+    var flat = [[0, -8], [-3.4, -6], [-5.6, -3.6], [-7.2, -1.4], [-8.6, 0.6], [-2.8, 0], [-3.4, 3.6], [-3.7, 5.8], [-3.9, 7.8],
+      [-0.6, 0.4], [-0.7, 4.5], [-0.7, 7], [-0.7, 9.2], [1.5, 0], [1.9, 3.8], [2.1, 6.2], [2.2, 8.2], [3.4, -0.9], [4.4, 1.9], [4.9, 3.7], [5.3, 5.4]];
+    var c = [0, 0], pts = [];
+    flat.forEach(function (q) { c[0] += q[0] / 21; c[1] += q[1] / 21; });
+    flat.forEach(function (q) { pts.push((q[0] - c[0]) * (right ? -1 : 1), q[1] - c[1], 0); });
+    return { right: right, p: p, pts: pts };
+  })`;
+}
+
+test.describe('hands', () => {
+  test('survive the wire; anything malformed is no hands, and the face frame is untouched', async ({ page }) => {
+    const out = await page.evaluate(([mk, hk]) => {
+      const make = eval(mk), hand = eval(hk);
+      const L = hand(false, [14.2, -6.1, -41.5]), R = hand(true, [-13, 2, -38]);
+      const f = FaceAvatar.encodeFrame(make(1, {})), one = FaceAvatar.encodeHands([L]), two = FaceAvatar.encodeHands([L, R]);
+      const dec = FaceAvatar.decodeFrame(f, two).hands;
+      const n = (h) => FaceAvatar.decodeFrame(f, h).hands.length;
+      return {
+        face: f.length, chars: [one.length, two.length], allowed: AVATAR_HANDS_CHARS, none: FaceAvatar.encodeHands([]),
+        right: dec.map((h) => h.right), p: dec[0].p,
+        off: Math.max(...dec[0].pts.map((v, i) => Math.abs(v - L.pts[i]))),
+        bad: [undefined, null, 7, {}, '', 'A'.repeat(96), '!'.repeat(188), one.slice(4), two + 'AAAA'].map(n),
+        twins: n(FaceAvatar.encodeHands([L, L])),
+      };
+    }, [frameJs(), handJs()]);
+    expect(out.face).toBe(96);
+    expect(out.chars).toEqual(out.allowed);
+    expect(out.none).toBeNull();
+    expect(out.right).toEqual([false, true]);
+    [14.2, -6.1, -41.5].forEach((v, i) => expect(out.p[i]).toBeCloseTo(v, 1));
+    expect(out.off).toBeLessThanOrEqual(0.051);
+    expect(out.bad).toEqual(new Array(9).fill(0));
+    expect(out.twins).toBe(1);
+  });
+
+  test('handsFromResult puts a hand back where the camera saw it, one a side', async ({ page }) => {
+    const out = await page.evaluate((hk) => {
+      const hand = eval(hk), W = 640, H = 480, focal = H / 2 / Math.tan(63 * Math.PI / 360);
+      // What the landmarker would say of a hand at `p`.
+      const see = (h) => {
+        const lm = [], wl = [];
+        for (let i = 0; i < 21; i++) {
+          const x = h.pts[3 * i], y = h.pts[3 * i + 1], k = focal / -h.p[2];
+          lm.push({ x: 0.5 + (h.p[0] + x) * k / W, y: 0.5 - (h.p[1] + y) * k / H, z: 0 });
+          wl.push({ x: x / 100 + 0.01, y: -y / 100, z: 0 });
+        }
+        return [lm, wl];
+      };
+      const a = see(hand(true, [-12, 5, -40])), b = see(hand(false, [15, -3, -60]));
+      const run = (sa, sb) => FaceAvatar.handsFromResult({ landmarks: [a[0], b[0]], worldLandmarks: [a[1], b[1]],
+        handedness: [[{ categoryName: sa, score: 0.9 }], [{ categoryName: sb, score: 0.6 }]] }, W, H);
+      return { p: run('Right', 'Left').map((h) => h.p), sides: run('Right', 'Left').map((h) => h.right),
+        same: run('Right', 'Right').map((h) => h.right), empty: [FaceAvatar.handsFromResult(null, W, H), FaceAvatar.handsFromResult({ landmarks: [[]] }, W, H)] };
+    }, handJs());
+    [[-12, 5, -40], [15, -3, -60]].forEach((p, i) => p.forEach((v, k) => expect(out.p[i][k]).toBeCloseTo(v, 1)));
+    expect(out.sides).toEqual([true, false]);
+    expect(out.same).toEqual([true, false]);
+    expect(out.empty).toEqual([[], []]);
+  });
+
+  for (const style of ['cartoon', '3d']) {
+    test(`${style}: each hand is drawn on its own side, and put away once unseen`, async ({ page }) => {
+      const out = await page.evaluate(async ([mk, hk, style]) => {
+        const make = eval(mk), hand = eval(hk), W = 320, H = 240;
+        if (style === '3d') await (await import('/avatar/hands.js')).loadHand();
+        const r = FaceAvatar.createRenderer({ seed: 'peer-b', style, width: W, height: H });
+        await r.ready3d();
+        const g = r.canvas.getContext('2d');
+        const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+        let seq = 0;
+        const snap = async (hands) => {
+          // Twice: the 3D hand is built a promise after it is first asked for. A
+          // new frame each time, as in a call: a first draw in software outlasts
+          // the time an unseen hand is kept.
+          for (let k = 0; k < 2; k++) {
+            r.push(FaceAvatar.decodeFrame(FaceAvatar.encodeFrame(make(++seq, {})), FaceAvatar.encodeHands(hands)));
+            r._settle();
+            await wait(20);
+          }
+          return g.getImageData(0, 0, W, H).data;
+        };
+        const diff = (a, b) => {
+          let n = 0, sx = 0;
+          for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) { n++; sx += (i / 4) % W; }
+          return { n, x: n ? sx / n : 0 };
+        };
+        const L = hand(false, [17, -4, -45]), R = hand(true, [-17, -4, -45]);
+        const both = await snap([L, R]);
+        await snap([R]); await wait(420);
+        const right = await snap([R]);
+        const sides = r._hands().hands.map((h) => h.right);
+        await wait(420);
+        const none = await snap([]);
+        const res = { leftHand: diff(both, right), rightHand: diff(right, none), sides, is3d: r.is3d(), left: r._hands().hands.length };
+        r.destroy();
+        return res;
+      }, [frameJs(), handJs(), style]);
+      expect(out.is3d).toBe(style === '3d');
+      expect(out.sides).toEqual([true]);
+      expect(out.left).toBe(0);
+      expect(out.leftHand.n).toBeGreaterThan(300);
+      expect(out.leftHand.x).toBeGreaterThan(200);     // unmirrored: the subject's left is on the right
+      expect(out.rightHand.n).toBeGreaterThan(300);
+      expect(out.rightHand.x).toBeLessThan(120);
+    });
+  }
+
+  test('a hand in front of the face does not blank the face', async ({ page }) => {
+    const out = await page.evaluate(([mk, hk]) => {
+      const make = eval(mk), hand = eval(hk), jaw = FaceAvatar.BLENDSHAPES.indexOf('jawOpen');
+      const r = FaceAvatar.createRenderer({ seed: 'p', style: 'cartoon', width: 64, height: 48 });
+      r.push(make(1, { jawOpen: 0.5 })); r._settle();
+      r.push(Object.assign(make(2, {}, null, null, false), { hands: [hand(true, [0, 0, -40])] })); r._settle();
+      const covered = [r._state().present, r._state().shapes[jaw]];
+      r.push(make(3, {}, null, null, false)); r._settle();
+      const gone = r._state().present;
+      r.destroy();
+      return { covered, gone };
+    }, [frameJs(), handJs()]);
+    expect(out.covered).toEqual([1, 0.5]);
+    expect(out.gone).toBe(0);
+  });
+
+  test('the host relays hands beside the frame, and drops malformed ones alone', async ({ page }) => {
+    await seedRoom(page, { selfId: 'host', isHost: true, connections: [{ id: 'a' }, { id: 'b' }] });
+    const out = await page.evaluate(([mk, hk]) => {
+      const make = eval(mk), hand = eval(hk), sent = [];
+      connections.get('b').data.send = (m) => sent.push(m);
+      const h = FaceAvatar.encodeHands([hand(true, [-15, 0, -45])]);
+      relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(1, {})), h);
+      relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(2, {})), 'x'.repeat(5000));
+      relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(3, {})));
+      const seen = _avatarReceivers.get('a').renderer._hands().hands.length;
+      sendAvatarFrame('f', h); sendAvatarFrame('f', null);
+      return { keys: sent.map((m) => Object.keys(m).sort().join()), same: sent[0].h === h, seen };
+    }, [frameJs(), handJs()]);
+    expect(out.keys).toEqual(['f,h,peerId,type', 'f,peerId,type', 'f,peerId,type', 'f,h,peerId,type', 'f,peerId,type']);
+    expect(out.same).toBe(true);
+    expect(out.seen).toBe(1);
+  });
+
+  // Closing the loop, as the head was checked: our own 3D hands, shown to the
+  // real Hand Landmarker.
+  test('drawn 3D hands are read back by the real tracker, on the right sides', async ({ page }) => {
+    const served = await page.evaluate(async () => {
+      const ok = async (u) => (await fetch(u, { method: 'HEAD' })).ok;
+      return (await ok('assets/seg/vision_bundle.mjs')) && (await ok('assets/seg/hand_landmarker.task'));
+    });
+    test.skip(!served, 'vision runtime or Hand Landmarker model not staged');
+    test.setTimeout(90_000);
+    const out = await page.evaluate(async ([mk, hk]) => {
+      const make = eval(mk), hand = eval(hk);
+      await (await import('/avatar/hands.js')).loadHand();
+      const r = FaceAvatar.createRenderer({ seed: 'aaa', style: '3d', width: 640, height: 480 });
+      await r.ready3d();
+      for (let seq = 1; seq < 3; seq++) {
+        r.push(Object.assign(make(seq, {}), { hands: [hand(false, [17, -2, -45]), hand(true, [-17, -2, -45])] }));
+        r._settle();
+        await new Promise((ok) => setTimeout(ok, 50));
+      }
+      // Kept now: the hands are put away while the model loads.
+      const shot = document.createElement('canvas');
+      shot.width = 640; shot.height = 480;
+      shot.getContext('2d').drawImage(r.canvas, 0, 0);
+      const rt = await VideoEffects.loadVisionRuntime();
+      const lm = await rt.HandLandmarker.createFromOptions(rt.fileset, { baseOptions: { modelAssetPath: FaceAvatar.modelUrl(FaceAvatar.HAND_MODEL_FILE), delegate: 'CPU' }, runningMode: 'IMAGE', numHands: 2 });
+      const seen = FaceAvatar.handsFromResult(lm.detect(shot), 640, 480);
+      lm.close(); r.destroy();
+      return seen.map((h) => ({ right: h.right, x: h.p[0], up: h.pts[12 * 3 + 1] - h.pts[1] })).sort((a, b) => a.x - b.x);
+    }, [frameJs(), handJs()]);
+    expect(out.map((h) => h.right)).toEqual([true, false]);
+    out.forEach((h) => expect(h.up).toBeGreaterThan(8));     // middle fingertip well above the wrist
+  });
+});
+
+test.describe('tongue', () => {
+  test('is read from an open mouth whose colour runs on over the lip', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 200; c.height = 200;
+      const g = c.getContext('2d'), reader = FaceAvatar.createTongueReader();
+      // A mouth: corners 60 apart, `open` px between the lips, skin around.
+      const read = (open, skin, lip, inside, tongue) => {
+        const box = (color, x, y, w, h) => { g.fillStyle = color; g.fillRect(x, y, w, h); };
+        box(skin, 0, 0, 200, 200);
+        box(lip, 65, 72, 70, 28 + open); box(inside, 72, 80, 56, open);
+        if (tongue) box(tongue, 80, 84, 40, open + 30);
+        const lm = [];
+        const put = (i, x, y) => { lm[i] = { x: x / 200, y: y / 200 }; };
+        put(13, 100, 80); put(14, 100, 80 + open); put(17, 100, 98 + open); put(78, 70, 85); put(308, 130, 85);
+        return +reader.read(c, lm, 200, 200).toFixed(2);
+      };
+      const skins = ['#e8b890', '#6b4028'], lips = ['#b8605c', '#5a2a28'], tongues = ['#d8848a', '#a85560'];
+      return skins.map((s, i) => ({
+        out: read(34, s, lips[i], '#2a0c0c', tongues[i]),
+        dark: read(34, s, lips[i], '#2a0c0c', null),
+        teeth: read(24, s, lips[i], '#f0ead8', null),
+        shut: read(2, s, lips[i], lips[i], null),
+      }));
+    });
+    for (const o of out) {
+      expect(o.out).toBeGreaterThan(0.7);
+      expect(o.dark).toBeLessThan(0.4);
+      expect(o.teeth).toBeLessThan(0.4);
+      expect(o.shut).toBe(0);
+    }
+  });
+
+  for (const style of ['cartoon', '3d']) {
+    test(`${style}: comes out over the lower lip`, async ({ page }) => {
+      const out = await page.evaluate(async ([mk, style]) => {
+        const make = eval(mk);
+        const r = FaceAvatar.createRenderer({ seed: 'peer-b', style, width: 320, height: 240 });
+        await r.ready3d();
+        const g = r.canvas.getContext('2d');
+        // Pixels clearly redder than any skin or lip here.
+        const red = (seq, named) => {
+          r.push(make(seq, named)); r._settle();
+          const d = g.getImageData(100, 110, 120, 90).data;
+          let n = 0;
+          for (let i = 0; i < d.length; i += 4) if (d[i] > 130 && d[i] > d[i + 1] * 1.9 && d[i + 2] > d[i + 1]) n++;
+          return n;
+        };
+        const res = [red(1, { jawOpen: 0.4 }), red(2, { jawOpen: 0.4, tongueOut: 1 })];
+        r.destroy();
+        return res;
+      }, [frameJs(), style]);
+      expect(out[1]).toBeGreaterThan(out[0] + 60);
+    });
+  }
+});
+
+test('hands and tongue are off by default, with a switch each in both windows', async ({ page }) => {
+  for (const url of ['/', '/settings.html']) {
+    await page.goto(url);
+    const out = await page.evaluate(() => ['hands', 'tongue'].map((k) => {
+      const btn = document.getElementById('btn-avatar-' + k), key = 'avatar-' + k;
+      const before = [btn.getAttribute('aria-checked'), localStorage.getItem(key)];
+      btn.click();
+      const on = localStorage.getItem(key);
+      btn.click();
+      return [...before, on, localStorage.getItem(key)];
+    }));
+    expect(out).toEqual([['false', null, '1', null], ['false', null, '1', null]]);
+  }
+});
