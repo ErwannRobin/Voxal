@@ -419,7 +419,7 @@ test.describe('Settings → Video → Avatar camera', () => {
       chips.find((c) => c.dataset.avatar === 'wire').click();
       return { ids: chips.map((c) => c.dataset.avatar), before, after: chosen(), mode: localStorage.getItem('avatar-mode'), style: localStorage.getItem('avatar-style') };
     });
-    expect(out).toEqual({ ids: ['off', 'cartoon', 'me', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
+    expect(out).toEqual({ ids: ['off', 'me', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire', 'pixel'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
   });
 
   test('Preview shows your avatar outside a call', async ({ page }) => {
@@ -571,11 +571,11 @@ test.describe('avatar picker in the room', () => {
 
   test('the arrow keys move without choosing, so none lands on your picture by accident', async ({ page }) => {
     await roomWithCamera(page);
-    await page.evaluate(async () => { FaceAvatar.choose('cartoon'); await _idle(); });
+    await page.evaluate(async () => { FaceAvatar.choose('me'); await _idle(); });
     await page.click(BTN);
     await page.keyboard.press('ArrowLeft');
     await expect(page.locator('#avatar-popover [data-avatar="off"]')).toBeFocused();
-    expect(await page.evaluate(() => FaceAvatar.readChoice())).toBe('cartoon');
+    expect(await page.evaluate(() => FaceAvatar.readChoice())).toBe('me');
     await page.keyboard.press('Enter');
     // …and that Enter is not the room's, which opens the microphone.
     expect(await page.evaluate(() => [FaceAvatar.readChoice(), freeHandMode])).toEqual(['off', false]);
@@ -822,15 +822,15 @@ test.describe('3D head', () => {
       const track = r.stream.getVideoTracks()[0];
       const state = async () => { await r.ready3d(); return [r.style(), r.is3d(), fixed.is3d()]; };
       const seen = [await state()];
-      for (const id of ['blue', 'wire', 'cartoon']) { FaceAvatar.choose(id); seen.push(await state()); }
-      FaceAvatar.choose('face1'); FaceAvatar.choose('cartoon');   // off again before the head has loaded
+      for (const id of ['blue', 'wire', 'pixel']) { FaceAvatar.choose(id); seen.push(await state()); }
+      FaceAvatar.choose('face1'); FaceAvatar.choose('pixel');   // off again before the head has loaded
       await new Promise((res) => setTimeout(res, 300));
       seen.push(await state());
       const live = track.readyState;
       r.destroy(); fixed.destroy();
       return { seen, live };
     });
-    expect(out.seen).toEqual([['cartoon', false, false], ['blue', true, false], ['wire', true, false], ['cartoon', false, false], ['cartoon', false, false]]);
+    expect(out.seen).toEqual([['3d', true, false], ['blue', true, false], ['wire', true, false], ['pixel', false, false], ['pixel', false, false]]);
     expect(out.live).toBe('live');         // no camera restart, no new track
   });
 
@@ -851,7 +851,8 @@ test.describe('3D head', () => {
       const make = eval(mk);
       const res = {};
       const shots = [];
-      for (const a of FaceAvatar.AVATARS) {
+      // The pixelated face is no drawn head: see 'head over the picture'.
+      for (const a of FaceAvatar.AVATARS.filter((v) => !v.pixel)) {
         const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: a.id, width: 320, height: 240 });
         if (a.own) r.setTraits(somebody);
         const three = await r.ready3d();
@@ -886,15 +887,15 @@ test.describe('3D head', () => {
     expect(out.wire.bright).toBeLessThan(0.75);
   });
 
-  test('is opt-in: the cartoon by default, 3d by key or by ?avatar=3d', async ({ page }) => {
-    expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['cartoon', false]);
-    await page.evaluate(() => localStorage.setItem(FaceAvatar.STYLE_KEY, '3d'));
+  test('is opt-in: a 3D face by default, also for a stored cartoon or by ?avatar=3d', async ({ page }) => {
+    expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['3d', false]);
+    await page.evaluate(() => localStorage.setItem(FaceAvatar.STYLE_KEY, 'cartoon'));
     expect(await page.evaluate(() => FaceAvatar.readStyle())).toBe('3d');
     await page.evaluate(() => localStorage.removeItem(FaceAvatar.STYLE_KEY));
     await page.goto('/?avatar=3d');
     expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['3d', true]);
     // A pick wins over the URL, "no avatar" included.
-    expect(await page.evaluate(() => { FaceAvatar.choose('cartoon'); return [FaceAvatar.readStyle(), avatarModeEnabled()]; })).toEqual(['cartoon', true]);
+    expect(await page.evaluate(() => { FaceAvatar.choose('blue'); return [FaceAvatar.readStyle(), avatarModeEnabled()]; })).toEqual(['blue', true]);
     expect(await page.evaluate(() => { FaceAvatar.choose('off'); return avatarModeEnabled(); })).toBe(false);
   });
 });
@@ -1039,7 +1040,7 @@ test.describe('hands', () => {
       sendAvatarFrame('f', { hands: h }); sendAvatarFrame('f', null);
       return { keys: sent.map((m) => Object.keys(m).sort().join()), same: sent[0].h === h, seen };
     }, [frameJs(), handJs()]);
-    expect(out.keys).toEqual(['f,h,peerId,type', 'f,peerId,type', 'f,peerId,type', 'f,h,peerId,type', 'f,peerId,type']);
+    expect(out.keys).toEqual(['f,h,peerId,type', 'f,peerId,type', 'f,peerId,type', 'a,f,h,peerId,type', 'a,f,peerId,type']);
     expect(out.same).toBe(true);
     expect(out.seen).toBe(1);
   });
@@ -1456,7 +1457,63 @@ test.describe('head over the picture', () => {
     });
   }
 
-  for (const style of ['cartoon', 'blue', 'wire']) {
+  test('pixelated face: always video, the head in blocks and the rest untouched', async ({ page }) => {
+    await setup(page);
+    const out = await page.evaluate(async () => {
+      FaceAvatar.choose('pixel');
+      const camera = [FaceAvatar.readCamera(), localStorage.getItem('avatar-head-only')];
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+      await swap.renderer.ready3d();
+      _trackers[0].look(true);
+      const c = swap.renderer.canvas;
+      const r = { camera, reds: _reds(c), middle: _px(c, 160, 125), corner: _px(c, 20, 200), camCorner: _px(_cam, 20, 200) };
+      swap.stop();
+      FaceAvatar.choose('blue');
+      r.after = FaceAvatar.readCamera();
+      return r;
+    });
+    expect(out.camera).toEqual(['head', null]);
+    expect(out.after).toBe('full');
+    expect(out.corner).toEqual(out.camCorner);
+    // A block's average: the face's red is still there, mixed with nothing else at its middle.
+    expect(out.middle[0]).toBeGreaterThan(150);
+    expect(out.reds).toBeGreaterThan(0);
+  });
+
+  test('pixelated face: the area follows the size slider, shown only for it', async ({ page }) => {
+    await setup(page);
+    const out = await page.evaluate(async () => {
+      const row = () => document.querySelector('#settings-avatar-pixel').parentElement.classList.contains('hidden');
+      FaceAvatar.choose('blue');
+      const before = row();
+      FaceAvatar.choose('pixel');
+      const shown = !row();
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+      await swap.renderer.ready3d();
+      // Stripes everywhere: whatever a block covers changes.
+      const g = _cam.getContext('2d');
+      for (let x = 0; x < 320; x += 4) { g.fillStyle = '#000'; g.fillRect(x, 0, 2, 240); }
+      const slider = document.querySelector('#btn-settings-avatar-pixel');
+      const changed = (size) => {
+        slider.value = size;
+        slider.dispatchEvent(new Event('input'));
+        _trackers[0].look(true);
+        const a = swap.renderer.canvas.getContext('2d').getImageData(0, 0, 320, 240).data;
+        const b = _cam.getContext('2d').getImageData(0, 0, 320, 240).data;
+        let n = 0;
+        for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) > 20) n++;
+        return n;
+      };
+      const r = { before, shown, small: changed(50), normal: changed(100), large: changed(120), stored: localStorage.getItem('avatar-pixel-size') };
+      swap.stop();
+      return r;
+    });
+    expect(out).toMatchObject({ before: true, shown: true, stored: '120' });
+    expect(out.small).toBeLessThan(out.normal);
+    expect(out.large).toBeGreaterThan(out.normal);
+  });
+
+  for (const style of ['me', 'blue', 'wire']) {
     test(`${style}: the head is replaced and the rest of the picture is untouched`, async ({ page }) => {
       await setup(page);
       const out = await page.evaluate(async (style) => {
@@ -1470,7 +1527,7 @@ test.describe('head over the picture', () => {
         r.ended = swap.stream.getVideoTracks()[0].readyState;
         return r;
       }, style);
-      expect(out.is3d).toBe(style !== 'cartoon');
+      expect(out.is3d).toBe(style !== 'me');   // not measured: the cartoon stands in
       expect(out.size).toEqual([320, 240]);
       expect(out.before).toBeGreaterThan(2000);
       expect(out.reds).toBe(0);

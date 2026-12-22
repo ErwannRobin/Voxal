@@ -15878,7 +15878,7 @@ function toggleAvatarPopover(anchor) {
 
 // What is sent differs with "Only replace my head": say the right one.
 function syncAvatarHints() {
-  var head = FaceAvatar.readHeadOnly();
+  var head = FaceAvatar.readHeadOnly() || FaceAvatar.readStyle() === 'pixel';
   document.getElementById('avatar-hint-full').classList.toggle('hidden', head);
   document.getElementById('avatar-hint-head').classList.toggle('hidden', !head);
 }
@@ -15887,7 +15887,7 @@ function initAvatarControls() {
   if (!avatarOffered()) return;
   var label = tr('ui.avatar', 'Avatar');
   // The stage is redrawn after a pick, so the button on the tile shows it.
-  var picked = function() { if (inRoom) updateVideoStage(); };
+  var picked = function() { syncAvatarHints(); if (inRoom) updateVideoStage(); };
   FaceAvatar.renderPicker(document.getElementById('avatar-picker'), { label: label, onPick: picked });
   FaceAvatar.renderPicker(document.getElementById('settings-avatar'), { label: label, onPick: picked });
   FaceAvatar.renderHandsToggle(
@@ -15896,6 +15896,9 @@ function initAvatarControls() {
   FaceAvatar.renderTongueToggle(
     document.getElementById('settings-avatar-tongue'),
     { id: 'btn-avatar-tongue', label: tr('ui.avatar_tongue', 'Show my tongue') });
+  ['avatar-pixel-size', 'settings-avatar-pixel'].forEach(function(id) {
+    FaceAvatar.renderPixelSize(document.getElementById(id), { id: 'btn-' + id });
+  });
   ['avatar-head-toggle', 'settings-avatar-head'].forEach(function(id) {
     FaceAvatar.renderHeadToggle(document.getElementById(id),
       { id: 'btn-' + id, label: tr('ui.avatar_head', 'Only replace my head'), onChange: function() { syncAvatarHints(); picked(); } });
@@ -18461,6 +18464,7 @@ function keyedFrameSeenRecently(peerId) {
 // ?avatar=1 for this page load only (a URL parameter never writes a Settings key).
 var AVATAR_MODE_KEY = 'avatar-mode';
 var AVATAR_HEAD_KEY = 'avatar-head-only'; // FaceAvatar.HEAD_KEY
+var AVATAR_STYLE_KEY = 'avatar-style';    // FaceAvatar.STYLE_KEY
 var AVATAR_STALE_MS = 3000;
 var AVATAR_RELAY_MAX_PER_S = 32;
 var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host relays without FaceAvatar
@@ -18573,7 +18577,7 @@ function sendAvatarFrame(encoded, extras) {
   var backdrop = FaceAvatar.currentBackdrop();
   if (backdrop) msg.b = backdrop;
   var wearing = FaceAvatar.readStyle();
-  if (wearing !== 'cartoon') msg.a = wearing;
+  msg.a = wearing;
   if (wearing === '3d' && FaceAvatar.readSeed()) msg.s = FaceAvatar.readSeed();
   if (extras && extras.traits && FaceAvatar.avatarById(wearing).own) msg.p = extras.traits;
   if (isHost) {
@@ -23085,11 +23089,18 @@ window.addEventListener('DOMContentLoaded', function() {
                           VIDEO_BLUR_STRENGTH_KEY, VIDEO_EDGE_SHARPNESS_KEY,
                           VIDEO_DETECTION_QUALITY_KEY, VIDEO_LIGHT_ADAPT_KEY,
                           VIDEO_REFERENCE_KEY, VIDEO_SUBJECT_ONLY_KEY, VIDEO_FULLHD_KEY,
-                          AVATAR_MODE_KEY, AVATAR_HEAD_KEY];
+                          AVATAR_MODE_KEY, AVATAR_HEAD_KEY, AVATAR_STYLE_KEY];
     if (relevantKeys.indexOf(e.key) === -1) return;
     if (e.key === AVATAR_MODE_KEY || (e.key === AVATAR_HEAD_KEY && avatarModeEnabled())) {
       // Avatar mode, flipped in the preferences window: this window holds the camera.
       onAvatarModeChanged();
+      return;
+    }
+    if (e.key === AVATAR_STYLE_KEY) {
+      // The avatar itself follows by face-avatar.js; only a change of what the
+      // camera sends (the pixelated face is video) needs a restart here.
+      if (avatarModeEnabled() && localVideoActive && localVideoStream &&
+          !!headSwapOf(localVideoStream) !== (avatarCamera() === 'head')) onAvatarModeChanged();
       return;
     }
     if (e.key === VIDEO_FULLHD_KEY) {
