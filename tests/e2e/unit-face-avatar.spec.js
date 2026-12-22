@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures.js';
 import { seedRoom } from './_helpers.js';
+import { lookalikeHelpers } from './_lookalike.js';
 
 // The avatar camera prototype (src/face-avatar.js, docs/avatar-camera.md):
 // the frame codec, the renderer, and main.js's wiring — sending frames instead
@@ -418,7 +419,7 @@ test.describe('Settings → Video → Avatar camera', () => {
       chips.find((c) => c.dataset.avatar === 'wire').click();
       return { ids: chips.map((c) => c.dataset.avatar), before, after: chosen(), mode: localStorage.getItem('avatar-mode'), style: localStorage.getItem('avatar-style') };
     });
-    expect(out).toEqual({ ids: ['off', 'cartoon', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
+    expect(out).toEqual({ ids: ['off', 'cartoon', 'me', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
   });
 
   test('Preview shows your avatar outside a call', async ({ page }) => {
@@ -822,12 +823,15 @@ test.describe('3D head', () => {
   });
 
   test('every avatar is its own picture, moves, and has a thumbnail; blue is blue and the wireframe is lines', async ({ page }) => {
+    await page.evaluate(lookalikeHelpers);
     const out = await page.evaluate(async (mk) => {
+      const somebody = lookalike.text({});
       const make = eval(mk);
       const res = {};
       const shots = [];
       for (const a of FaceAvatar.AVATARS) {
         const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: a.id, width: 320, height: 240 });
+        if (a.own) r.setTraits(somebody);
         const three = await r.ready3d();
         const ctx = r.canvas.getContext('2d');
         const snap = (seq, named) => { r.push(make(seq, named)); r._settle(); return ctx.getImageData(0, 0, 320, 240).data; };

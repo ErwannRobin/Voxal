@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Download MediaPipe's Face Landmarker and Hand Landmarker models into
+# Download MediaPipe's Face Landmarker, Hand Landmarker and Hair Segmenter models into
 # src/assets/seg/ for the avatar camera prototype (src/face-avatar.js, docs/avatar-camera.md).
 #
 # They sit next to the segmentation runtime because they run on that runtime and
@@ -8,7 +8,7 @@
 # web and Tauri, https://web.voxal.app/assets/seg/ from the mobile apps, which
 # never bundle it (make cap-sync strips it).
 #
-# Not committed: 3.6 + 7.8 MB for a prototype. Pinned by sha256; a mismatch deletes
+# Not committed: 3.6 + 7.8 + 0.8 MB for a prototype. Pinned by sha256; a mismatch deletes
 # the download and fails. Already present with the right digest = no network.
 #
 # Source: Google's published MediaPipe models (Apache-2.0),
@@ -48,5 +48,8 @@ fetch() {
 # Hands are optional: without their model the avatar has a face and no hands.
 fetch hand_landmarker.task hand_landmarker/hand_landmarker/float16/1 \
   fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1 || echo "⚠ Hand Landmarker model unavailable; avatars will have no hands"
+# So is hair: without it nobody can wear the avatar that looks like them.
+fetch hair_segmenter.tflite image_segmenter/hair_segmenter/float32/1 \
+  2628cf3ce5f695f604cbea2841e00befcaa3624bf80caf3664bef2656d59bf84 || echo "⚠ Hair Segmenter model unavailable; no avatar will look like its owner"
 fetch face_landmarker.task face_landmarker/face_landmarker/float16/1 \
   64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff

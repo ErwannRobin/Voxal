@@ -66,6 +66,8 @@ src/assets/seg/vision_*
 # The avatar camera prototype's Face and Hand Landmarker models (`make face-assets`, 3.6 + 7.8 MB).
 src/assets/seg/face_landmarker.task
 src/assets/seg/hand_landmarker.task
+# And its hair finder, for the avatar that looks like you (0.8 MB).
+src/assets/seg/hair_segmenter.tflite
 # Its tongue tracker (`make tongue-assets`): GLR-small and ONNX Runtime Web, 45 MB.
 src/assets/tongue/
 

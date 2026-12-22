@@ -125,6 +125,8 @@ test.describe('where it is offered', () => {
     await page.addInitScript(() => {
       window.__TAURI__ = { core: { invoke: () => Promise.reject(new Error('no command')) } };
       Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+      // Read first where the browser has it, and there it names the test machine.
+      Object.defineProperty(navigator, 'userAgentData', { value: { platform: 'macOS' }, configurable: true });
     });
     await page.goto('/');
     const r = await page.evaluate(() => {

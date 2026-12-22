@@ -17,6 +17,7 @@
   "js.avatar_face_random": "ランダムな3Dの顔",
   "js.avatar_loading": "アバターを読み込み中…",
   "js.avatar_looking_for_your_face": "顔を探しています…",
+  "js.avatar_me": "自分に似せる",
   "js.avatar_on": "アバター: オン",
   "js.avatar_unavailable": "アバターを利用できません",
   "js.avatar_unavailable_camera_off": "アバターを開始できなかったため、カメラはオフのままです。",

@@ -17,6 +17,7 @@
   "js.avatar_face_random": "Un visage 3D choisi au hasard",
   "js.avatar_loading": "Chargement de ton avatar…",
   "js.avatar_looking_for_your_face": "Recherche de ton visage…",
+  "js.avatar_me": "Me ressemble",
   "js.avatar_on": "Avatar : activé",
   "js.avatar_unavailable": "Avatar indisponible",
   "js.avatar_unavailable_camera_off": "Ton avatar n'a pas pu démarrer, ta caméra reste donc éteinte.",

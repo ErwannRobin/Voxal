@@ -9,6 +9,9 @@ conditions it was not calibrated on, it is about as wrong as the average face,
 and it gives different people the same wrong features. A real webcam is a
 condition it was not calibrated on.
 
+What came of it instead, colours, hair and front-view proportions only:
+`docs/avatar-lookalike.md`.
+
 Nothing in the app changed. The study is `scripts/avatar-likeness/run.sh`.
 
 ## How it was tested

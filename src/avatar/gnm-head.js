@@ -19,8 +19,10 @@ import * as THREE from '../assets/three/three.min.js';
 import { coarseNet } from './coarse.js';
 import { fineMaterials, lidEdges } from './gnm-shading.js';
 import { createHands, loadHand } from './hands.js';
+import { dress } from './traits-head.js';
+export { decodeTraits } from './traits.js';
 
-const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, CLOTH = 11;
+const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, BROW = 10, CLOTH = 11;
 const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
 const HAIR_LONG = 3;    // the style that also wears the 'curtain' group
 const HAIR_STYLES = 4;
@@ -168,6 +170,15 @@ export function lookFor(seed) {
   return { identity, hair: Math.floor(r() * HAIR_STYLES), eyes: EYE_COLORS[Math.floor(r() * EYE_COLORS.length)] };
 }
 
+// A camera's colours. Lit, a colour comes out darker than it was painted: PAINT,
+// measured on grey heads, brings a face back to what the camera saw.
+const PAINT = 1.45;
+function ownColours(traits) {
+  const out = {};
+  for (const k of ['skin', 'hair', 'brow', 'iris', 'lips', 'shirt', 'frame']) out[k] = new THREE.Color().setRGB(...traits[k].map((v) => v / 255), THREE.SRGBColorSpace);
+  return out;
+}
+
 // Adds each triangle's normal, weighted by its area, to its corners.
 function addNormals(pos, nor, index, s, k) {
   for (let i = s; i < s + k; i += 3) {
@@ -219,7 +230,8 @@ const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
 
 // opts: { seed: uint32, skin, hair, shirt: '#rrggbb', material: 'clay' or
 // 'wire' (else a person), look: overrides of lookFor(seed), fine: the finer
-// skin, hair, eyes and shadows of gnm-shading.js (a person's only) }
+// skin, hair, eyes and shadows of gnm-shading.js (a person's only), traits: the
+// looks of a real person (traits.js), instead of seed, colours and look }
 // → { draw(ctx, w, h, state) → boolean, dispose() }
 export async function createHead(opts) {
   const m = await load();
@@ -231,14 +243,15 @@ export async function createHead(opts) {
   const mine = stage;
   const clay = opts.material === 'clay', wire = opts.material === 'wire', bare = clay || wire;
   const a = m.a, n = m.vertices;
-  const look = Object.assign(lookFor(opts.seed), opts.look);
+  const own = opts.traits || null;
+  const look = Object.assign(lookFor(opts.seed), opts.look, own && { identity: [], hair: 0 });
   if (bare) look.hair = 0;
 
   // The face at rest: the template plus this peer's identity.
   const base = new Float32Array(n * 3);
   for (let i = 0; i < base.length; i++) base[i] = a.position[i] * m.positionScale;
   const H = m.hair;
-  for (let i = 0; i < H.count * 3; i++) {
+  for (let i = 0; !own && i < H.count * 3; i++) {
     base[H.first * 3 + i] += a.hairNormal[i] / 127 * a.hairLift[look.hair * H.count + (i / 3 | 0)] * 1e-6;
   }
   const joints = m.joints.map((j) => j.slice());
@@ -248,13 +261,17 @@ export async function createHead(opts) {
     joints.forEach((j, ji) => { for (let x = 0; x < 3; x++) j[x] += m.jointIdentity[c][ji][x] * w; });
   });
 
+  const worn = own ? dress(m, base, joints, own, { SKIN, HAIR, BROW, CLOTH }) : null;
+
   // --- Colour ---
   const col = (hex) => new THREE.Color(hex);
   const calm = (c, k) => { const g = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.lerp(new THREE.Color(g, g, g), k); };
-  const skin = calm(col(opts.skin), 0.22), hair = calm(col(opts.hair), 0.25), iris = col(look.eyes);
-  const shirt = calm(col(opts.shirt), 0.3);
-  const lip = skin.clone().lerp(col('#a8323c').multiplyScalar(0.4 + skin.r), 0.42).multiplyScalar(0.85);
-  const flush = skin.clone().lerp(col('#e0453c').multiplyScalar(0.35 + skin.r), 0.24);
+  const seen = own && ownColours(own);
+  if (own) { calm(seen.skin, 0.2).multiplyScalar(1.1); seen.lips.lerp(seen.skin, 0.12); calm(seen.shirt, 0.15); }
+  const skin = own ? seen.skin : calm(col(opts.skin), 0.22), hair = own ? seen.hair : calm(col(opts.hair), 0.25), iris = own ? seen.iris : col(look.eyes);
+  const shirt = own ? seen.shirt : calm(col(opts.shirt), 0.3), brow = own ? seen.brow : hair;
+  const lip = own ? seen.lips : skin.clone().lerp(col('#a8323c').multiplyScalar(0.4 + skin.r), 0.42).multiplyScalar(0.85);
+  const flush = skin.clone().lerp(col('#e0453c').multiplyScalar(0.35 + skin.r), own ? 0.08 : 0.24);
   const flat = {
     [SOCK]: col('#7a2a2c'), [GUM]: col('#c4606a'), [TEETH]: col('#f3eee2'), [TONGUE]: calm(col('#b0545c'), 0.2),
     [SCLERA]: col('#f1eeea'), [IRIS]: iris, [PUPIL]: col('#050505'),
@@ -284,8 +301,10 @@ export async function createHead(opts) {
     if (k === SKIN) c.copy(skin).lerp(flush, a.blush[i] / 255).lerp(lip, a.aux[i] / 255);
     else if (k === LASH) c.copy(skin).multiplyScalar(0.16);
     else if (k >= CLOTH) c.copy(shirt);
+    else if (worn && k >= HAIR) c.copy(k === BROW ? brow : hair).multiplyScalar(k === HAIR ? worn.shade[i] : 1);
     else if (k >= HAIR) c.copy(hair).multiplyScalar(k === HAIR ? 0.72 + 0.4 * a.aux[i] / 255 : 0.8);
     else c.copy(flat[k]);
+    if (worn && k === SKIN && worn.beard[i]) c.lerp(brow, worn.beard[i]);
     // Light that reaches a crease has bounced off skin: it goes red before it
     // goes dark.
     color[i * 3] = 255 * Math.min(1, c.r * ao ** 0.75);
@@ -310,8 +329,9 @@ export async function createHead(opts) {
     hair: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }),
     top: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
   };
+  if (own) for (const k of ['skin', 'hair', 'top']) materials[k].color.setScalar(PAINT);
   let fine = null;
-  if (opts.fine && !bare) {
+  if (opts.fine && !bare && !own) {
     // The template at rest, not this peer's face: the detail sits at the same
     // places (nose, ears, lips) whatever the identity.
     const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mask = new Uint8Array(n * 2);
@@ -329,7 +349,7 @@ export async function createHead(opts) {
   const drawn = wire ? [['mouth', 'mouth'], ['eyes', 'eyes']]
     : clay ? [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['shirt', 'top']]
       : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', fine ? 'brows' : 'hair'], ['hair', 'hair'], ['shirt', 'top']];
-  if (!bare && look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
+  if (worn ? worn.long : !bare && look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
   const mats = [];
   drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
   const mesh = new THREE.Mesh(geo, mats);
@@ -339,9 +359,24 @@ export async function createHead(opts) {
   root.add(mesh);
   const nets = wire ? wireNets(m, geo) : null;
   if (nets) root.add(...nets.meshes);
+  const glasses = worn && worn.glasses ? new THREE.Mesh(worn.glasses, new THREE.MeshStandardMaterial({ color: seen.frame, roughness: 0.35 })) : null;
+  if (glasses) { glasses.frustumCulled = false; glasses.matrixAutoUpdate = false; root.add(glasses); }
+
+  // The beard follows the skin under it, vertex by vertex.
+  const fur = worn && worn.fur, furGeo = fur ? new THREE.BufferGeometry() : null;
+  if (fur) {
+    furGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(fur.ids.length * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    furGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(fur.ids.length * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    furGeo.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(fur.ids.flatMap((id, j) => { const k = 0.8 + 0.5 * ((j * 0.618) % 1); return [brow.r * k, brow.g * k, brow.b * k]; })), 3));
+    furGeo.setIndex(fur.index);
+    const x = new THREE.Mesh(furGeo, materials.hair);
+    x.frustumCulled = false;
+    root.add(x);
+  }
 
   // --- Animation ---
   const targets = opts.shapeNames.map((name) => (ARKIT_TO_GNM[name] || []).map(([t, g]) => [m.shapeByName.get(t), g]).filter((t) => t[0]));
+  const blinks = ['eyeBlinkLeft', 'eyeBlinkRight'].map((k) => opts.shapeNames.indexOf(k));
   const weights = new Map();
   const R = new THREE.Matrix4(), qh = new THREE.Quaternion(), qe = new THREE.Quaternion(), e = new THREE.Euler();
   const v = new THREE.Vector3();
@@ -366,15 +401,17 @@ export async function createHead(opts) {
 
   function deform(st) {
     weights.clear();
+    // Some open eyes read as half shut: that much is this person's, not a blink.
+    const blink = (side, w) => worn ? Math.max(0, w - worn.lids[side]) / (1 - worn.lids[side]) : w;
     for (let i = 0; i < targets.length; i++) {
-      const w = st.shapes[i];
+      const w = i === blinks[0] || i === blinks[1] ? blink(i === blinks[0] ? 0 : 1, st.shapes[i]) : st.shapes[i];
       if (w > 0.004) for (const [s, g] of targets[i]) weights.set(s, (weights.get(s) || 0) + w * g);
     }
     // GNM's neutral lids sit low and its mouth is slack: at rest, open one and
     // lift the other a touch, or everyone looks bored. Gone in a blink.
     for (const side of ['Left', 'Right']) {
       const l = side === 'Left' ? '_l' : '_r';
-      nudge('upper_lid_raiser' + l, 0.45 * (1 - Math.min(1, st.shape('eyeBlink' + side) * 1.5)));
+      nudge('upper_lid_raiser' + l, 0.45 * (1 - Math.min(1, blink(side === 'Left' ? 0 : 1, st.shape('eyeBlink' + side)) * 1.5)));
       nudge('lip_corner_puller' + l, 0.1 * (1 - Math.min(1, st.shape('mouthFrown' + side) * 3)));
     }
     // A tongue needs the lips apart, whatever the jaw was measured at.
@@ -410,6 +447,7 @@ export async function createHead(opts) {
     });
     qh.set(st.q[0], st.q[1], st.q[2], st.q[3]);
     const M = R.makeRotationFromQuaternion(qh).elements, J = joints[1];
+    if (glasses) glasses.matrix.copy(R).setPosition(v.set(-J[0], -J[1], -J[2]).applyQuaternion(qh).add(eye.set(...J)));
     if (fine) { fine.turn(R); fine.look(pos, joints, eyes); }
     for (let i = 0; i < n; i++) {
       const p = i * 3;
@@ -437,6 +475,16 @@ export async function createHead(opts) {
       const [s, k] = m.groups[group];
       addNormals(pos, nor, index, s, k);
     }
+    if (fur) {
+      const p = furGeo.attributes.position.array, q = furGeo.attributes.normal.array;
+      fur.ids.forEach((id, j) => {
+        const l = fur.lift[j] / (Math.hypot(nor[3 * id], nor[3 * id + 1], nor[3 * id + 2]) || 1);
+        for (let x = 0; x < 3; x++) p[3 * j + x] = pos[3 * id + x] + nor[3 * id + x] * l;
+      });
+      q.fill(0);
+      addNormals(p, q, fur.index, 0, fur.index.length);
+      furGeo.attributes.position.needsUpdate = furGeo.attributes.normal.needsUpdate = true;
+    }
     // Left at whatever length they are: the shader normalises.
     posAttr.needsUpdate = true;
     norAttr.needsUpdate = true;
@@ -444,6 +492,7 @@ export async function createHead(opts) {
 
   // --- Hands: made the first time this avatar shows one ---
   let hands = null, handsAsked = false;
+  const tone = (x) => own ? x.clone().multiplyScalar(PAINT) : x;
   // The point the tracker's head translation speaks of: between the eyes and
   // a little under them (the origin of MediaPipe's canonical face).
   const anchor = joints[2].map((x, i) => (x + joints[3][i]) / 2);
@@ -456,7 +505,7 @@ export async function createHead(opts) {
     if (!hands) {
       if (!handsAsked) {
         handsAsked = true;
-        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin, flush, shirt, shadows: !!fine, wire: wire ? WIRE.line : null }); })
+        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin: tone(skin), flush: tone(flush), shirt: tone(shirt), shadows: !!fine, wire: wire ? WIRE.line : null }); })
           .catch((err) => console.warn('[Avatar] 3D hands unavailable:', err && err.message ? err.message : err));
       }
       return;
@@ -519,6 +568,8 @@ export async function createHead(opts) {
       disposed = true;
       geo.dispose();
       if (nets) nets.dispose();
+      if (furGeo) furGeo.dispose();
+      if (glasses) { glasses.geometry.dispose(); glasses.material.dispose(); }
       if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
       if (--heads === 0) releaseStage();
