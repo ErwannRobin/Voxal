@@ -302,16 +302,13 @@
           </div>
         </div>
         <div id="settings-avatar-card">
-          <div class="settings-field settings-inline-toggle" style="margin-top:12px">
-            <label data-i18n="ui.avatar_camera" for="btn-avatar-mode" style="flex:1">Avatar camera</label>
+          <div class="settings-device-row" style="margin-top:12px">
+            <div class="settings-device-head">
+              <label data-i18n="ui.avatar">Avatar</label>
+            </div>
             <div id="settings-avatar"></div>
           </div>
-          <p data-i18n="ui.avatar_camera_hint" class="settings-hint">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees a cartoon head that follows you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. Preview shows your avatar; switching restarts your camera. Behind an avatar, only the animated backgrounds are shown.</p>
-          <div class="settings-field settings-inline-toggle" style="margin-top:12px">
-            <label data-i18n="ui.avatars_3d" for="btn-avatar-style" style="flex:1">3D avatars</label>
-            <div id="settings-avatar-style"></div>
-          </div>
-          <p data-i18n="ui.avatars_3d_hint" class="settings-hint">How avatars look on this device, yours and everyone else's: realistic 3D heads instead of cartoons. The faces are invented, not a likeness. Uses more processing power, and downloads 3 MB the first time.</p>
+          <p data-i18n="ui.avatar_camera_hint" class="settings-hint" style="margin-top:10px">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees the avatar you pick here, following you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. The 3D faces are invented, not a likeness; they use more processing power and download 3 MB the first time. Preview shows your avatar; switching between your picture and an avatar restarts your camera. Behind an avatar, only the animated backgrounds are shown.</p>
           <div class="settings-field settings-inline-toggle" style="margin-top:12px">
             <label data-i18n="ui.avatar_hands" for="btn-avatar-hands" style="flex:1">Show my hands</label>
             <div id="settings-avatar-hands"></div>
@@ -1607,17 +1604,10 @@
         // Avatar camera: stored here; the main window holds the camera and
         // restarts it. A running preview here follows at once.
         if (typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
-          FaceAvatar.renderModeToggle($id('settings-avatar'), {
-            id: 'btn-avatar-mode',
-            label: 'Avatar camera',
-            title: 'Send a cartoon head that follows your face instead of your picture',
-            onChange: function(on) {
-              FaceAvatar.writeMode(on);
-              if (_cameraPreviewStream) startCameraPreview().catch(function() { stopCameraPreview(); });
-            }
+          FaceAvatar.renderPicker($id('settings-avatar'), { label: 'Avatar' });
+          FaceAvatar.onModeChange(function() {
+            if (_cameraPreviewStream) startCameraPreview().catch(function() { stopCameraPreview(); });
           });
-          // Applied by face-avatar.js itself, in this window and the main one.
-          FaceAvatar.renderStyleToggle($id('settings-avatar-style'), { id: 'btn-avatar-style', label: '3D avatars' });
           FaceAvatar.renderHandsToggle($id('settings-avatar-hands'), { id: 'btn-avatar-hands' });
           FaceAvatar.renderTongueToggle($id('settings-avatar-tongue'), { id: 'btn-avatar-tongue' });
         } else {

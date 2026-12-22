@@ -92,7 +92,7 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?, b?, t?}            peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?, t?, a?}        peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
@@ -102,6 +102,8 @@
  *                  older host drops the message, so nobody sees the avatar through it. `b`, only with
  *                  an animated scene chosen, names the scene behind the head and its light
  *                  (FaceAvatar.currentBackdrop, on every frame); older builds ignore or drop it.
+ *                  `a` is the avatar the sender chose (an id of FaceAvatar.AVATARS, on every frame;
+ *                  absent or unknown = the cartoon); older builds ignore or drop it.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -10887,36 +10889,42 @@ function cameraCaptureCap() {
 // A new capture size is a new capture: switch the camera off and on again, the
 // way a user would. Not replaceTrack — the effect canvas is sized once from the
 // camera (see Processor.initGL), so the pipeline has to be rebuilt anyway.
-var _fullHDRestarting = false;
-async function onFullHDChanged() {
-  if (_fullHDRestarting || !localVideoActive) return;
-  _fullHDRestarting = true;
+//
+// One restart at a time, and what is asked during one is done after it: an
+// avatar picked while the camera's own picture is coming back must not be lost.
+// The self tile keeps its place meanwhile (videoStageTiles), so neither the
+// layout nor the Mac window jumps.
+var _cameraRestarting = false;
+var _cameraRestartAgain = false;
+async function restartCamera() {
+  if (_cameraRestarting) { _cameraRestartAgain = true; return; }
+  if (!localVideoActive) return;
+  _cameraRestarting = true;
   try {
-    stopVideoShare();
-    await startVideoShare();
+    do {
+      _cameraRestartAgain = false;
+      stopVideoShare();
+      await startVideoShare();
+    } while (_cameraRestartAgain && localVideoActive);
   } finally {
-    _fullHDRestarting = false;
+    _cameraRestarting = false;
+    updateVideoModeUI();
+    updateVideoStage();
   }
 }
 
-// Avatar mode flipped (here or in the preferences window): a running camera
-// restarts the way Full HD does, so it comes back in the new mode; a running
-// Settings preview follows too.
+function onFullHDChanged() { return restartCamera(); }
+
+// Avatar mode flipped (in the room, in Settings or in the preferences window): a
+// running camera restarts the way Full HD does, so it comes back in the new
+// mode; a running Settings preview follows too. One avatar for another needs none
+// of this: FaceAvatar redraws the self-view, and the next frame tells the room.
 async function onAvatarModeChanged() {
-  if (_avatarToggle) _avatarToggle.sync();
   if (_cameraPreviewStream) {
     try { await startCameraPreview(); } catch (e) { stopCameraPreview(); }
   }
-  if (!localVideoActive || _fullHDRestarting) return;
-  _fullHDRestarting = true;
-  try {
-    stopVideoShare();
-    await startVideoShare();
-  } finally {
-    _fullHDRestarting = false;
-  }
+  await restartCamera();
 }
-var _avatarToggle = null;
 
 // Which way the phone's camera is pointing. Session state, never persisted —
 // like the audio route, every call starts on the front camera.
@@ -12877,7 +12885,7 @@ function videoStageTiles() {
   });
 
   // Self camera last, so your own face doesn't push everyone else around.
-  if (localVideoActive) {
+  if (localVideoActive || _cameraRestarting) {
     tiles.push({
       key: SELF_CAMERA_TILE_KEY,
       peerId: selfId,
@@ -13098,6 +13106,22 @@ function _buildVideoTile(tile) {
     bg.addEventListener('pointerdown', function(e) { e.stopPropagation(); });
     el.appendChild(bg);
 
+    // And so does the avatar you wear instead of your picture.
+    var av = document.createElement('button');
+    av.type = 'button';
+    av.className = 'video-tile-avatar';
+    av.setAttribute('aria-haspopup', 'true');
+    av.setAttribute('aria-controls', 'avatar-popover');
+    av.setAttribute('aria-expanded', 'false');
+    av.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5c5 2 11 2 16 0v7c0 5-3.5 8-8 9-4.5-1-8-4-8-9z"/><path d="M8 10.5h2"/><path d="M14 10.5h2"/><path d="M8.5 15c2 1.6 5 1.6 7 0"/></svg>';
+    av.addEventListener('click', function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleAvatarPopover(av);
+    });
+    av.addEventListener('pointerdown', function(e) { e.stopPropagation(); });
+    el.appendChild(av);
+
     // Dragging your own picture turns the scene behind you (computers).
     wireBackgroundOrbit(el);
   }
@@ -13171,6 +13195,13 @@ function _syncVideoTile(el, tile) {
       bg.classList.toggle('is-on', bgOn);
       bg.title = !bgOn ? tr('js.change_your_background', 'Change your background') : tr('js.background_on', 'Background: on');
       bg.setAttribute('aria-label', bg.title);
+    }
+    var av = el.querySelector('.video-tile-avatar');
+    if (av) {
+      av.classList.toggle('available', avatarOffered());
+      av.classList.toggle('is-on', avatarModeEnabled());
+      av.title = avatarModeEnabled() ? tr('js.avatar_on', 'Avatar: on') : tr('js.use_an_avatar', 'Use an avatar');
+      av.setAttribute('aria-label', av.title);
     }
   }
 
@@ -15024,7 +15055,7 @@ function updateVideoModeUI() {
   // The background control is not here: it rides on the self-view tile, beside
   // the flip button, because it belongs to your camera rather than to the room
   // (see _buildVideoTile). Close its popover when the camera goes away.
-  if (!localVideoActive) closeVideoBackgroundPopover();
+  if (!localVideoActive && !_cameraRestarting) { closeVideoBackgroundPopover(); closeAvatarPopover(); }
   // Share screen button (visible when video mode is active, hidden on mobile)
   var screenBtn = document.getElementById('btn-share-screen');
   if (screenBtn) {
@@ -15121,8 +15152,21 @@ function _setTrackState(participantId, kind, patch) {
   return track;
 }
 
-async function startVideoShare() {
-  if (localVideoActive) return;
+// One start at a time. A stop while the camera is still starting wins: what
+// arrives late is released, never shown.
+var _videoStarting = null;     // { cancelled, done: Promise }
+function startVideoShare() {
+  if (localVideoActive) return Promise.resolve();
+  if (_videoStarting && !_videoStarting.cancelled) return _videoStarting.done;
+  var run = { cancelled: false, done: null };
+  _videoStarting = run;
+  var ended = function() { if (_videoStarting === run) _videoStarting = null; };
+  run.done = startVideoShareNow(run);
+  run.done.then(ended, ended);
+  return run.done;
+}
+
+async function startVideoShareNow(run) {
   var rawStream;
   try {
     rawStream = await navigator.mediaDevices.getUserMedia({
@@ -15131,9 +15175,10 @@ async function startVideoShare() {
     });
   } catch (e) {
     devLog('[Video] Camera share failed: ' + (e && e.message ? e.message : String(e)), 'warn');
-    showCopyToast(cameraAccessHint(e));
+    if (!run.cancelled) showCopyToast(cameraAccessHint(e));
     return;
   }
+  if (run.cancelled) { stopStreamTracks(rawStream); return; }
   // Avatar mode: no video goes out at all, only face frames — and never video
   // as a fallback (see startAvatarSend).
   if (avatarModeEnabled()) {
@@ -15152,7 +15197,15 @@ async function startVideoShare() {
   }
   // Wrap before publishing, so peers only ever see the composited track and
   // nobody catches a frame of the unprocessed room.
-  localVideoStream = await maybeApplyVideoEffects(rawStream);
+  var stream = await maybeApplyVideoEffects(rawStream);
+  // An avatar picked while the effect was loading (it can be a download): this
+  // picture must not go out. Start over, as the avatar.
+  if (run.cancelled || avatarModeEnabled()) {
+    stopStreamTracks(stream);
+    if (!run.cancelled) await startVideoShareNow(run);
+    return;
+  }
+  localVideoStream = stream;
   localVideoActive = true;
   // Turning a camera on says nothing about whether you want the room to hear
   // you: this is a push-to-talk app, and switching the mic live on somebody's
@@ -15174,6 +15227,7 @@ function probeCameraFlip() {
 }
 
 function stopVideoShare() {
+  if (_videoStarting) _videoStarting.cancelled = true;
   if (!localVideoActive && !localVideoStream) return;
   stopAvatarSend();
   // Synchronous, keyed camera or not: the calls close first, so no sender is
@@ -15624,8 +15678,11 @@ function positionVideoBackgroundPopover() {
   var pop = document.getElementById('video-bg-popover');
   if (!pop || !_videoBgAnchor || pop.classList.contains('hidden')) return;
   if (!_videoBgAnchor.isConnected) { closeVideoBackgroundPopover(); return; }
+  placeTilePopover(pop, _videoBgAnchor);
+}
 
-  var a = _videoBgAnchor.getBoundingClientRect();
+function placeTilePopover(pop, anchor) {
+  var a = anchor.getBoundingClientRect();
   var box = pop.getBoundingClientRect();
   var margin = 8;
 
@@ -15647,6 +15704,7 @@ function toggleVideoBackgroundPopover(anchor) {
   if (!pop) return;
   var opening = pop.classList.contains('hidden') || anchor !== _videoBgAnchor;
   if (!opening) { closeVideoBackgroundPopover(); return; }
+  closeAvatarPopover();
 
   _videoBgAnchor = anchor || _videoBgAnchor;
   pop.classList.remove('hidden');
@@ -15656,6 +15714,76 @@ function toggleVideoBackgroundPopover(anchor) {
   positionVideoBackgroundPopover();
   var first = pop.querySelector('.bg-chip[aria-checked="true"]') || pop.querySelector('.bg-chip');
   if (first) first.focus();
+}
+
+// --- The avatar picker in the room --------------------------------------------
+//
+// The same popover, from the button beside the background's: "no avatar" or one
+// of FaceAvatar.AVATARS. It stays open after a pick, so that one can try several
+// on; picking the first one restarts the camera (onAvatarModeChanged), any other
+// is live.
+var _avatarAnchor = null;
+
+function avatarOffered() {
+  return typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported();
+}
+
+function closeAvatarPopover() {
+  var pop = document.getElementById('avatar-popover');
+  if (!pop || pop.classList.contains('hidden')) return;
+  pop.classList.add('hidden');
+  if (_avatarAnchor) _avatarAnchor.setAttribute('aria-expanded', 'false');
+  _avatarAnchor = null;
+}
+
+function positionAvatarPopover() {
+  var pop = document.getElementById('avatar-popover');
+  if (!pop || !_avatarAnchor || pop.classList.contains('hidden')) return;
+  if (!_avatarAnchor.isConnected) { closeAvatarPopover(); return; }
+  placeTilePopover(pop, _avatarAnchor);
+}
+
+function toggleAvatarPopover(anchor) {
+  var pop = document.getElementById('avatar-popover');
+  if (!pop) return;
+  if (!pop.classList.contains('hidden')) { closeAvatarPopover(); return; }
+  closeVideoBackgroundPopover();
+  _avatarAnchor = anchor;
+  pop.classList.remove('hidden');
+  anchor.setAttribute('aria-expanded', 'true');
+  positionAvatarPopover();
+  var chosen = pop.querySelector('.bg-chip[aria-checked="true"]');
+  if (chosen) chosen.focus();
+}
+
+function initAvatarControls() {
+  if (!avatarOffered()) return;
+  var label = tr('ui.avatar', 'Avatar');
+  // The stage is redrawn after a pick, so the button on the tile shows it.
+  var picked = function() { if (inRoom) updateVideoStage(); };
+  FaceAvatar.renderPicker(document.getElementById('avatar-picker'), { label: label, onPick: picked });
+  FaceAvatar.renderPicker(document.getElementById('settings-avatar'), { label: label, onPick: picked });
+  FaceAvatar.renderHandsToggle(
+    document.getElementById('settings-avatar-hands'),
+    { id: 'btn-avatar-hands', label: tr('ui.avatar_hands', 'Show my hands') });
+  FaceAvatar.renderTongueToggle(
+    document.getElementById('settings-avatar-tongue'),
+    { id: 'btn-avatar-tongue', label: tr('ui.avatar_tongue', 'Show my tongue') });
+  var card = document.getElementById('settings-avatar-card');
+  if (card) card.classList.remove('hidden');
+  FaceAvatar.onModeChange(onAvatarModeChanged);
+
+  var pop = document.getElementById('avatar-popover');
+  if (pop) pop.addEventListener('click', function(ev) { ev.stopPropagation(); });
+  document.addEventListener('click', closeAvatarPopover);
+  document.addEventListener('keydown', function(ev) {
+    if (ev.key !== 'Escape' || !_avatarAnchor) return;
+    var back = _avatarAnchor;
+    closeAvatarPopover();
+    if (back.isConnected) back.focus();
+  });
+  window.addEventListener('resize', positionAvatarPopover);
+  window.addEventListener('scroll', positionAvatarPopover, true);
 }
 
 // --- First run: 12 MB, and a way out -----------------------------------------
@@ -16088,25 +16216,7 @@ function initVideoBackgroundUI() {
     if (fhdCard) fhdCard.classList.remove('hidden');
     VideoEffects.onFullHDChange(onFullHDChanged);
   }
-  // Avatar camera: wherever a face can be tracked here.
-  if (typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
-    _avatarToggle = FaceAvatar.renderModeToggle(
-      document.getElementById('settings-avatar'),
-      { id: 'btn-avatar-mode', label: tr('ui.avatar_camera', 'Avatar camera'),
-        title: 'Send a cartoon head that follows your face instead of your picture' });
-    FaceAvatar.renderStyleToggle(
-      document.getElementById('settings-avatar-style'),
-      { id: 'btn-avatar-style', label: tr('ui.avatars_3d', '3D avatars') });
-    FaceAvatar.renderHandsToggle(
-      document.getElementById('settings-avatar-hands'),
-      { id: 'btn-avatar-hands', label: tr('ui.avatar_hands', 'Show my hands') });
-    FaceAvatar.renderTongueToggle(
-      document.getElementById('settings-avatar-tongue'),
-      { id: 'btn-avatar-tongue', label: tr('ui.avatar_tongue', 'Show my tongue') });
-    var avatarCard = document.getElementById('settings-avatar-card');
-    if (avatarCard) avatarCard.classList.remove('hidden');
-    FaceAvatar.onModeChange(onAvatarModeChanged);
-  }
+  initAvatarControls();
   _videoBgReference = VideoEffects.renderReference(
     document.getElementById('settings-bg-reference'),
     { id: 'btn-bg-reference', label: tr('ui.fixed_camera', 'Fixed camera'),
@@ -16306,6 +16416,8 @@ async function applyVideoBackground(mode) {
         showCopyToast(tr('js.background_effect_unavailable_on_this_device', 'Background effect unavailable on this device'));
         return;
       }
+      // Stopped, or restarted as an avatar, while the effect was loading.
+      if (localVideoStream !== source) { VideoEffects.stop(next); return; }
       var nextTrack = next.getVideoTracks()[0];
       if (!nextTrack) { VideoEffects.stop(next); return; }
       if (_localCameraSuspended) { try { nextTrack.enabled = false; } catch (e) { /* ignore */ } }
@@ -16503,6 +16615,13 @@ async function publishLocalTrack(kind, stream) {
       noteSfuAvailability(false);
       topology = { mode: 'p2p', reason: VIDEO_TOPOLOGY_REASON.SFU_UNAVAILABLE };
       _localVideoTopology[kind] = topology;
+    }
+    // The camera became an avatar meanwhile: nothing of it may be published or
+    // announced any more.
+    if (kind === 'video' && avatarSending()) {
+      _localVideoTopology.video = null;
+      sfuUnpublishVideo();
+      return;
     }
   }
   if (topology.mode === 'p2p') {
@@ -18214,8 +18333,10 @@ var AVATAR_RELAY_MAX_PER_S = 32;
 var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host relays without FaceAvatar
 var AVATAR_HANDS_CHARS = [96, 188];    // one hand, two hands (FaceAvatar.encodeHands)
 var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.currentBackdrop)
+var AVATAR_ID_CHARS = 16;              // the avatar worn, `a` (an id of FaceAvatar.AVATARS)
+var AVATAR_CHANGE_MS = 500;            // a receiver changes a peer's avatar at most this often
 var _avatarModeFromUrl = (function() {
-  // '3d' also picks the GNM head (FaceAvatar.readStyle()).
+  // Only for a page without FaceAvatar, which otherwise reads the URL itself.
   try { return ['1', '3d'].indexOf(new URLSearchParams(location.search).get('avatar')) >= 0; } catch (_) { return false; }
 })();
 var _avatarSend = null;                // { tracker, renderer, startedAt }
@@ -18224,8 +18345,8 @@ var _avatarRelayRate = new Map();      // host: sourceId -> { second, count }
 var _avatarStaleTimer = null;
 
 function avatarModeEnabled() {
-  if (_avatarModeFromUrl) return true;
   if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readMode();
+  if (_avatarModeFromUrl) return true;
   try { return localStorage.getItem(AVATAR_MODE_KEY) === '1'; } catch (_) { return false; }
 }
 
@@ -18284,6 +18405,8 @@ function sendAvatarFrame(encoded, extras) {
   if (extras && extras.tongueSide) msg.t = extras.tongueSide;
   var backdrop = FaceAvatar.currentBackdrop();
   if (backdrop) msg.b = backdrop;
+  var wearing = FaceAvatar.readStyle();
+  if (wearing !== 'cartoon') msg.a = wearing;
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
   } else {
@@ -18315,7 +18438,7 @@ function avatarStats() {
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h, b, t) {
+function relayAvatarFrameAtHost(sourceId, f, h, b, t, a) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18325,26 +18448,39 @@ function relayAvatarFrameAtHost(sourceId, f, h, b, t) {
   if (typeof h === 'string' && AVATAR_HANDS_CHARS.indexOf(h.length) >= 0) msg.h = h;
   if (typeof b === 'string' && b.length <= AVATAR_BACKDROP_CHARS) msg.b = b;
   if (Number.isInteger(t) && Math.abs(t) <= 100) msg.t = t;
+  // Not checked against this build's list: a newer joiner may wear one we lack.
+  if (typeof a === 'string' && a.length <= AVATAR_ID_CHARS) msg.a = a;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h, b, t) {
+function handleAvatarFrame(peerId, f, h, b, t, a) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h, t);
   if (!frame) return;
   var entry = _avatarReceivers.get(peerId);
-  if (entry) { entry.renderer.setBackdrop(b); entry.renderer.push(frame); return; }
-  var renderer = FaceAvatar.createRenderer({ seed: peerId });
+  if (entry) {
+    var wears = FaceAvatar.avatarById(a).id, now = performance.now();
+    // Building a 3D head is work: a peer that changes on every frame gets the
+    // latest one, not all of them.
+    if (wears !== entry.renderer.style() && now - entry.changedAt >= AVATAR_CHANGE_MS) {
+      entry.changedAt = now;
+      entry.renderer.setStyle(wears);
+    }
+    entry.renderer.setBackdrop(b);
+    entry.renderer.push(frame);
+    return;
+  }
+  var renderer = FaceAvatar.createRenderer({ seed: peerId, style: FaceAvatar.avatarById(a).id });
   if (!renderer.stream) { renderer.destroy(); return; }
   renderer.setBackdrop(b);
   renderer.push(frame);
-  _avatarReceivers.set(peerId, { renderer: renderer });
+  _avatarReceivers.set(peerId, { renderer: renderer, changedAt: performance.now() });
   armAvatarStaleCheck();
   scheduleStageRelayout();
   updatePeerList();
@@ -20445,7 +20581,7 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -20849,7 +20985,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;

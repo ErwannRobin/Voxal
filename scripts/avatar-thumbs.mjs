@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+// Draws the avatar picker's small pictures, src/assets/avatar/thumbs/<id>.jpg,
+// with the app's own renderer. Run it again when an avatar is added or its look
+// changes; the pictures are committed.
+//
+//   node scripts/avatar-thumbs.mjs           the pictures
+//   node scripts/avatar-thumbs.mjs --sheet <file.png>   one large sheet, to look at
+//
+// CHROMIUM=<path> picks a browser.
+/* global document, FaceAvatar */
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+import { readUnder } from './avatar-likeness/serve.mjs';
+
+const args = process.argv.slice(2), sheet = args.includes('--sheet') ? args[args.indexOf('--sheet') + 1] : null;
+const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src');
+const OUT = path.join(SRC, 'assets/avatar/thumbs');
+const srv = http.createServer((q, r) => {
+  const u = q.url.split('?')[0], b = u === '/' ? '<!doctype html><body><script src="/face-avatar.js"></script>' : readUnder(SRC, u);
+  r.writeHead(b ? 200 : 404, { 'Content-Type': u === '/' ? 'text/html' : u.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
+  r.end(b || '');
+}).listen(0, '127.0.0.1');
+await new Promise((r) => srv.on('listening', r));
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+try {
+  const page = await browser.newPage();
+  page.on('console', (m) => { if (['error', 'warning'].includes(m.type()) && !/GPU stall|favicon|404/.test(m.text())) console.error(m.text().slice(0, 800)); });
+  await page.goto(`http://127.0.0.1:${srv.address().port}/`);
+  const pictures = await page.evaluate(async (large) => {
+    const W = 960, H = 720, out = {}, all = document.createElement('canvas');
+    all.width = 4 * 480; all.height = 2 * Math.ceil(FaceAvatar.AVATARS.length / 4) * 360;
+    const pose = (yaw, named) => ({ seq: 0, present: true, q: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], t: [0, 0, -50], shapes: FaceAvatar.BLENDSHAPES.map((n) => named[n] || 0) });
+    const smile = { mouthSmileLeft: 0.55, mouthSmileRight: 0.55 };
+    for (const [i, a] of FaceAvatar.AVATARS.entries()) {
+      const r = FaceAvatar.createRenderer({ seed: 'thumb', style: a.id, width: W, height: H });
+      if (!(await r.ready3d()) && a.head) throw new Error(a.id + ': no 3D head');
+      r.push({ ...pose(0.3, smile), seq: 1 }); r._settle();
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(r.canvas, W / 2 - 290, 40, 580, 580, 0, 0, 128, 128);
+      out[a.id] = c.toDataURL('image/jpeg', 0.86).split(',')[1];
+      if (large) {
+        const x = (i % 4) * 480, y = Math.floor(i / 4) * 720, s = all.getContext('2d');
+        s.drawImage(r.canvas, x, y, 480, 360);
+        r.push({ ...pose(-0.6, { jawOpen: 0.7, eyeBlinkLeft: 0.7, eyeLookOutRight: 0.6, browInnerUp: 0.8 }), seq: 2 }); r._settle();
+        s.drawImage(r.canvas, x, y + 360, 480, 360);
+      }
+      r.destroy();
+    }
+    return { out, sheet: large ? all.toDataURL('image/png').split(',')[1] : null };
+  }, !!sheet);
+  if (sheet) fs.writeFileSync(sheet, Buffer.from(pictures.sheet, 'base64'));
+  else {
+    fs.mkdirSync(OUT, { recursive: true });
+    for (const [id, b] of Object.entries(pictures.out)) fs.writeFileSync(path.join(OUT, id + '.jpg'), Buffer.from(b, 'base64'));
+    console.log(`${Object.keys(pictures.out).length} pictures → src/assets/avatar/thumbs/`);
+  }
+} finally { await browser.close(); srv.close(); }

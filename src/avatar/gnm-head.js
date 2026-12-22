@@ -16,6 +16,7 @@
 // sparse (7% of the vertices), so a frame is a few tens of thousands of
 // additions, where 64 dense targets would be a texture of tens of megabytes.
 import * as THREE from '../assets/three/three.min.js';
+import { coarseNet } from './coarse.js';
 import { fineMaterials, lidEdges } from './gnm-shading.js';
 import { createHands, loadHand } from './hands.js';
 
@@ -180,8 +181,45 @@ function addNormals(pos, nor, index, s, k) {
   }
 }
 
-// opts: { seed: uint32, skin, hair, shirt: '#rrggbb', fine: the finer skin,
-// hair, eyes and shadows of gnm-shading.js }
+// The wireframe's own geometry: two nets (face, clothes), made once per file, on
+// the head's live positions. Each is a fill, which hides the lines behind it,
+// and the lines.
+function wireNets(m, geo) {
+  if (!m.nets) {
+    const rest = new Float32Array(m.vertices * 3), eyes = m.joints.slice(2, 4), mouth = [0, eyes[0][1] - 0.066, eyes[0][2]];
+    for (let i = 0; i < rest.length; i++) rest[i] = m.a.position[i] * m.positionScale;
+    // Close together round the eyes and the mouth, where the expression is.
+    const spread = (x, y, z) => {
+      const d = Math.min(...[...eyes, mouth].map((p) => Math.hypot(x - p[0], y - p[1], z - p[2])));
+      return 0.0045 + 0.0085 * Math.min(1, Math.max(0, (d - 0.02) / 0.05));
+    };
+    m.nets = [coarseNet(rest, m.a.index, m.groups.skin, spread), coarseNet(rest, m.a.index, m.groups.shirt, () => 0.022)];
+  }
+  const fill = new THREE.MeshBasicMaterial({ color: WIRE.fill, transparent: true, opacity: WIRE.fillAlpha, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 });
+  const line = new THREE.LineBasicMaterial({ color: WIRE.line, transparent: true, opacity: 0.85 });
+  const meshes = [], geos = [];
+  for (const net of m.nets) {
+    for (const [index, Kind, mat] of [[net.faces, THREE.Mesh, fill], [net.lines, THREE.LineSegments, line]]) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', geo.attributes.position);
+      g.setIndex(new THREE.BufferAttribute(index, 1));
+      const x = new Kind(g, mat);
+      x.frustumCulled = false;
+      x.renderOrder = Kind === THREE.Mesh ? 1 : 2;
+      geos.push(g); meshes.push(x);
+    }
+  }
+  return { meshes, dispose() { geos.forEach((g) => g.dispose()); fill.dispose(); line.dispose(); } };
+}
+
+// The avatars that are not a person: no hair, no brows, one colour.
+//   clay: the bare head in one smooth colour, eyes and mouth still readable;
+//   wire: a net of lines over a dark, see-through head.
+const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
+
+// opts: { seed: uint32, skin, hair, shirt: '#rrggbb', material: 'clay' or
+// 'wire' (else a person), look: overrides of lookFor(seed), fine: the finer
+// skin, hair, eyes and shadows of gnm-shading.js (a person's only) }
 // → { draw(ctx, w, h, state) → boolean, dispose() }
 export async function createHead(opts) {
   const m = await load();
@@ -191,8 +229,10 @@ export async function createHead(opts) {
   }
   heads++;
   const mine = stage;
+  const clay = opts.material === 'clay', wire = opts.material === 'wire', bare = clay || wire;
   const a = m.a, n = m.vertices;
   const look = Object.assign(lookFor(opts.seed), opts.look);
+  if (bare) look.hair = 0;
 
   // The face at rest: the template plus this peer's identity.
   const base = new Float32Array(n * 3);
@@ -219,6 +259,19 @@ export async function createHead(opts) {
     [SOCK]: col('#7a2a2c'), [GUM]: col('#c4606a'), [TEETH]: col('#f3eee2'), [TONGUE]: calm(col('#b0545c'), 0.2),
     [SCLERA]: col('#f1eeea'), [IRIS]: iris, [PUPIL]: col('#050505'),
   };
+  if (clay) {
+    skin.copy(col(opts.skin)); shirt.copy(skin).multiplyScalar(0.55);
+    lip.copy(skin).multiplyScalar(0.72); flush.copy(skin);
+    flat[SOCK] = flat[GUM] = col(opts.skin).multiplyScalar(0.3);
+    flat[TONGUE] = col(opts.skin).multiplyScalar(0.6);
+    flat[SCLERA] = col('#eef4ff'); flat[IRIS] = col(opts.skin).multiplyScalar(0.35);
+  } else if (wire) {
+    const line = col(WIRE.line);
+    flat[SOCK] = flat[GUM] = col(WIRE.fill);
+    flat[TEETH] = line.clone().multiplyScalar(0.35); flat[TONGUE] = line.clone().multiplyScalar(0.5);
+    flat[SCLERA] = line.clone().multiplyScalar(0.1); flat[IRIS] = line; flat[PUPIL] = col(WIRE.fill);
+    skin.copy(line).multiplyScalar(0.5); shirt.copy(line).multiplyScalar(0.3); flush.copy(skin);
+  }
   const color = new Uint8Array(n * 3);
   const c = new THREE.Color();
   // The tongue's vertices, each with how near the tip it is (0-1).
@@ -258,7 +311,7 @@ export async function createHead(opts) {
     top: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
   };
   let fine = null;
-  if (opts.fine) {
+  if (opts.fine && !bare) {
     // The template at rest, not this peer's face: the detail sits at the same
     // places (nose, ears, lips) whatever the identity.
     const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mask = new Uint8Array(n * 2);
@@ -271,8 +324,12 @@ export async function createHead(opts) {
     for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
     fine.attributes(geo, rest, restN, mask);
   }
-  const drawn = [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', fine ? 'brows' : 'hair'], ['hair', 'hair'], ['shirt', 'top']];
-  if (look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
+  if (clay) { materials.skin.roughness = 0.42; materials.skin.sheen = 0; }
+  if (wire) for (const k of ['mouth', 'eyes']) { materials[k].dispose(); materials[k] = new THREE.MeshBasicMaterial({ vertexColors: true }); }
+  const drawn = wire ? [['mouth', 'mouth'], ['eyes', 'eyes']]
+    : clay ? [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['shirt', 'top']]
+      : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', fine ? 'brows' : 'hair'], ['hair', 'hair'], ['shirt', 'top']];
+  if (!bare && look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
   const mats = [];
   drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
   const mesh = new THREE.Mesh(geo, mats);
@@ -280,6 +337,8 @@ export async function createHead(opts) {
   mesh.castShadow = mesh.receiveShadow = !!fine;
   const root = new THREE.Group();
   root.add(mesh);
+  const nets = wire ? wireNets(m, geo) : null;
+  if (nets) root.add(...nets.meshes);
 
   // --- Animation ---
   const targets = opts.shapeNames.map((name) => (ARKIT_TO_GNM[name] || []).map(([t, g]) => [m.shapeByName.get(t), g]).filter((t) => t[0]));
@@ -397,7 +456,7 @@ export async function createHead(opts) {
     if (!hands) {
       if (!handsAsked) {
         handsAsked = true;
-        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin, flush, shirt, shadows: !!fine }); })
+        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin, flush, shirt, shadows: !!fine, wire: wire ? WIRE.line : null }); })
           .catch((err) => console.warn('[Avatar] 3D hands unavailable:', err && err.message ? err.message : err));
       }
       return;
@@ -459,6 +518,7 @@ export async function createHead(opts) {
       if (disposed) return;
       disposed = true;
       geo.dispose();
+      if (nets) nets.dispose();
       if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
       if (--heads === 0) releaseStage();

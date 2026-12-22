@@ -18,12 +18,25 @@ changing the wire.
 
 ## Turning it on
 
-**Settings → Video → Avatar camera** (both the in-page modal and the desktop
-preferences window; `FaceAvatar.renderModeToggle()` draws both). It stores
-`localStorage['avatar-mode'] = '1'`, or nothing when off. `?avatar=1` on the URL
-turns it on for one page load without writing the key. Switching it restarts a
-running camera into the new mode (`onAvatarModeChanged()`, from the switch or
-from the preferences window through `storage`).
+**In a call**: the mask button at the top right of your own picture, beside the
+flip and the background, opens the avatar picker (`#avatar-popover`): *no avatar*
+(your camera's picture) or one of the avatars below. The same row of chips is in
+**Settings → Video → Avatar** (the in-page modal and the desktop preferences
+window); `FaceAvatar.renderPicker()` draws all three and `FaceAvatar.choose()` is
+the one way to choose. It stores `localStorage['avatar-mode'] = '1'` (absent =
+your picture) and the avatar in `avatar-style`, which is remembered while off.
+`?avatar=1` on the URL turns the mode on for one page load without writing it;
+any pick wins over the URL.
+
+- **To or from your picture** restarts the camera (`onAvatarModeChanged()` →
+  `restartCamera()`). Your tile keeps its place meanwhile. Restarts are done one at a
+  time, and `startVideoShareNow()` asks for the mode again just before it
+  publishes: an avatar picked while the picture is on its way back, or while a
+  background is still downloading, never lets the picture out.
+- **From one avatar to another** is live: no restart, nothing announced; the next
+  frame names the new one.
+- In the picker the arrow keys only move. In a normal radio group they would also
+  choose, and one press too many would show your picture.
 
 Turn the camera on and **your own avatar appears at once** in your self tile,
 alone in a room or not: "Loading your avatar…" while the runtime and model
@@ -38,7 +51,7 @@ payload bandwidth.
 
 The models (`face_landmarker.task`, 3.6 MB, and `hand_landmarker.task`, 7.8 MB,
 both Apache-2.0) are fetched by `make face-assets` / `scripts/face-fetch.sh` into
-`src/assets/seg/`, pinned by sha256 and gitignored. `make dev`, `make run-web` and the Vercel build stage it;
+`src/assets/seg/`, pinned by sha256 and gitignored. `make dev`, `make run-web`, the desktop builds of the `Makefile` and the Vercel build stage them;
 `make cap-sync` strips them from the mobile bundles, which fetch them from
 `web.voxal.app` like the rest of the runtime (`VideoEffects.visionAssetBase()`).
 
@@ -110,17 +123,42 @@ axes, so turn, tilt and perspective come from one rotation. Rotation is drawn at
 palette (skin, hair, shirt, background) is a hash of the peer id, so a peer looks
 the same on every screen.
 
-## The GNM head (`avatar-style` = `3d`)
+## The avatars (`FaceAvatar.AVATARS`)
 
-A second look for the same frames, **off by default** and compared with the
-cartoon above: Google's GNM head, a real 3D head with eyeballs, teeth and a
-tongue. **Settings → Video → 3D avatars** (both documents,
-`FaceAvatar.renderStyleToggle()`) stores `localStorage['avatar-style'] = '3d'`,
-or nothing when off; `?avatar=3d` turns it and avatar mode on for one page load.
-It is a choice of the **receiver**: every avatar on this device is drawn that
-way, nothing on the wire changes, and the sender does not know. It applies live
-to every avatar on screen, with no camera restart; `face-avatar.js` listens to
-`storage` itself, so a change in the preferences window needs no bridge.
+| Id | |
+|---|---|
+| `cartoon` | the 2D head above; the default, and what an unknown id is drawn as |
+| `3d` | a 3D face from a hash of the peer id: a different one per peer |
+| `face1` … `face4` | four fixed 3D faces |
+| `blue` | the bare 3D head in one smooth blue, after the plain heads of 3D demos |
+| `wire` | the same head as a net of lines |
+
+It is the **sender's** choice, like a background: `a` in every `avatar-frame` is
+the id (absent = the cartoon), and everybody draws that one. An id is therefore
+**for good**: never rename or reuse one. A host relays an id it does not know (16
+characters at most), and a receiver draws the cartoon for it. A receiver changes a
+peer's avatar at most twice a second (`AVATAR_CHANGE_MS`), since each 3D head has
+to be built. A build older than `a` ignores it and draws its own style.
+
+The chips' pictures are `src/assets/avatar/thumbs/<id>.jpg`, drawn by
+`node scripts/avatar-thumbs.mjs` (`--sheet out.png` for a large sheet of all).
+Run it after adding an avatar or changing a look.
+
+**The wireframe's net.** GNM has 17,821 vertices: drawn as lines, all of them, the
+head is a solid blob. `src/avatar/coarse.js` picks about a thousand, closer
+together round the eyes and mouth, and joins those whose areas touch. The net
+indexes the head's own vertices, so every expression moves it at no extra cost. A
+dark, partly see-through fill of the same net hides the lines behind.
+
+**What it costs a receiver.** The senders choose how many 3D heads there are, and
+each is worked out on the page's own thread, so together they get at most 40% of
+it (`HEAD3D_SHARE`): beyond that every head is drawn less often, down to 5 times a
+second. Not measured on a phone.
+
+## The GNM head
+
+Google's GNM head, a real 3D head with eyeballs, teeth and a tongue: every avatar
+but the cartoon.
 
 **The asset.** `src/assets/avatar/gnm-head.bin` (2.7 MB, committed, loaded the
 first time a 3D head is drawn) is baked by `make gnm-head`
