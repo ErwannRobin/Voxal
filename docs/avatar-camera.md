@@ -169,7 +169,8 @@ too much.
   a rendered face only (above).
 - **The avatar is generic.** Nothing of the sender's appearance is sent. A
   personal avatar (a GNM identity, a photo-textured mesh, a chosen character)
-  would be sent once, not per frame.
+  would be sent once, not per frame. Taking the face shape from the camera's
+  landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
 
 ## Tests
 
