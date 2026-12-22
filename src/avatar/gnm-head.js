@@ -16,7 +16,7 @@
 // sparse (7% of the vertices), so a frame is a few tens of thousands of
 // additions, where 64 dense targets would be a texture of tens of megabytes.
 import * as THREE from '../assets/three/three.min.js';
-import { fineMaterials } from './gnm-shading.js';
+import { fineMaterials, lidEdges } from './gnm-shading.js';
 
 const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, CLOTH = 11;
 const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
@@ -66,6 +66,8 @@ export const ARKIT_TO_GNM = {
   tongueOut: [['tongue_out', 1]],
 };
 
+const KEY_DIR = new THREE.Vector3(-0.6, 0.75, 1.0);   // toward the main light
+
 let model = null;       // Promise of the parsed file
 let stage = null;       // the shared renderer, while any head is alive
 let heads = 0;
@@ -110,13 +112,21 @@ function createStage() {
   const camera = new THREE.PerspectiveCamera(21, 4 / 3, 0.2, 4);
   scene.add(new THREE.HemisphereLight('#e6ecff', '#8a6a5a', 1.15));
   const key = new THREE.DirectionalLight('#fff1e0', 2.1);
-  key.position.set(-0.6, 0.75, 1.0);
+  key.position.copy(KEY_DIR);
   const fill = new THREE.DirectionalLight('#cfe0ff', 0.45);
   fill.position.set(1, 0.1, 0.7);
   const rim = new THREE.DirectionalLight('#dbe8ff', 2.4);
   rim.position.set(0.7, 0.6, -1);
   scene.add(key, fill, rim);
-  const s = { canvas, renderer, scene, camera, lost: false };
+  // Shadows are for the finer heads only: draw() turns them on per head.
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  key.shadow.mapSize.set(512, 512);
+  key.shadow.bias = -0.0015;
+  key.shadow.normalBias = 0.0012;
+  Object.assign(key.shadow.camera, { left: -0.24, right: 0.24, top: 0.24, bottom: -0.24, near: 0.1, far: 1.1 });
+  scene.add(key.target);
+  const s = { canvas, renderer, scene, camera, key, lost: false };
   s.onLost = (e) => { e.preventDefault(); s.lost = true; };
   canvas.addEventListener('webglcontextlost', s.onLost);
   return s;
@@ -127,6 +137,7 @@ function releaseStage() {
   stage = null;
   if (!s) return;
   s.canvas.removeEventListener('webglcontextlost', s.onLost);
+  s.key.dispose();
   s.renderer.dispose();
   s.renderer.forceContextLoss();
   s.canvas.width = s.canvas.height = 0;
@@ -166,8 +177,8 @@ function addNormals(pos, nor, index, s, k) {
   }
 }
 
-// opts: { seed: uint32, skin, hair, shirt: '#rrggbb', fine: the finer skin and
-// hair of gnm-shading.js }
+// opts: { seed: uint32, skin, hair, shirt: '#rrggbb', fine: the finer skin,
+// hair, eyes and shadows of gnm-shading.js }
 // → { draw(ctx, w, h, state) → boolean, dispose() }
 export async function createHead(opts) {
   const m = await load();
@@ -237,15 +248,17 @@ export async function createHead(opts) {
     hair: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }),
     top: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
   };
-  const fine = opts.fine ? fineMaterials(look.hair) : null;
-  if (fine) {
-    materials.skin.dispose(); materials.hair.dispose();
-    Object.assign(materials, { skin: fine.skin, hair: fine.hair, brows: fine.brows });
+  let fine = null;
+  if (opts.fine) {
     // The template at rest, not this peer's face: the detail sits at the same
     // places (nose, ears, lips) whatever the identity.
     const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mask = new Uint8Array(n * 2);
     for (let i = 0; i < rest.length; i++) rest[i] = a.position[i] * m.positionScale;
     addNormals(rest, restN, a.index, 0, a.index.length);
+    if (!m.lids) m.lids = lidEdges(rest, a.index, a.cls, m.groups.skin, m.joints);
+    fine = fineMaterials(look.hair, { iris, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids });
+    for (const k of ['skin', 'hair', 'eyes']) materials[k].dispose();
+    Object.assign(materials, { skin: fine.skin, hair: fine.hair, brows: fine.brows, eyes: fine.eyes });
     for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
     fine.attributes(geo, rest, restN, mask);
   }
@@ -255,6 +268,7 @@ export async function createHead(opts) {
   drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
   const mesh = new THREE.Mesh(geo, mats);
   mesh.frustumCulled = false;
+  mesh.castShadow = mesh.receiveShadow = !!fine;
   const root = new THREE.Group();
   root.add(mesh);
 
@@ -298,7 +312,7 @@ export async function createHead(opts) {
     });
     qh.set(st.q[0], st.q[1], st.q[2], st.q[3]);
     const M = R.makeRotationFromQuaternion(qh).elements, J = joints[1];
-    if (fine) fine.turn(R);
+    if (fine) { fine.turn(R); fine.look(pos, joints, eyes); }
     for (let i = 0; i < n; i++) {
       const p = i * 3;
       let x = pos[p], y = pos[p + 1], z = pos[p + 2];
@@ -338,7 +352,7 @@ export async function createHead(opts) {
     // drawn (the context is gone): the caller falls back.
     draw(ctx, w, h, st) {
       if (disposed || mine.lost || mine !== stage) return false;
-      const { renderer, scene, camera, canvas } = mine;
+      const { renderer, scene, camera, canvas, key } = mine;
       if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
       deform(st);
       // Where the head is, gently: it stays in frame however the person moves.
@@ -351,6 +365,10 @@ export async function createHead(opts) {
       camera.position.set(0, 0.02, 1.0);
       camera.lookAt(v.set(0, 0, 0));
       camera.updateProjectionMatrix();
+      // The light follows the head, so the shadow map is spent on it alone.
+      key.castShadow = !!fine;
+      key.target.position.set(root.position.x, root.position.y + 0.29 * s, 0.03);
+      key.position.copy(KEY_DIR).setLength(0.6).add(key.target.position);
       scene.add(root);
       renderer.render(scene, camera);
       scene.remove(root);

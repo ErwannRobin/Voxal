@@ -15,7 +15,7 @@ Opt-in (Settings → Video → Avatar camera, or `?avatar=1`): blendshapes + hea
 - [ ] Decide on the 3D GNM head (Settings → Video → 3D avatars, off by default) against the cartoon: look, and CPU per head on a phone. If not kept: remove the switch, `src/avatar/`, `src/assets/avatar/`, `scripts/gnm-*`.
 - [ ] A personal avatar sent once (a GNM identity, a chosen character) instead of the generic head.
   - Face shape from MediaPipe's landmarks: measured on synthetic people, **no-go as is** (`docs/avatar-likeness.md`). Open: the owner's real-face check with `make likeness-test`, GNM's `edge_xxs` landmark model, or shape/colours/hair chosen by hand.
-  - Finer skin and hair for the 3D head: prototype behind `?avatar=3d&shading=fine`. Open: the cost on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`), then on by default or not; cast shadows, eyes, hair outline.
+  - Finer skin, hair, eyes and shadows for the 3D head: prototype behind `?avatar=3d&shading=fine`. Open: the cost on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`), then on by default or not; hair outline, seam of the long style.
 
 ## 🧪 BackgroundMattingV2 experiment (`docs/bgm-evaluation.md`)
 

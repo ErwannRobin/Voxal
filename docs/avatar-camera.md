@@ -154,12 +154,25 @@ than a pixel. If a new Three.js no longer matches, the plain material is used.
 
 ![Today above, finer shading below](avatar-shading.jpg)
 
-`node scripts/avatar-preview.mjs` draws that picture and times a frame (`--gpu`
-for the machine's own graphics chip). In **software rendering** a head took 73-75 ms
-today and 85-95 ms finer at 640x480, and 126-150 → 169-222 ms at 1280x960. That says the
-pixels cost more; it does not say how much on a real chip, which is **not
-measured**. The main-thread work of a frame is the same bar one uniform. Not done:
-cast shadows, eyes, and the hair's hard outline and the seam of the long style.
+**Eyes** (`EYE_DETAIL`): iris fibres, a dark rim and a soft pupil from the distance
+to the eye's axis; a white that reddens toward the corners; a window-shaped
+reflection on the cornea's own dome; shade under the lids. `lidEdges()` finds three
+vertices on each lid's edge once per head file (about 40 ms), and a parabola through
+them follows every blink. **Shadows**: the main light casts, from a 512 px shadow
+map that follows the head, so a chin shades the neck and shirt and long hair
+the cheek. Ten steady samples replace Three's dithered five. Only finer heads turn
+the shadow on; a plain head on the same renderer is unchanged (tested).
+
+`node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu`
+for the machine's own graphics chip). In **software rendering**, median per head:
+
+| | today | finer, no shadows | finer |
+|---|---|---|---|
+| 640x480 | 70-71 ms | 105 ms | 137 ms |
+| 1280x960 | 126-144 ms | 198 ms | 281 ms |
+
+So about twice today's cost there. On a real chip or a phone it is **not
+measured**. Not done: the hair's hard outline and the seam of the long style.
 
 **Checked** by closing the loop: 3D heads in known poses, shown to the real Face
 Landmarker, read back as the same expression on the same side (blinks, one-sided
