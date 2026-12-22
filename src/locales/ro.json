@@ -197,6 +197,8 @@
   "ui.automatic_free_public_relay": "Automat — releu public gratuit",
   "ui.avatar_camera": "Cameră avatar",
   "ui.avatar_camera_hint": "Experimental. În loc de imaginea ta, camera trimite doar cum se mișcă fața ta, iar toți văd un cap de desen animat care te urmează. Folosește o fracțiune infimă din upload-ul unui video. Fața ta este urmărită pe acest dispozitiv. Previzualizarea îți arată avatarul; comutarea repornește camera.",
+  "ui.avatars_3d": "Avataruri 3D",
+  "ui.avatars_3d_hint": "Cum arată avatarurile pe acest dispozitiv, al tău și ale celorlalți: capete 3D realiste în loc de desene animate. Fețele sunt inventate, nu seamănă cu persoana. Folosește mai multă putere de procesare și descarcă 3 MB prima dată.",
   "ui.back": "Înapoi",
   "ui.background": "Fundal",
   "ui.best_quality": "Calitate maximă",

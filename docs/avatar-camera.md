@@ -111,6 +111,49 @@ axes, so turn, tilt and perspective come from one rotation. Rotation is drawn at
 palette (skin, hair, shirt, background) is a hash of the peer id, so a peer looks
 the same on every screen.
 
+## The GNM head (`avatar-style` = `3d`)
+
+A second look for the same frames, **off by default** and compared with the
+cartoon above: Google's GNM head, a real 3D head with eyeballs, teeth and a
+tongue. **Settings → Video → 3D avatars** (both documents,
+`FaceAvatar.renderStyleToggle()`) stores `localStorage['avatar-style'] = '3d'`,
+or nothing when off; `?avatar=3d` turns it and avatar mode on for one page load.
+It is a choice of the **receiver**: every avatar on this device is drawn that
+way, nothing on the wire changes, and the sender does not know. It applies live
+to every avatar on screen, with no camera restart; `face-avatar.js` listens to
+`storage` itself, so a change in the preferences window needs no bridge.
+
+**The asset.** `src/assets/avatar/gnm-head.bin` (2.7 MB, committed, loaded the
+first time a 3D head is drawn) is baked by `make gnm-head`
+(`scripts/gnm-convert.py`) from GNM Head v4.0's *OpenXR variant*: the
+17,821-vertex mesh with 68 named expressions. That variant is why no learned
+mapping is needed: `ARKIT_TO_GNM` in `src/avatar/gnm-head.js` is a table of
+names. Expressions are stored sparse (they touch 7% of the vertices), identity
+is cut to 8 components. GNM has no hair, brows, clothes or colour; the script
+adds hair (three short styles and a long one), brows and a shirt as patches of
+GNM's own surface pushed out along the normal, so they follow the face, plus
+baked ambient occlusion. Apache-2.0: the licence and the statement of changes
+are in `src/assets/avatar/`.
+
+**Drawing.** One WebGL context for all heads (Three.js, the vendored build),
+rendered in turn and copied onto each avatar's own 2D canvas; released with the
+last head. Expressions, head and eye rotation and normals are computed on the
+CPU. A draw happens at most ~30 times a second, 5 when nothing moves. While the
+module loads, when it cannot, or once its context is lost, the cartoon is drawn.
+A peer's face shape, hair and eye colour come from a hash of the peer id, like
+the palette: a different face per peer, **not that person's face**.
+
+**Checked** by closing the loop: 3D heads in known poses, shown to the real Face
+Landmarker, read back as the same expression on the same side (blinks, one-sided
+smile, jaw, pucker, gaze, mouth left) and the same yaw/pitch/roll (within ~3°).
+Brow-down reads as "brows not up", and look-up only weakly.
+
+**Not known yet.** Cost on real devices: the deformation measured 3–8 ms a frame
+in a cloud container, per head, on the main thread — the first thing to watch
+with several avatars on a phone. The GPU cost was only seen in software
+rendering. Moving the deformation to the vertex shader is the next step if it is
+too much.
+
 ## Known gaps
 
 - **No lip sync guarantee.** Frames ride a reliable, ordered data channel through
@@ -122,14 +165,16 @@ the same on every screen.
 - **Switching mode restarts the camera** — peers see the tile drop and return,
   as for Full HD.
 - **Untested on real devices**: tracking quality, CPU/battery on phones, Safari
-  and WKWebView (`captureStream` on a 2D canvas), and left/right of the
-  blendshapes against a real face (the code assumes MediaPipe's "Left" is the
-  subject's left, at +x in camera space).
+  and WKWebView (`captureStream` on a 2D canvas). Left/right has been checked on
+  a rendered face only (above).
 - **The avatar is generic.** Nothing of the sender's appearance is sent. A
   personal avatar (a GNM identity, a photo-textured mesh, a chosen character)
   would be sent once, not per frame.
 
 ## Tests
+
+The `3D head` group covers the name table against the baked file, movement and
+side, the single shared context and its release, both fallbacks and the opt-in.
 
 `tests/e2e/unit-face-avatar.spec.js`: the codec (round trip, clamping, malformed
 input), `poseFromMatrix`, the renderer (live track, sequence ordering, that the

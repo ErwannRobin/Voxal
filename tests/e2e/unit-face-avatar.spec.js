@@ -470,3 +470,152 @@ test.describe('tracker on the real runtime', () => {
     expect(out.anyFace).toBe(false);
   });
 });
+
+// The GNM head (src/avatar/gnm-head.js), drawn instead of the cartoon in the
+// '3d' style. Small canvases: CI draws WebGL in software.
+test.describe('3D head', () => {
+  test('every tracked expression has a GNM target that exists in the baked file', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const mod = await import('/avatar/gnm-head.js');
+      const m = await mod.load();
+      const names = FaceAvatar.BLENDSHAPES;
+      return {
+        unmapped: names.filter((n) => !(mod.ARKIT_TO_GNM[n] || []).length),
+        unknown: Object.keys(mod.ARKIT_TO_GNM).filter((n) => !names.includes(n)),
+        missing: Object.values(mod.ARKIT_TO_GNM).flat().map((t) => t[0]).filter((t) => !m.shapeByName.has(t)),
+      };
+    });
+    expect(out).toEqual({ unmapped: [], unknown: [], missing: [] });
+  });
+
+  test('draws, and moves with the jaw, a turn and a blink on the right side', async ({ page }) => {
+    const out = await page.evaluate(async (mk) => {
+      const make = eval(mk);
+      const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: '3d', width: 320, height: 240 });
+      const ready = await r.ready3d();
+      const ctx = r.canvas.getContext('2d');
+      let seq = 0;
+      const snap = (named, q) => { r.push(make(++seq, named, q)); r._settle(); return ctx.getImageData(0, 0, 320, 240).data; };
+      // Changed pixels, and their mean x.
+      const diff = (a, b) => {
+        let n = 0, sx = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) { n++; sx += (i / 4) % 320; }
+        }
+        return { n, x: n ? sx / n : 0 };
+      };
+      const rest = snap({});
+      const res = { ready, is3d: r.is3d(), same: diff(rest, snap({})), jaw: diff(rest, snap({ jawOpen: 1 })),
+        yaw: diff(rest, snap({}, [0, Math.sin(0.25), 0, Math.cos(0.25)])), blinkL: diff(rest, snap({ eyeBlinkLeft: 1 })) };
+      r.destroy();
+      return res;
+    }, frameJs());
+    expect(out.ready).toBe(true);
+    expect(out.is3d).toBe(true);
+    expect(out.same.n).toBe(0);
+    expect(out.jaw.n).toBeGreaterThan(150);
+    expect(out.yaw.n).toBeGreaterThan(1000);
+    expect(out.blinkL.n).toBeGreaterThan(10);
+    expect(out.blinkL.x).toBeGreaterThan(160);     // unmirrored: the subject's left is on the right
+  });
+
+  test('all heads share one WebGL context, released with the last of them', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const gls = new Set();
+      const orig = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...a) {
+        const c = orig.call(this, type, ...a);
+        if (c && /webgl/.test(type)) gls.add(c);
+        return c;
+      };
+      const make = (i) => FaceAvatar.createRenderer({ seed: 'p' + i, style: '3d', width: 64, height: 48 });
+      const list = Array.from({ length: 5 }, (_, i) => make(i));
+      const ready = await Promise.all(list.map((r) => r.ready3d()));
+      const during = gls.size;
+      list.slice(1).forEach((r) => r.destroy());
+      const lostEarly = [...gls].some((g) => g.isContextLost());
+      list[0].destroy();
+      const lostAtEnd = [...gls].every((g) => g.isContextLost());
+      const again = make(9);
+      const back = await again.ready3d();
+      again.destroy();
+      return { ready, during, lostEarly, lostAtEnd, back };
+    });
+    expect(out).toEqual({ ready: [true, true, true, true, true], during: 1, lostEarly: false, lostAtEnd: true, back: true });
+  });
+
+  test('without its file, or once its context is lost, the cartoon is drawn', async ({ page }) => {
+    await page.route('**/gnm-head.bin', (r) => r.fulfill({ status: 404 }), { times: 1 });
+    const out = await page.evaluate(async () => {
+      let gl = null;
+      const orig = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...a) {
+        const c = orig.call(this, type, ...a);
+        if (c && /webgl/.test(type)) gl = c;
+        return c;
+      };
+      const painted = (r) => r.canvas.getContext('2d').getImageData(32, 22, 1, 1).data[3] === 255;
+      const a = FaceAvatar.createRenderer({ seed: 'a', style: '3d', width: 64, height: 48 });
+      const missing = { ready: await a.ready3d(), is3d: a.is3d(), painted: painted(a), live: a.stream.getVideoTracks()[0].readyState };
+      a.destroy();
+      const b = FaceAvatar.createRenderer({ seed: 'b', style: '3d', width: 64, height: 48 });
+      const ready = await b.ready3d();
+      gl.getExtension('WEBGL_lose_context').loseContext();
+      await new Promise((r) => setTimeout(r, 100));
+      b._settle();
+      const lost = { ready, is3d: b.is3d(), painted: painted(b) };
+      b.destroy();
+      return { missing, lost };
+    });
+    expect(out.missing).toEqual({ ready: false, is3d: false, painted: true, live: 'live' });
+    expect(out.lost).toEqual({ ready: true, is3d: false, painted: true });
+  });
+
+  test('the Settings switch restyles live avatars, and only those that follow it', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const btn = document.getElementById('btn-avatar-style');
+      const make = (o) => FaceAvatar.createRenderer(Object.assign({ seed: 'a', width: 64, height: 48 }, o));
+      const r = make(), fixed = make({ style: 'cartoon' });
+      const track = r.stream.getVideoTracks()[0];
+      const state = async () => { await r.ready3d(); return [r.is3d(), fixed.is3d(), btn.getAttribute('aria-checked'), localStorage.getItem('avatar-style')]; };
+      const before = await state();
+      btn.click();
+      const on = await state();
+      btn.click();
+      const off = await state();
+      btn.click(); btn.click();            // off again before the head has loaded
+      await new Promise((res) => setTimeout(res, 300));
+      const raced = await state();
+      const live = track.readyState;
+      r.destroy(); fixed.destroy();
+      return { before, on, off, raced, live };
+    });
+    expect(out.before).toEqual([false, false, 'false', null]);
+    expect(out.on).toEqual([true, false, 'true', '3d']);
+    expect(out.off).toEqual([false, false, 'false', null]);
+    expect(out.raced).toEqual([false, false, 'false', null]);
+    expect(out.live).toBe('live');         // no camera restart, no new track
+  });
+
+  test('switched in the preferences window, the main window follows', async ({ page, context }) => {
+    const prefs = await context.newPage();
+    await prefs.goto('/settings.html');
+    await page.evaluate(() => { window._r = FaceAvatar.createRenderer({ seed: 'a', width: 64, height: 48 }); });
+    await prefs.evaluate(() => document.getElementById('btn-avatar-style').click());
+    await expect.poll(() => page.evaluate(() => [window._r.is3d(), document.getElementById('btn-avatar-style').getAttribute('aria-checked')]))
+      .toEqual([true, 'true']);
+    await page.evaluate(() => window._r.destroy());
+  });
+
+  test('is opt-in: the cartoon by default, 3d by key or by ?avatar=3d', async ({ page }) => {
+    expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['cartoon', false]);
+    await page.evaluate(() => localStorage.setItem(FaceAvatar.STYLE_KEY, '3d'));
+    expect(await page.evaluate(() => FaceAvatar.readStyle())).toBe('3d');
+    await page.evaluate(() => localStorage.removeItem(FaceAvatar.STYLE_KEY));
+    await page.goto('/?avatar=3d');
+    expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['3d', true]);
+    // The switch wins over the URL.
+    await page.evaluate(() => document.getElementById('btn-avatar-style').click());
+    expect(await page.evaluate(() => FaceAvatar.readStyle())).toBe('cartoon');
+  });
+});

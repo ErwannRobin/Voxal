@@ -1,0 +1,348 @@
+// The avatar camera's 3D head (PROTOTYPE; see docs/avatar-camera.md).
+//
+// Google's GNM head (Apache-2.0), baked by scripts/gnm-convert.py into
+// src/assets/avatar/gnm-head.bin, drawn with the app's vendored Three.js.
+// An ES module, loaded with import() by face-avatar.js the first time an avatar
+// is drawn in the `3d` style; until it is ready, or if anything here fails, the
+// caller draws its cartoon head instead.
+//
+// ONE WebGL context for every avatar on the page. Each head is rendered into
+// the same canvas in turn and copied onto its own 2D canvas by the caller, in
+// the same task (so no preserveDrawingBuffer). A context per head would run
+// into Chromium's 16-context limit, which kills the OLDEST one — the user's own
+// camera pipeline.
+//
+// Expressions are added up on the CPU, not as GPU morph targets: they are
+// sparse (7% of the vertices), so a frame is a few tens of thousands of
+// additions, where 64 dense targets would be a texture of tens of megabytes.
+import * as THREE from '../assets/three/three.min.js';
+
+const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, CLOTH = 11;
+const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
+const HAIR_LONG = 3;    // the style that also wears the 'curtain' group
+const HAIR_STYLES = 4;
+const EYE_COLORS = ['#6b4a2f', '#3f2a1c', '#4f7596', '#5f7f55', '#7d6a3f', '#5b6b78'];
+
+// ARKit blendshape (what the tracker reports and the wire carries) → GNM's
+// named expressions, which follow the Android OpenXR face-tracking set. The two
+// describe the same muscles; where OpenXR splits a shape in quarters, one ARKit
+// shape drives them all. [target, gain]
+const both = (n, g = 1) => [[n + '_l', g], [n + '_r', g]];
+const lr = (arkit, n, g = 1) => ({ [arkit + 'Left']: [[n + '_l', g]], [arkit + 'Right']: [[n + '_r', g]] });
+export const ARKIT_TO_GNM = {
+  ...lr('browDown', 'brow_lowerer'),
+  browInnerUp: both('inner_brow_raiser'),
+  ...lr('browOuterUp', 'outer_brow_raiser'),
+  cheekPuff: both('cheek_puff'),
+  ...lr('cheekSquint', 'cheek_raiser'),
+  // The tracker reports about 0.6 for a lid that is fully shut.
+  ...lr('eyeBlink', 'eyes_closed', 1.35),
+  ...lr('eyeSquint', 'lid_tightener'),
+  ...lr('eyeWide', 'upper_lid_raiser'),
+  ...lr('eyeLookDown', 'eyes_look_down'),
+  ...lr('eyeLookUp', 'eyes_look_up'),
+  // "In" is toward the nose: the subject's left eye looking in looks right.
+  eyeLookInLeft: [['eyes_look_right_l', 1]], eyeLookOutLeft: [['eyes_look_left_l', 1]],
+  eyeLookInRight: [['eyes_look_left_r', 1]], eyeLookOutRight: [['eyes_look_right_r', 1]],
+  jawOpen: [['jaw_drop', 1]],
+  jawForward: [['jaw_thrust', 1]],
+  jawLeft: [['jaw_sideways_left', 1]], jawRight: [['jaw_sideways_right', 1]],
+  mouthClose: [['lips_toward', 1]],
+  mouthFunnel: [['lip_funneler_lb', 1], ['lip_funneler_lt', 1], ['lip_funneler_rb', 1], ['lip_funneler_rt', 1]],
+  mouthPucker: both('lip_pucker'),
+  mouthLeft: [['mouth_left', 1]], mouthRight: [['mouth_right', 1]],
+  ...lr('mouthSmile', 'lip_corner_puller'),
+  ...lr('mouthFrown', 'lip_corner_depressor'),
+  ...lr('mouthDimple', 'dimpler'),
+  ...lr('mouthStretch', 'lip_stretcher'),
+  ...lr('mouthPress', 'lip_pressor'),
+  mouthRollLower: [['lip_suck_lb', 1], ['lip_suck_rb', 1]],
+  mouthRollUpper: [['lip_suck_lt', 1], ['lip_suck_rt', 1]],
+  mouthShrugLower: [['chin_raiser_b', 1]], mouthShrugUpper: [['chin_raiser_t', 1]],
+  ...lr('mouthUpperUp', 'upper_lip_raiser'),
+  ...lr('mouthLowerDown', 'lower_lip_depressor'),
+  ...lr('noseSneer', 'nose_wrinkler'),
+  tongueOut: [['tongue_out', 1]],
+};
+
+let model = null;       // Promise of the parsed file
+let stage = null;       // the shared renderer, while any head is alive
+let heads = 0;
+
+export function parse(buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, false) !== 0x56584748) throw new Error('not a VXGH file');
+  const len = dv.getUint32(4, true);
+  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, len)));
+  const at = 8 + len;
+  const a = {};
+  for (const k of Object.keys(head.arrays)) {
+    const [type, off, n] = head.arrays[k];
+    a[k] = new TYPES[type](buf, at + off, n);
+  }
+  head.a = a;
+  head.shapeByName = new Map(head.shapes.map((s) => [s[0], s]));
+  return head;
+}
+
+export function load() {
+  if (!model) {
+    const url = new URL('../assets/avatar/gnm-head.bin', import.meta.url);
+    model = fetch(url).then((r) => {
+      if (!r.ok) throw new Error('gnm-head.bin: HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(parse);
+    model.catch(() => { model = null; });
+  }
+  return model;
+}
+
+// --- The shared stage -------------------------------------------------------
+
+function createStage() {
+  const canvas = document.createElement('canvas');
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
+  renderer.setClearColor(0, 0);
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 0.92;
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(21, 4 / 3, 0.2, 4);
+  scene.add(new THREE.HemisphereLight('#e6ecff', '#8a6a5a', 1.15));
+  const key = new THREE.DirectionalLight('#fff1e0', 2.1);
+  key.position.set(-0.6, 0.75, 1.0);
+  const fill = new THREE.DirectionalLight('#cfe0ff', 0.45);
+  fill.position.set(1, 0.1, 0.7);
+  const rim = new THREE.DirectionalLight('#dbe8ff', 2.4);
+  rim.position.set(0.7, 0.6, -1);
+  scene.add(key, fill, rim);
+  const s = { canvas, renderer, scene, camera, lost: false };
+  s.onLost = (e) => { e.preventDefault(); s.lost = true; };
+  canvas.addEventListener('webglcontextlost', s.onLost);
+  return s;
+}
+
+function releaseStage() {
+  const s = stage;
+  stage = null;
+  if (!s) return;
+  s.canvas.removeEventListener('webglcontextlost', s.onLost);
+  s.renderer.dispose();
+  s.renderer.forceContextLoss();
+  s.canvas.width = s.canvas.height = 0;
+}
+
+// --- One head ---------------------------------------------------------------
+
+function rng(seed) {
+  let h = seed >>> 0;
+  return () => {
+    h = (h + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Everything that makes one peer look unlike the next, from the peer id's hash.
+export function lookFor(seed) {
+  const r = rng(seed);
+  const identity = [];
+  // Well inside the model's ±3 range: a face, not a caricature.
+  for (let i = 0; i < 8; i++) identity.push((r() + r() + r() - 1.5) * 1.5);
+  return { identity, hair: Math.floor(r() * HAIR_STYLES), eyes: EYE_COLORS[Math.floor(r() * EYE_COLORS.length)] };
+}
+
+// opts: { seed: uint32, skin, hair, shirt: '#rrggbb' }
+// → { draw(ctx, w, h, state) → boolean, dispose() }
+export async function createHead(opts) {
+  const m = await load();
+  if (!stage || stage.lost) {
+    if (stage) releaseStage();
+    stage = createStage();
+  }
+  heads++;
+  const mine = stage;
+  const a = m.a, n = m.vertices;
+  const look = Object.assign(lookFor(opts.seed), opts.look);
+
+  // The face at rest: the template plus this peer's identity.
+  const base = new Float32Array(n * 3);
+  for (let i = 0; i < base.length; i++) base[i] = a.position[i] * m.positionScale;
+  const H = m.hair;
+  for (let i = 0; i < H.count * 3; i++) {
+    base[H.first * 3 + i] += a.hairNormal[i] / 127 * a.hairLift[look.hair * H.count + (i / 3 | 0)] * 1e-6;
+  }
+  const joints = m.joints.map((j) => j.slice());
+  look.identity.forEach((w, c) => {
+    const k = w * m.identityScale[c], off = c * n * 3;
+    for (let i = 0; i < base.length; i++) base[i] += a.identity[off + i] * k;
+    joints.forEach((j, ji) => { for (let x = 0; x < 3; x++) j[x] += m.jointIdentity[c][ji][x] * w; });
+  });
+
+  // --- Colour ---
+  const col = (hex) => new THREE.Color(hex);
+  const calm = (c, k) => { const g = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.lerp(new THREE.Color(g, g, g), k); };
+  const skin = calm(col(opts.skin), 0.22), hair = calm(col(opts.hair), 0.25), iris = col(look.eyes);
+  const shirt = calm(col(opts.shirt), 0.3);
+  const lip = skin.clone().lerp(col('#a8323c').multiplyScalar(0.4 + skin.r), 0.42).multiplyScalar(0.85);
+  const flush = skin.clone().lerp(col('#e0453c').multiplyScalar(0.35 + skin.r), 0.24);
+  const flat = {
+    [SOCK]: col('#7a2a2c'), [GUM]: col('#c4606a'), [TEETH]: col('#f3eee2'), [TONGUE]: calm(col('#b0545c'), 0.2),
+    [SCLERA]: col('#f1eeea'), [IRIS]: iris, [PUPIL]: col('#050505'),
+  };
+  const color = new Uint8Array(n * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const k = a.cls[i], ao = a.ao[i] / 255;
+    if (k === SKIN) c.copy(skin).lerp(flush, a.blush[i] / 255).lerp(lip, a.aux[i] / 255);
+    else if (k === LASH) c.copy(skin).multiplyScalar(0.16);
+    else if (k >= CLOTH) c.copy(shirt);
+    else if (k >= HAIR) c.copy(hair).multiplyScalar(k === HAIR ? 0.72 + 0.4 * a.aux[i] / 255 : 0.8);
+    else c.copy(flat[k]);
+    // Light that reaches a crease has bounced off skin: it goes red before it
+    // goes dark.
+    color[i * 3] = 255 * Math.min(1, c.r * ao ** 0.75);
+    color[i * 3 + 1] = 255 * Math.min(1, c.g * ao ** 1.15);
+    color[i * 3 + 2] = 255 * Math.min(1, c.b * ao ** 1.2);
+  }
+
+  // --- Geometry: one vertex buffer, one draw per material ---
+  const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3);
+  const geo = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
+  const norAttr = new THREE.BufferAttribute(nor, 3).setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', posAttr);
+  geo.setAttribute('normal', norAttr);
+  geo.setAttribute('color', new THREE.BufferAttribute(color, 3, true));
+  geo.setIndex(new THREE.BufferAttribute(a.index, 1));
+  const materials = {
+    skin: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.52, sheen: 0.35, sheenRoughness: 0.5, sheenColor: flush }),
+    mouth: new THREE.MeshLambertMaterial({ vertexColors: true }),
+    eyes: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.06 }),
+    hair: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }),
+    top: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+  };
+  const drawn = [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', 'hair'], ['hair', 'hair'], ['shirt', 'top']];
+  if (look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
+  const mats = [];
+  drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
+  const mesh = new THREE.Mesh(geo, mats);
+  mesh.frustumCulled = false;
+  const root = new THREE.Group();
+  root.add(mesh);
+
+  // --- Animation ---
+  const targets = opts.shapeNames.map((name) => (ARKIT_TO_GNM[name] || []).map(([t, g]) => [m.shapeByName.get(t), g]).filter((t) => t[0]));
+  const weights = new Map();
+  const R = new THREE.Matrix4(), qh = new THREE.Quaternion(), qe = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3();
+  const index = a.index;
+
+  const nudge = (name, w) => { const s = m.shapeByName.get(name); weights.set(s, (weights.get(s) || 0) + w); };
+
+  function deform(st) {
+    weights.clear();
+    for (let i = 0; i < targets.length; i++) {
+      const w = st.shapes[i];
+      if (w > 0.004) for (const [s, g] of targets[i]) weights.set(s, (weights.get(s) || 0) + w * g);
+    }
+    // GNM's neutral lids sit low and its mouth is slack: at rest, open one and
+    // lift the other a touch, or everyone looks bored. Gone in a blink.
+    for (const side of ['Left', 'Right']) {
+      const l = side === 'Left' ? '_l' : '_r';
+      nudge('upper_lid_raiser' + l, 0.45 * (1 - Math.min(1, st.shape('eyeBlink' + side) * 1.5)));
+      nudge('lip_corner_puller' + l, 0.1 * (1 - Math.min(1, st.shape('mouthFrown' + side) * 3)));
+    }
+    pos.set(base);
+    for (const [s, w0] of weights) {
+      const k = Math.min(1, w0) * s[3];
+      for (let i = s[1], end = s[1] + s[2]; i < end; i++) {
+        const p = a.shapeIndex[i] * 3, d = i * 3;
+        pos[p] += a.shapeDelta[d] * k; pos[p + 1] += a.shapeDelta[d + 1] * k; pos[p + 2] += a.shapeDelta[d + 2] * k;
+      }
+    }
+    // Eyes turn in their sockets, then the head turns on the neck.
+    const S = st.shape;
+    const eyes = [1, 2].map((k) => {
+      const side = k === 1 ? 'Left' : 'Right', sgn = k === 1 ? 1 : -1;
+      const yaw = sgn * (S('eyeLookOut' + side) - S('eyeLookIn' + side)) * 0.6;
+      const pitch = (S('eyeLookDown' + side) - S('eyeLookUp' + side)) * 0.5;
+      return new THREE.Matrix4().makeRotationFromQuaternion(qe.setFromEuler(e.set(pitch, yaw, 0, 'YXZ'))).elements;
+    });
+    qh.set(st.q[0], st.q[1], st.q[2], st.q[3]);
+    const M = R.makeRotationFromQuaternion(qh).elements, J = joints[1];
+    for (let i = 0; i < n; i++) {
+      const p = i * 3;
+      let x = pos[p], y = pos[p + 1], z = pos[p + 2];
+      const ek = a.eye[i];
+      if (ek) {
+        const E = eyes[ek - 1], O = joints[ek + 1];
+        const dx = x - O[0], dy = y - O[1], dz = z - O[2];
+        x = O[0] + E[0] * dx + E[4] * dy + E[8] * dz;
+        y = O[1] + E[1] * dx + E[5] * dy + E[9] * dz;
+        z = O[2] + E[2] * dx + E[6] * dy + E[10] * dz;
+      }
+      const w = a.headWeight[i] / 255;
+      if (w > 0) {
+        const dx = x - J[0], dy = y - J[1], dz = z - J[2];
+        x += (J[0] + M[0] * dx + M[4] * dy + M[8] * dz - x) * w;
+        y += (J[1] + M[1] * dx + M[5] * dy + M[9] * dz - y) * w;
+        z += (J[2] + M[2] * dx + M[6] * dy + M[10] * dz - z) * w;
+      }
+      pos[p] = x; pos[p + 1] = y; pos[p + 2] = z;
+    }
+    // Normals from the deformed surface, only for what is drawn.
+    nor.fill(0);
+    for (const [group] of drawn) {
+      const [s, k] = m.groups[group];
+      for (let i = s; i < s + k; i += 3) {
+        const A = index[i] * 3, B = index[i + 1] * 3, C = index[i + 2] * 3;
+        const ux = pos[B] - pos[A], uy = pos[B + 1] - pos[A + 1], uz = pos[B + 2] - pos[A + 2];
+        const wx = pos[C] - pos[A], wy = pos[C + 1] - pos[A + 1], wz = pos[C + 2] - pos[A + 2];
+        const nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+        nor[A] += nx; nor[A + 1] += ny; nor[A + 2] += nz;
+        nor[B] += nx; nor[B + 1] += ny; nor[B + 2] += nz;
+        nor[C] += nx; nor[C + 1] += ny; nor[C + 2] += nz;
+      }
+    }
+    // Left at whatever length they are: the shader normalises.
+    posAttr.needsUpdate = true;
+    norAttr.needsUpdate = true;
+  }
+
+  let disposed = false;
+  return {
+    look,
+    deform,
+    // st: { shapes, shape(name), q, t (cm, camera space) }. False = nothing was
+    // drawn (the context is gone): the caller falls back.
+    draw(ctx, w, h, st) {
+      if (disposed || mine.lost || mine !== stage) return false;
+      const { renderer, scene, camera, canvas } = mine;
+      if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
+      deform(st);
+      // Where the head is, gently: it stays in frame however the person moves.
+      const dist = Math.min(120, Math.max(25, -st.t[2]));
+      const lim = (x, l) => Math.max(-l, Math.min(l, x));
+      const s = Math.min(1.3, Math.max(0.7, 50 / dist)) * 0.98;
+      root.scale.setScalar(s);
+      root.position.set(lim(st.t[0] / dist, 0.4) * 0.2, lim(st.t[1] / dist, 0.3) * 0.12 - 0.272 * s, 0);
+      camera.aspect = w / h;
+      camera.position.set(0, 0.02, 1.0);
+      camera.lookAt(v.set(0, 0, 0));
+      camera.updateProjectionMatrix();
+      scene.add(root);
+      renderer.render(scene, camera);
+      scene.remove(root);
+      ctx.drawImage(canvas, 0, 0, w, h);
+      return true;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      geo.dispose();
+      Object.values(materials).forEach((x) => x.dispose());
+      if (--heads === 0) releaseStage();
+    },
+  };
+}

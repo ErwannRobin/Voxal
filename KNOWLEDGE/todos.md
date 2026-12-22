@@ -12,6 +12,7 @@ Opt-in (Settings → Video → Avatar camera, or `?avatar=1`): blendshapes + hea
 - [ ] Unreliable/unordered data channel per pair (no host hop, no head-of-line blocking); timestamps + a playout delay for lip sync.
 - [ ] Delta/entropy-code the frame; most blendshapes sit near zero.
 - [ ] Switch mode mid-call without a camera restart (peers see the tile drop today).
+- [ ] Decide on the 3D GNM head (Settings → Video → 3D avatars, off by default) against the cartoon: look, and CPU per head on a phone. If not kept: remove the switch, `src/avatar/`, `src/assets/avatar/`, `scripts/gnm-*`.
 - [ ] A personal avatar sent once (a GNM identity, a chosen character) instead of the generic head.
 
 ## 🧪 BackgroundMattingV2 experiment (`docs/bgm-evaluation.md`)

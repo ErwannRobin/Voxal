@@ -16021,6 +16021,9 @@ function initVideoBackgroundUI() {
       document.getElementById('settings-avatar'),
       { id: 'btn-avatar-mode', label: tr('ui.avatar_camera', 'Avatar camera'),
         title: 'Send a cartoon head that follows your face instead of your picture' });
+    FaceAvatar.renderStyleToggle(
+      document.getElementById('settings-avatar-style'),
+      { id: 'btn-avatar-style', label: tr('ui.avatars_3d', '3D avatars') });
     var avatarCard = document.getElementById('settings-avatar-card');
     if (avatarCard) avatarCard.classList.remove('hidden');
     FaceAvatar.onModeChange(onAvatarModeChanged);
@@ -18125,7 +18128,8 @@ var AVATAR_STALE_MS = 3000;
 var AVATAR_RELAY_MAX_PER_S = 32;
 var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host relays without FaceAvatar
 var _avatarModeFromUrl = (function() {
-  try { return new URLSearchParams(location.search).get('avatar') === '1'; } catch (_) { return false; }
+  // '3d' also picks the GNM head (FaceAvatar.readStyle()).
+  try { return ['1', '3d'].indexOf(new URLSearchParams(location.search).get('avatar')) >= 0; } catch (_) { return false; }
 })();
 var _avatarSend = null;                // { tracker, renderer, startedAt }
 var _avatarReceivers = new Map();      // peerId -> { renderer }

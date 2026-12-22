@@ -193,6 +193,8 @@
   "ui.automatic_free_public_relay": "Otomatis — relay publik gratis",
   "ui.avatar_camera": "Kamera avatar",
   "ui.avatar_camera_hint": "Eksperimental. Alih-alih gambar Anda, kamera hanya mengirim gerakan wajah Anda, dan semua orang melihat kepala kartun yang mengikuti Anda. Hanya memakai sebagian kecil unggahan video. Wajah Anda dilacak di perangkat ini. Pratinjau menampilkan avatar Anda; mengubahnya akan memulai ulang kamera.",
+  "ui.avatars_3d": "Avatar 3D",
+  "ui.avatars_3d_hint": "Tampilan avatar di perangkat ini, milik Anda dan orang lain: kepala 3D realistis, bukan kartun. Wajahnya rekaan, bukan kemiripan. Memakai lebih banyak daya pemrosesan dan mengunduh 3 MB saat pertama kali.",
   "ui.back": "Kembali",
   "ui.background": "Latar belakang",
   "ui.best_quality": "Kualitas Terbaik",

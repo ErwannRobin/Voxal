@@ -195,6 +195,8 @@
   "ui.automatic_free_public_relay": "Automatisch – kostenloses öffentliches Relay",
   "ui.avatar_camera": "Avatar-Kamera",
   "ui.avatar_camera_hint": "Experimentell. Statt deines Bildes sendet deine Kamera nur, wie sich dein Gesicht bewegt, und alle sehen einen Comic-Kopf, der dir folgt. Braucht nur einen winzigen Bruchteil des Uploads eines Videos. Dein Gesicht wird auf diesem Gerät erkannt. Die Vorschau zeigt deinen Avatar; Umschalten startet deine Kamera neu.",
+  "ui.avatars_3d": "3D-Avatare",
+  "ui.avatars_3d_hint": "Wie Avatare auf diesem Gerät aussehen, deiner und die aller anderen: realistische 3D-Köpfe statt Comic-Figuren. Die Gesichter sind erfunden, kein Abbild. Braucht mehr Rechenleistung und lädt beim ersten Mal 3 MB herunter.",
   "ui.back": "Zurück",
   "ui.background": "Hintergrund",
   "ui.best_quality": "Beste Qualität",
