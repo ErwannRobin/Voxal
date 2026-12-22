@@ -14,7 +14,7 @@ set -e
 sh seg-assets.sh
 
 # The avatar camera prototype's Face Landmarker model (3.6 MB, sha256-pinned).
-# Never fatal: without it avatar mode shares the camera as video instead.
+# Never fatal: without it, picking an avatar turns the camera off with a message.
 sh scripts/face-fetch.sh || { rm -f src/assets/seg/face_landmarker.task; echo "⚠ Face Landmarker model unavailable; deploying without it"; }
 
 # The experimental matting engines (docs/matting-evaluation.md, docs/p3m-evaluation.md),

@@ -740,10 +740,51 @@ var FaceAvatar = (function () {
     return h >>> 0;
   }
 
-  function paletteFor(seed) {
+  // The peer id's colours, except those the avatar brings itself.
+  function paletteFor(seed, avatar) {
     var h = hash(seed);
     function pick(list, shift) { return list[(h >>> shift) % list.length]; }
-    return { skin: pick(PALETTES.skin, 0), hair: pick(PALETTES.hair, 5), shirt: pick(PALETTES.shirt, 10), bg: pick(PALETTES.bg, 15) };
+    return Object.assign({ skin: pick(PALETTES.skin, 0), hair: pick(PALETTES.hair, 5), shirt: pick(PALETTES.shirt, 10), bg: pick(PALETTES.bg, 15) }, avatar && avatar.pal);
+  }
+
+  // --- The avatars one can wear ------------------------------------------------
+  //
+  // The SENDER's choice, like a background: its id goes with every frame (`a`
+  // of avatar-frame) and everybody draws that one. An id is for good, since other
+  // versions of the app read it. `head`: drawn in 3D by avatar/gnm-head.js, with
+  // these options; without it, the cartoon. `pal` overrides the colours that
+  // otherwise come from the peer id, also for the cartoon that stands in while
+  // (or where) the 3D head cannot be drawn.
+  var DEFAULT_AVATAR = 'cartoon';
+  function face(id, n, seed, skin, hair, shirt, style, eyes) {
+    return { id: id, n: n, pal: { skin: skin, hair: hair, shirt: shirt }, head: { seed: seed, look: { hair: style, eyes: eyes } } };
+  }
+  var AVATARS = [
+    { id: 'cartoon' },
+    { id: '3d', head: {} },
+    face('face1', 1, 11, '#e0ac85', '#5a3825', '#3a4a5c', 0, '#4f7596'),
+    face('face2', 2, 5, '#7d4f33', '#1b1b22', '#2f9e7a', 2, '#3f2a1c'),
+    face('face3', 3, 23, '#f2c9a8', '#a0662f', '#8a55c9', 3, '#5f7f55'),
+    face('face4', 4, 8, '#c68863', '#d8b067', '#d6573d', 1, '#6b4a2f'),
+    { id: 'blue', pal: { skin: '#4c8dff', hair: '#2f62c4', shirt: '#2a4f96' }, head: { seed: 1, material: 'clay', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } },
+    { id: 'wire', pal: { skin: '#1d5a70', hair: '#0e3242', shirt: '#12303d', bg: ['#04090f', '#0b1c29'] }, head: { seed: 1, material: 'wire', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } }
+  ];
+  var AVATAR_BY_ID = {};
+  AVATARS.forEach(function (a) { AVATAR_BY_ID[a.id] = a; });
+  // Also for text off the wire: anything unknown is the cartoon.
+  function avatarById(id) {
+    return typeof id === 'string' && Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id) ? AVATAR_BY_ID[id] : AVATAR_BY_ID[DEFAULT_AVATAR];
+  }
+
+  // 3D heads are worked out on this page's own thread, and the senders choose
+  // how many there are: together they get at most this share of the time, and
+  // each is drawn less often to stay inside it.
+  var HEAD3D_SHARE = 0.4;
+  var _headCosts = new Map();   // live renderer with a 3D head → ms a draw
+  function headInterval() {
+    var sum = 0;
+    _headCosts.forEach(function (ms) { sum += ms; });
+    return clamp(sum / HEAD3D_SHARE, HEAD3D_MS, HEAD3D_IDLE_MS);
   }
 
   function shade(hex, f) {
@@ -827,6 +868,7 @@ var FaceAvatar = (function () {
     var W = opts.width || 640, H = opts.height || 480;
     var mirror = !!opts.mirror;
     var pal = paletteFor(opts.seed);
+    var cost = {};              // this renderer's key in _headCosts
     var canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
     var ctx = canvas.getContext('2d');
@@ -880,26 +922,39 @@ var FaceAvatar = (function () {
       return ok;
     }
 
-    // Live: the next draw is in the new style (once its head has loaded).
+    function dropHead() {
+      if (head3d) { head3d.dispose(); head3d = null; }
+      _headCosts.delete(cost);
+    }
+
+    // Live: `next` is an avatar's id. The one on screen stays until a new 3D
+    // head has loaded; the cartoon needs no wait.
     function applyStyle(next) {
+      next = avatarById(next).id;
       if (destroyed || next === style) return;
       style = next;
       styleGen++;
-      if (head3d) { head3d.dispose(); head3d = null; }
-      ready3d = style === '3d' ? loadHead3d(styleGen) : Promise.resolve(false);
+      var avatar = AVATAR_BY_ID[style];
+      if (!avatar.head) dropHead();
+      if (!head3d) pal = paletteFor(opts.seed, avatar);
+      ready3d = avatar.head ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
     }
 
-    function loadHead3d(gen) {
+    function loadHead3d(gen, avatar) {
+      var colors = paletteFor(opts.seed, avatar);
       return import(new URL('avatar/gnm-head.js', document.baseURI).href).then(function (mod) {
         if (destroyed || gen !== styleGen) return null;
-        return mod.createHead({ seed: hash(opts.seed), skin: pal.skin, hair: pal.hair, shirt: pal.shirt, shapeNames: BLENDSHAPES, fine: fineShading() });
+        return mod.createHead(Object.assign({ seed: hash(opts.seed), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading() }, avatar.head));
       }).then(function (head) {
         if (!head) return false;
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }
+        dropHead();
         head3d = head;
+        pal = colors;
         return true;
       }).catch(function (e) {
         console.warn('[Avatar] 3D head unavailable, drawing the cartoon:', e && e.message ? e.message : e);
+        if (!destroyed && gen === styleGen) { dropHead(); pal = colors; }
         return false;
       });
     }
@@ -910,11 +965,14 @@ var FaceAvatar = (function () {
       if (!head3d) return false;
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
-      var ok = false;
+      var ok = false, t0 = performance.now();
       try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, hands: liveHands(), room: room, light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
       ctx.restore();
-      if (!ok) { head3d.dispose(); head3d = null; }
-      return ok;
+      if (!ok) { dropHead(); return false; }
+      var ms = performance.now() - t0, before = _headCosts.get(cost);
+      // The first draw compiles shaders: it says nothing about the next ones.
+      _headCosts.set(cost, before === undefined ? 0 : before ? before * 0.9 + ms * 0.1 : ms);
+      return true;
     }
 
     // Hands: one slot a side, eased like the face. `a` grows a hand in and out;
@@ -1387,7 +1445,7 @@ var FaceAvatar = (function () {
       // The 3D head costs milliseconds of CPU a draw: 30 a second while it
       // moves, a few while it does not (never none: the captured track of a
       // canvas nobody draws on sends no frames).
-      if (head3d && now - lastDraw < (moving() ? HEAD3D_MS : HEAD3D_IDLE_MS)) {
+      if (head3d && now - lastDraw < (moving() ? headInterval() : HEAD3D_IDLE_MS)) {
         raf = requestAnimationFrame(loop);
         return;
       }
@@ -1399,7 +1457,8 @@ var FaceAvatar = (function () {
       raf = requestAnimationFrame(loop);
     }
 
-    // A style given by the caller is fixed; otherwise it follows the setting.
+    // opts.style: an avatar's id, changed by setStyle() alone (a receiver's);
+    // without it, the renderer wears this device's own choice (a self-view).
     applyStyle(opts.style || readStyle());
     if (!opts.style) _styled.add(applyStyle);
 
@@ -1434,6 +1493,8 @@ var FaceAvatar = (function () {
       caption: function () { return caption; },
       setCaptionMirrored: function (on) { captionMirrored = !!on; },
       setBackdrop: setBackdrop,
+      setStyle: applyStyle,
+      style: function () { return style; },
       // What is behind the head: '' (the plain backdrop) or the wire's text,
       // and how it was last drawn: 'scene', 'still' or false.
       backdrop: function () { return backdropSpec ? backdropText : ''; },
@@ -1447,7 +1508,7 @@ var FaceAvatar = (function () {
         destroyed = true;
         _styled.delete(applyStyle);
         if (raf) { try { cancelAnimationFrame(raf); } catch (e) { /* ignore */ } raf = null; }
-        if (head3d) { head3d.dispose(); head3d = null; }
+        dropHead();
         if (backdrop) { backdrop.dispose(); backdrop = null; }
         if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
         canvas.width = 0; canvas.height = 0;
@@ -1504,11 +1565,12 @@ var FaceAvatar = (function () {
     return session;
   }
 
-  // --- The mode: Settings → Video → Avatar camera -----------------------------
+  // --- The mode: your camera's picture, or an avatar --------------------------
   //
-  // Stored as '1' or absent (off), so a key nobody wrote means off. Both
-  // documents draw the switch with renderModeToggle(); a change made in one
-  // reaches the other through the `storage` event.
+  // Stored as '1' or absent (off), so a key nobody wrote means off, beside the
+  // avatar worn (STYLE_KEY). renderPicker() draws both as one choice, in the call
+  // and in both Settings; a change made in one window reaches the other through
+  // the `storage` event.
 
   var MODE_KEY = 'avatar-mode';
   var STYLE_KEY = 'avatar-style';
@@ -1517,8 +1579,15 @@ var FaceAvatar = (function () {
   var HANDS_KEY = 'avatar-hands';     // '1': a second model, 7.8 MB, follows your hands
   var TONGUE_KEY = 'avatar-tongue';   // '1': the tongue, read from the picture
   var _onMode = null;
+  // ?avatar=1 or ?avatar=3d: avatar mode for this page load, without writing the
+  // key (a URL parameter never writes a setting). Any choice made since wins.
+  var _urlAvatar = (function () {
+    try { return new URLSearchParams(location.search).get('avatar'); } catch (e) { return null; }
+  })();
+  var _modeFromUrl = _urlAvatar === '1' || _urlAvatar === '3d';
 
   function readMode() {
+    if (_modeFromUrl) return true;
     try { return localStorage.getItem(MODE_KEY) === '1'; } catch (e) { return false; }
   }
 
@@ -1544,6 +1613,7 @@ var FaceAvatar = (function () {
 
   function writeMode(on) {
     on = !!on;
+    _modeFromUrl = false;
     try {
       if (on) localStorage.setItem(MODE_KEY, '1');
       else localStorage.removeItem(MODE_KEY);
@@ -1551,57 +1621,130 @@ var FaceAvatar = (function () {
     return on;
   }
 
-  // Which head is drawn, on THIS device, for every avatar (the frames are the
-  // same): 'cartoon' (absent) or '3d', the GNM head. Settings → Video → 3D
-  // avatars, or ?avatar=3d for one page load (until the switch is used).
-  var _styleFromUrl = (function () {
-    try { return new URLSearchParams(location.search).get('avatar') === '3d'; } catch (e) { return false; }
-  })();
-  var _styleToggles = [];
+  // Which avatar YOU wear (an id of AVATARS, sent with your frames); absent =
+  // the cartoon. '3d' is what the first 3D switch stored.
+  var _styleFromUrl = _urlAvatar === '3d';
+  var _pickers = [];
 
   function readStyle() {
     if (_styleFromUrl) return '3d';
-    try { return localStorage.getItem(STYLE_KEY) === '3d' ? '3d' : 'cartoon'; } catch (e) { return 'cartoon'; }
+    try { return avatarById(localStorage.getItem(STYLE_KEY)).id; } catch (e) { return DEFAULT_AVATAR; }
   }
 
-  // Redraws every avatar on this page in the current style, and its switches.
+  function syncPickers() { _pickers.forEach(function (p) { p.sync(); }); }
+
+  // Puts every self-view on this page in the current choice, and its pickers.
   function applyStyleSetting() {
     var style = readStyle();
     _styled.forEach(function (fn) { fn(style); });
-    _styleToggles.forEach(function (t) { t.sync(); });
+    syncPickers();
   }
 
   function setStyle(style) {
+    style = avatarById(style).id;
     _styleFromUrl = false;
     try {
-      if (style === '3d') localStorage.setItem(STYLE_KEY, '3d');
-      else localStorage.removeItem(STYLE_KEY);
+      if (style === DEFAULT_AVATAR) localStorage.removeItem(STYLE_KEY);
+      else localStorage.setItem(STYLE_KEY, style);
     } catch (e) { /* private mode */ }
     applyStyleSetting();
   }
 
-  // The other window (preferences ↔ main): no bridge needed in either page.
-  // A null key is localStorage.clear().
+  // What is chosen: 'off' (the camera's own picture) or an avatar's id.
+  function readChoice() { return readMode() ? readStyle() : 'off'; }
+
+  // The one way to choose. Between two avatars it is live, with no camera
+  // restart; to or from the picture, the mode's listener restarts the camera.
+  // The avatar goes first, so that the camera comes back wearing it.
+  function choose(choice) {
+    if (choice !== 'off') setStyle(choice);
+    if ((choice !== 'off') !== readMode()) setMode(choice !== 'off');
+    else if (choice !== 'off') writeMode(true);
+    syncPickers();
+  }
+
+  // The other window (preferences ↔ main): no bridge needed in either page for
+  // the look; the mode's restart is main.js's. A null key is localStorage.clear().
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('storage', function (e) {
-      if (e.key !== STYLE_KEY && e.key !== null) return;
-      _styleFromUrl = false;
-      applyStyleSetting();
+      if (e.key === STYLE_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
+      if (e.key === MODE_KEY || e.key === null) { _modeFromUrl = false; syncPickers(); }
     });
   }
 
-  function renderStyleToggle(el, opts) {
+  // What the picker calls an avatar, in the page's language (null: none at all).
+  function avatarName(a) {
+    if (typeof tr !== 'function') return a ? a.id : 'none';
+    if (!a) return tr('js.no_avatar', 'No avatar, my camera’s picture');
+    if (a.n) return tr('js.avatar_face_n', '3D face {n}', { n: a.n });
+    if (a.id === '3d') return tr('js.avatar_face_random', 'A 3D face picked at random');
+    if (a.id === 'blue') return tr('js.avatar_blue', 'Blue head');
+    if (a.id === 'wire') return tr('js.avatar_wireframe', 'Wireframe');
+    return tr('js.avatar_cartoon', 'Cartoon');
+  }
+  if (typeof I18N !== 'undefined') I18N.onChange(function () { syncPickers(); });
+
+  // The row of chips, the backgrounds' own look: no avatar, then every avatar.
+  // opts: { label, onPick(choice) }
+  function renderPicker(el, opts) {
+    if (!el) return null;
     opts = opts || {};
-    if (!el || typeof VideoEffects === 'undefined' || !VideoEffects.renderToggle) return null;
-    var toggle = VideoEffects.renderToggle(el, {
-      id: opts.id,
-      label: opts.label || '3D avatars',
-      title: opts.title,
-      read: function () { return readStyle() === '3d'; },
-      apply: function (on) { setStyle(on ? '3d' : 'cartoon'); }
+    el.innerHTML = '';
+    el.classList.add('bg-picker');
+    el.setAttribute('role', 'radiogroup');
+    if (opts.label) el.setAttribute('aria-label', opts.label);
+    var chips = [null].concat(AVATARS).map(function (a) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'bg-chip avatar-chip ' + (a ? 'bg-chip-image' : 'bg-chip-none');
+      b.setAttribute('role', 'radio');
+      b.dataset.avatar = a ? a.id : 'off';
+      if (a) b.style.backgroundImage = 'url("' + new URL('assets/avatar/thumbs/' + a.id + '.jpg', document.baseURI).href + '")';
+      else {
+        b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" ' +
+          'stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/>' +
+          '<line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>';
+      }
+      b.addEventListener('click', function () { pick(b.dataset.avatar); });
+      el.appendChild(b);
+      return b;
     });
-    _styleToggles.push(toggle);
-    return toggle;
+    function pick(choice) {
+      choose(choice);
+      if (opts.onPick) opts.onPick(choice);
+    }
+    // One tab stop. The arrows only move, unlike most radio groups: an arrow
+    // too far would land on "no avatar" and show the camera's picture.
+    el.onkeydown = function (e) {
+      var step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      var i = chips.indexOf(document.activeElement);
+      if (i < 0) return;
+      // Kept from the room's own keys: there Enter means hands-free, and Space
+      // often is the talk key.
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); e.stopPropagation();
+        if (!e.repeat) pick(chips[i].dataset.avatar);
+        return;
+      }
+      if (!step) return;
+      e.preventDefault();
+      chips[(i + step + chips.length) % chips.length].focus();
+    };
+    function sync() {
+      var now = readChoice();
+      chips.forEach(function (b, i) {
+        var on = b.dataset.avatar === now;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        b.tabIndex = on ? 0 : -1;
+        b.title = avatarName(i ? AVATARS[i - 1] : null);
+        b.setAttribute('aria-label', b.title);
+      });
+    }
+    sync();
+    var picker = { sync: sync, element: el };
+    _pickers.push(picker);
+    return picker;
   }
 
   function setMode(on) {
@@ -1612,25 +1755,11 @@ var FaceAvatar = (function () {
 
   function onModeChange(fn) { _onMode = typeof fn === 'function' ? fn : null; }
 
-  function renderModeToggle(el, opts) {
-    opts = opts || {};
-    if (!el || typeof VideoEffects === 'undefined' || !VideoEffects.renderToggle) return null;
-    return VideoEffects.renderToggle(el, {
-      id: opts.id,
-      label: opts.label || 'Avatar camera',
-      title: opts.title,
-      read: readMode,
-      onChange: opts.onChange,
-      apply: setMode
-    });
-  }
-
   var api = {
     MODE_KEY: MODE_KEY,
     STYLE_KEY: STYLE_KEY,
     readStyle: readStyle,
     setStyle: setStyle,
-    renderStyleToggle: renderStyleToggle,
     HANDS_KEY: HANDS_KEY,
     TONGUE_KEY: TONGUE_KEY,
     renderHandsToggle: function (el, opts) { return renderFlagToggle(el, HANDS_KEY, opts, 'Show my hands'); },
@@ -1648,7 +1777,11 @@ var FaceAvatar = (function () {
     writeMode: writeMode,
     setMode: setMode,
     onModeChange: onModeChange,
-    renderModeToggle: renderModeToggle,
+    AVATARS: AVATARS,
+    avatarById: avatarById,
+    readChoice: readChoice,
+    choose: choose,
+    renderPicker: renderPicker,
     startSelfView: startSelfView,
     currentBackdrop: currentBackdrop,
     parseBackdrop: parseBackdrop,

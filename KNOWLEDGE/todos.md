@@ -6,16 +6,17 @@ Things to implement or investigate, ordered roughly by priority.
 
 ## 🧪 Avatar camera prototype (`docs/avatar-camera.md`)
 
-Opt-in (Settings → Video → Avatar camera, or `?avatar=1`): blendshapes + head pose over the data channel instead of video, ~13 kbps payload. Unit-tested, not yet tried with real faces between devices.
+Opt-in (the mask button on your own picture, Settings → Video → Avatar, or `?avatar=1`): blendshapes + head pose over the data channel instead of video, ~13 kbps payload. Unit-tested, not yet tried with real faces between devices.
 - [ ] Try it between two real devices: tracking quality, left/right of the blendshapes, latency against the voice.
 - [ ] Measure it with `make bench` (wire bytes, CPU) against the camera.
 - [ ] Unreliable/unordered data channel per pair (no host hop, no head-of-line blocking); timestamps + a playout delay for lip sync.
 - [ ] Delta/entropy-code the frame; most blendshapes sit near zero.
-- [ ] Switch mode mid-call without a camera restart (peers see the tile drop today).
-- [ ] Decide on the 3D GNM head (Settings → Video → 3D avatars, off by default) against the cartoon: look, and CPU per head on a phone. If not kept: remove the switch, `src/avatar/`, `src/assets/avatar/`, `scripts/gnm-*`.
+- [ ] Switch between picture and avatar without a camera restart (peers see the tile drop for a moment; your own keeps its place).
+- [ ] The Linux and Windows release workflows run `npm run tauri build` without `make seg-assets face-assets`: check whether backgrounds and avatars work in those builds.
+- [ ] Measure the 3D heads on a phone, several at once: senders now choose them (`FaceAvatar.AVATARS`), and only `HEAD3D_SHARE` limits their cost on a receiver.
 - [ ] Hands and tongue (Settings → Video → *Show my hands* / *Show my tongue*, off by default): try on a real person and a phone. Hands: cost of the second model, shaking, crossed hands. Tongue: a model (GLR-small) now reads it on computers when `make tongue-assets` / `TONGUE_ASSETS=1` staged its files. Open: `make tongue-test` on a real face and a real graphics card, dark rooms, Safari; then `TONGUE_ASSETS=1` in production or not, and how the desktop app gets the 45 MB.
 - [ ] Virtual background behind avatars (animated scenes, `src/avatar/backdrop.js`): measure the cost on a real GPU and a phone with several avatars; try the front/back flip in avatar mode on an iPhone and an Android phone.
-- [ ] A personal avatar sent once (a GNM identity, a chosen character) instead of the generic head.
+- [ ] A personal avatar (a GNM identity, your own colours and hair). The sender already picks one of eight; a made-up one needs more than an id in `a`.
   - Face shape from MediaPipe's landmarks: measured on synthetic people, **no-go as is** (`docs/avatar-likeness.md`). Open: the owner's real-face check with `make likeness-test`, GNM's `edge_xxs` landmark model, or shape/colours/hair chosen by hand.
   - Finer skin, hair, eyes and shadows for the 3D head: prototype behind `?avatar=3d&shading=fine`. Open: the cost on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`), then on by default or not; hair outline, seam of the long style.
 

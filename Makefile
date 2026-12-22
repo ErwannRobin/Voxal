@@ -69,7 +69,7 @@ help:
 
 # ── Desktop (Tauri) ───────────────────────────────────────────────────────────
 
-run: seg-assets
+run: seg-assets face-assets
 	npm run tauri build -- --no-bundle
 	./src-tauri/target/release/voxal
 
@@ -102,11 +102,11 @@ debug:
 	echo "→ Launching Voxal (debug)..."; \
 	open "$$APP"
 
-build: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
+build: gen-build-info seg-assets face-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
 	@echo "→ Building release (unsigned, no updater artifacts). Use 'make build-signed' to sign."
 	npm run tauri build -- --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
-build-signed: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
+build-signed: gen-build-info seg-assets face-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
 	@export TAURI_SIGNING_PRIVATE_KEY="$${TAURI_SIGNING_PRIVATE_KEY:-$$(cat ~/.tauri/voxal.key 2>/dev/null)}"; \
 	if [ -z "$$TAURI_SIGNING_PRIVATE_KEY" ]; then \
 		echo "Error: No signing key found."; exit 1; \
@@ -118,7 +118,7 @@ build-signed: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean 
 	fi; \
 	npm run tauri build
 
-build-debug: gen-build-info seg-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
+build-debug: gen-build-info seg-assets face-assets rvm-clean p3m-clean bgm-clean lab-clean tongue-clean
 	npm run tauri build -- --debug
 	@echo ""
 	@echo "Debug bundle: src-tauri/target/debug/bundle/macos/Voxal.app"
@@ -210,9 +210,9 @@ seg-assets:
 
 # The avatar camera prototype's Face Landmarker model (3.6 MB, sha256-pinned,
 # gitignored) into src/assets/seg/. Never fatal for the targets that use it:
-# without it, avatar mode falls back to sharing the camera as video.
+# without it, picking an avatar turns the camera off with a message.
 face-assets:
-	@sh scripts/face-fetch.sh || echo "⚠ Face Landmarker model unavailable; avatar mode will share video instead"
+	@sh scripts/face-fetch.sh || echo "⚠ Face Landmarker model unavailable; avatars will not work"
 
 # The matting evaluation's RVM engine (docs/matting-evaluation.md). GPL-3.0
 # weights: staged for local benchmarking and for web PREVIEW deploys
@@ -290,7 +290,7 @@ run-web: gen-build-info seg-assets face-assets
 	@echo "Serving web app on http://localhost:8080"
 	npx --yes serve src -l 8080
 
-build-web: gen-build-info seg-assets
+build-web: gen-build-info seg-assets face-assets
 	mkdir -p dist
 	cp -r src/* dist/
 	@rm -rf dist/assets/rvm dist/assets/p3m dist/assets/bgm dist/assets/lab dist/assets/tongue

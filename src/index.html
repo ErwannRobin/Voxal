@@ -402,16 +402,13 @@
               </div>
             </div>
             <div id="settings-avatar-card" class="hidden">
-              <div class="settings-field settings-inline-toggle" style="margin-top:12px">
-                <label data-i18n="ui.avatar_camera" for="btn-avatar-mode" style="flex:1">Avatar camera</label>
+              <div class="settings-device-row" style="margin-top:12px">
+                <div class="settings-device-head">
+                  <label data-i18n="ui.avatar">Avatar</label>
+                </div>
                 <div id="settings-avatar"></div>
               </div>
-              <p data-i18n="ui.avatar_camera_hint" class="settings-hint">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees a cartoon head that follows you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. Preview shows your avatar; switching restarts your camera. Behind an avatar, only the animated backgrounds are shown.</p>
-              <div class="settings-field settings-inline-toggle" style="margin-top:12px">
-                <label data-i18n="ui.avatars_3d" for="btn-avatar-style" style="flex:1">3D avatars</label>
-                <div id="settings-avatar-style"></div>
-              </div>
-              <p data-i18n="ui.avatars_3d_hint" class="settings-hint">How avatars look on this device, yours and everyone else's: realistic 3D heads instead of cartoons. The faces are invented, not a likeness. Uses more processing power, and downloads 3 MB the first time.</p>
+              <p data-i18n="ui.avatar_camera_hint" class="settings-hint" style="margin-top:10px">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees the avatar you pick here, following you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. The 3D faces are invented, not a likeness; they use more processing power and download 3 MB the first time. Preview shows your avatar; switching between your picture and an avatar restarts your camera. Behind an avatar, only the animated backgrounds are shown.</p>
               <div class="settings-field settings-inline-toggle" style="margin-top:12px">
                 <label data-i18n="ui.avatar_hands" for="btn-avatar-hands" style="flex:1">Show my hands</label>
                 <div id="settings-avatar-hands"></div>
@@ -900,6 +897,13 @@
             <button data-i18n="ui.forget" type="button" id="btn-video-bg-forget" class="btn btn-ghost btn-sm">Forget</button>
           </div>
         </div>
+      </div>
+
+      <!-- Avatar picker, anchored the same way to the button beside it. -->
+      <div data-i18n-aria-label="ui.avatar" id="avatar-popover" class="video-bg-popover hidden" role="dialog" aria-label="Avatar">
+        <p data-i18n="ui.avatar" class="video-bg-popover-title">Avatar</p>
+        <div id="avatar-picker"></div>
+        <p data-i18n="ui.avatar_popover_hint" class="video-bg-subject-only">With an avatar, your picture is not sent: everyone sees the avatar move like your face.</p>
       </div>
 
       <div id="room-peers-panel" class="room-peers-panel">

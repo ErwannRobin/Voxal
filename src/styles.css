@@ -2337,6 +2337,8 @@ body.video-stage-immersive #screen-room.active {
    where the touch never reaches the page. */
 body.video-stage-immersive #screen-room #video-stage-grid .video-tile-flip,
 body.video-stage-immersive #screen-room #video-stage-grid .video-tile-bg,
+body.video-stage-immersive #screen-room #video-stage-grid .video-tile-avatar,
+body.video-stage-immersive #screen-room #video-stage-focus .video-tile-avatar,
 body.video-stage-immersive #screen-room #video-stage-focus .video-tile-flip,
 body.video-stage-immersive #screen-room #video-stage-focus .video-tile-bg {
   top: calc(max(var(--stage-inset-top, 0px), var(--stage-safe-top)) + 6px);
@@ -2645,6 +2647,7 @@ body.video-stage-immersive #screen-room .video-stage-ribbon .video-tile { border
 .video-stage-self.tucked:focus-within { opacity: 0.9; }
 .video-stage-self.tucked .video-tile-flip,
 .video-stage-self.tucked .video-tile-bg,
+.video-stage-self.tucked .video-tile-avatar,
 .video-stage-self.tucked .video-tile-name { display: none; }
 .video-stage-self[data-corner="tl"] { top: 12px; left: 12px; }
 .video-stage-self[data-corner="tr"] { top: 12px; right: 12px; }
@@ -4948,7 +4951,8 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
    positioned against it at open time by positionVideoBackgroundPopover(),
    because that tile gets moved between the stage grid and the minimized
    badge. */
-.video-tile-bg {
+.video-tile-bg,
+.video-tile-avatar {
   position: absolute;
   top: 6px;
   right: 42px;
@@ -4965,19 +4969,35 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   color: #fff;
   cursor: pointer;
 }
-.video-tile-bg svg { display: block; }
-.video-tile-self.video-tile-camera .video-tile-bg.available { display: flex; }
-.video-tile-bg.is-on { background: var(--accent); }
+.video-tile-bg svg,
+.video-tile-avatar svg { display: block; }
+.video-tile-self.video-tile-camera .video-tile-bg.available,
+.video-tile-self.video-tile-camera .video-tile-avatar.available { display: flex; }
+.video-tile-bg.is-on,
+.video-tile-avatar.is-on { background: var(--accent); }
 /* With no flip button to sit beside — a laptop with one camera — take its slot
    rather than leaving a gap. */
 .video-tile-self.video-tile-camera .video-tile-flip:not(.available) ~ .video-tile-bg { right: 6px; }
 #video-stage-self .video-tile-bg { width: 26px; height: 26px; top: 4px; right: 34px; }
 #video-stage-self .video-tile-flip:not(.available) ~ .video-tile-bg { right: 4px; }
+/* The avatar button is third from the corner, or as near to it as the two
+   others leave room for. */
+.video-tile-avatar { right: 78px; }
+.video-tile-flip:not(.available) ~ .video-tile-avatar,
+.video-tile-bg:not(.available) ~ .video-tile-avatar { right: 42px; }
+.video-tile-flip:not(.available) ~ .video-tile-bg:not(.available) ~ .video-tile-avatar { right: 6px; }
+#video-stage-self .video-tile-avatar { width: 26px; height: 26px; top: 4px; right: 64px; }
+#video-stage-self .video-tile-flip:not(.available) ~ .video-tile-avatar,
+#video-stage-self .video-tile-bg:not(.available) ~ .video-tile-avatar { right: 34px; }
+#video-stage-self .video-tile-flip:not(.available) ~ .video-tile-bg:not(.available) ~ .video-tile-avatar { right: 4px; }
 /* The tile is mirrored on the front camera — the control on top of it must not
    be, or its icon reads backwards. */
-.video-tile-self.video-tile-camera .video-tile-bg { transform: scaleX(-1); }
-.video-tile-self.video-tile-camera[data-facing="environment"] .video-tile-bg { transform: none; }
-.video-tile-mini .video-tile-bg { display: none; }
+.video-tile-self.video-tile-camera .video-tile-bg,
+.video-tile-self.video-tile-camera .video-tile-avatar { transform: scaleX(-1); }
+.video-tile-self.video-tile-camera[data-facing="environment"] .video-tile-bg,
+.video-tile-self.video-tile-camera[data-facing="environment"] .video-tile-avatar { transform: none; }
+.video-tile-self.video-tile-mini .video-tile-bg,
+.video-tile-self.video-tile-mini .video-tile-avatar { display: none; }
 
 .video-bg-popover {
   position: fixed;
@@ -5433,6 +5453,14 @@ html.scene-preview-open, html.scene-preview-open body { overflow: hidden; }
 .bg-chip-image { background-color: var(--bg-raised); }
 /* The chip that adds a scene of your own; a scene you added keeps a dashed
    ring until picked, so it reads as yours. */
+/* An avatar chosen for you: which one is not known before you are in a room. */
+.avatar-chip[data-avatar="3d"]::after {
+  content: "?";
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 0 4px #000, 0 0 8px #000;
+}
 .bg-chip-add-scene.is-busy { opacity: 0.5; pointer-events: none; }
 .bg-chip-own:not(.is-active) { border-style: dashed; }
 .bg-chip-plus {

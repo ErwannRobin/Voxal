@@ -178,7 +178,8 @@ function createOne(model, right, mats, shadows) {
   };
 }
 
-// colors: { skin, flush, shirt: THREE.Color, shadows }
+// colors: { skin, flush, shirt: THREE.Color, shadows, wire: a colour to draw
+// them as lines, or null }
 // → { root, place(hands, where), dispose() }
 export function createHands(model, colors) {
   const tube = new THREE.CylinderGeometry(0.052, 0.038, SLEEVE, 20, 1, true);
@@ -189,6 +190,9 @@ export function createHands(model, colors) {
     cloth: new THREE.MeshLambertMaterial({ color: colors.shirt, side: THREE.DoubleSide }),
     tube,
   };
+  if (colors.wire) {
+    for (const k of ['skin', 'cloth']) { mats[k].dispose(); mats[k] = new THREE.MeshBasicMaterial({ color: colors.wire, wireframe: true, transparent: true, opacity: 0.55 }); }
+  }
   const root = new THREE.Group(), both = [null, null];
   const at = new THREE.Vector3(), elbow = new THREE.Vector3();
   return {
