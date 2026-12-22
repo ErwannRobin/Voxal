@@ -1322,6 +1322,38 @@ test.describe('camera flip', () => {
     expect(result.streamSwapped).toBe(true);
   });
 
+  // The facing mode decides on a phone, so a list of devices would be a control
+  // that does nothing: Settings offers front and back instead.
+  test('Settings chooses front or back, and the preview follows', async ({ page }) => {
+    await page.goto('/');
+    const result = await page.evaluate(async () => {
+      const asked = [];
+      navigator.mediaDevices.getUserMedia = async (c) => {
+        asked.push(c.video.facingMode);
+        const cv = document.createElement('canvas');
+        cv.getContext('2d');
+        return cv.captureStream(5);
+      };
+      await refreshMediaDeviceSelectors();
+      const select = document.getElementById('select-camera-device');
+      const video = document.getElementById('camera-preview-video');
+      document.body.appendChild(video);   // out of the closed Settings: a hidden box has no transform
+      const look = () => getComputedStyle(video).transform;
+      const options = Array.from(select.options).map((o) => o.textContent);
+      await startCameraPreview();
+      const front = look();
+      const first = _cameraPreviewStream.getTracks()[0];
+      select.value = 'environment';
+      select.dispatchEvent(new Event('change'));
+      while (asked.length < 2 || !_cameraPreviewStream) await new Promise((r) => setTimeout(r, 10));
+      const back = look();
+      stopCameraPreview();
+      return { options, asked, front, back, firstEnded: first.readyState, stored: localStorage.getItem('camera-device-id') };
+    });
+    expect(result).toEqual({ options: ['Front camera', 'Back camera'], asked: ['user', 'environment'],
+      front: 'matrix(-1, 0, 0, 1, 0, 0)', back: 'none', firstEnded: 'ended', stored: null });
+  });
+
   // A failed flip that leaves the call with a dead camera is far worse than one
   // that does nothing, so the old stream stays wired up and the facing reverts.
   test('a failed acquisition keeps the previous camera', async ({ page }) => {

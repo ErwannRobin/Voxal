@@ -68,6 +68,7 @@ export const ARKIT_TO_GNM = {
   tongueOut: [['tongue_out', 1]],
 };
 
+const EXPOSURE = 0.92;
 const KEY_DIR = new THREE.Vector3(-0.6, 0.75, 1.0);   // toward the main light
 
 let model = null;       // Promise of the parsed file
@@ -109,7 +110,7 @@ function createStage() {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
   renderer.setClearColor(0, 0);
   renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 0.92;
+  renderer.toneMappingExposure = EXPOSURE;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(21, 4 / 3, 0.2, 4);
   scene.add(new THREE.HemisphereLight('#e6ecff', '#8a6a5a', 1.15));
@@ -128,7 +129,7 @@ function createStage() {
   key.shadow.normalBias = 0.0012;
   Object.assign(key.shadow.camera, { left: -0.24, right: 0.24, top: 0.24, bottom: -0.24, near: 0.1, far: 1.1 });
   scene.add(key.target);
-  const s = { canvas, renderer, scene, camera, key, lost: false };
+  const s = { canvas, renderer, scene, camera, key, keyColor: key.color.clone(), lost: false };
   s.onLost = (e) => { e.preventDefault(); s.lost = true; };
   canvas.addEventListener('webglcontextlost', s.onLost);
   return s;
@@ -411,7 +412,8 @@ export async function createHead(opts) {
     look,
     deform,
     // st: { shapes, shape(name), q, t (cm, camera space), hands: [{ right, a, p,
-    // pts }] (see FaceAvatar), room: 0-1, how far the picture opens }. False = nothing was
+    // pts }] (see FaceAvatar), room: 0-1, how far the picture opens, light:
+    // { exposure, tint } of the scene behind, or null }. False = nothing was
     // drawn (the context is gone): the caller falls back.
     draw(ctx, w, h, st) {
       if (disposed || mine.lost || mine !== stage) return false;
@@ -437,6 +439,12 @@ export async function createHead(opts) {
       key.castShadow = !!fine;
       key.target.position.set(root.position.x, root.position.y + 0.29 * s, 0.03);
       key.position.copy(KEY_DIR).setLength(0.6).add(key.target.position);
+      // An evening behind the head is an evening on it, partly: a face must stay
+      // readable. Set at every draw, since all heads share the stage.
+      const L = st.light;
+      renderer.toneMappingExposure = EXPOSURE * (L ? L.exposure ** 0.4 : 1);
+      key.color.copy(mine.keyColor);
+      if (L) key.color.multiply(c.setRGB(...L.tint));
       placeHands(st, s, dist);
       scene.add(root);
       if (hands) scene.add(hands.root);

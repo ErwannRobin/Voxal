@@ -92,13 +92,15 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?}                peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?}            peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
  *                  draws the head itself. `h`, only while a hand is in view, is the sender's hands
  *                  (FaceAvatar.encodeHands); an older host relays the frame without it. A `video-stop` or AVATAR_STALE_MS of silence ends it. An
- *                  older host drops the message, so nobody sees the avatar through it.
+ *                  older host drops the message, so nobody sees the avatar through it. `b`, only with
+ *                  an animated scene chosen, names the scene behind the head and its light
+ *                  (FaceAvatar.currentBackdrop, on every frame); older builds ignore or drop it.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -10960,6 +10962,45 @@ function setDeviceSelectOptions(select, devices, selectedId, prefix, labelMap) {
   select.value = hasSelected ? selectedId : '';
 }
 
+// A phone's camera list is front or back, not a list of devices: the facing
+// mode is what decides there (selectedCameraConstraints()), so a device picked
+// by id would change nothing.
+function syncCameraFacingSelect() {
+  var select = document.getElementById('select-camera-device');
+  if (!IS_MOBILE_DEVICE || !select) return;
+  select.innerHTML = '';
+  [['user', tr('js.front_camera', 'Front camera')], ['environment', tr('js.back_camera', 'Back camera')]].forEach(function(o) {
+    var opt = document.createElement('option');
+    opt.value = o[0];
+    opt.textContent = o[1];
+    select.appendChild(opt);
+  });
+  select.value = _cameraFacing;
+}
+
+// Settings → Video → Camera on a phone. A live camera is flipped in place (no
+// peer sees it stop); a running preview starts again on the other camera.
+async function chooseCameraFacing(facing) {
+  facing = facing === 'environment' ? 'environment' : 'user';
+  if (facing !== _cameraFacing) {
+    var previewing = !!_cameraPreviewStream;
+    var previous = _cameraFacing;
+    // Phones may refuse a second camera while the first is held.
+    stopCameraPreview();
+    if (localVideoActive) await flipCamera();
+    else _cameraFacing = facing;
+    if (previewing) {
+      try { await startCameraPreview(); }
+      catch (e) {
+        stopCameraPreview();
+        if (!localVideoActive) _cameraFacing = previous;
+        showCopyToast(cameraAccessHint(e));
+      }
+    }
+  }
+  syncCameraFacingSelect();
+}
+
 async function refreshMediaDeviceSelectors() {
   var micSelect = document.getElementById('select-mic-device');
   var camSelect = document.getElementById('select-camera-device');
@@ -10984,7 +11025,8 @@ async function refreshMediaDeviceSelectors() {
     });
     writeStoredDeviceLabels(labelMap);
     setDeviceSelectOptions(micSelect, mics, selectedMicDeviceId(), 'Microphone', labelMap);
-    setDeviceSelectOptions(camSelect, cams, selectedCameraDeviceId(), 'Camera', labelMap);
+    if (IS_MOBILE_DEVICE) syncCameraFacingSelect();
+    else setDeviceSelectOptions(camSelect, cams, selectedCameraDeviceId(), 'Camera', labelMap);
     setDeviceSelectOptions(speakerSelect, speakers, selectedSpeakerDeviceId(), 'Speaker', labelMap);
   } catch (e) {
     console.warn('[Media devices] enumerate failed:', e.message);
@@ -12214,7 +12256,10 @@ async function startCameraPreview() {
   // In avatar mode the preview is your avatar: the one place to see it on your
   // own, outside a call.
   if (avatarModeEnabled() && typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
-    _cameraPreviewAvatar = FaceAvatar.startSelfView(rawPreview, avatarSelfViewOpts({ seed: (peer && peer.id) || 'preview' }));
+    _cameraPreviewAvatar = FaceAvatar.startSelfView(rawPreview, avatarSelfViewOpts({
+      seed: (peer && peer.id) || 'preview',
+      captionMirrored: _cameraFacing === 'user'
+    }));
     _cameraPreviewAvatar.ready.catch(function() {}); // the caption says so
     _cameraPreviewStream = _cameraPreviewAvatar.stream;
     _cameraPreviewStream._effectsOriginal = rawPreview;
@@ -12226,6 +12271,7 @@ async function startCameraPreview() {
   }
   var video = document.getElementById('camera-preview-video');
   if (video) {
+    video.dataset.facing = _cameraFacing;   // your own face is mirrored, what is behind the phone is not
     video.srcObject = _cameraPreviewStream;
     video.classList.remove('hidden');
     video.play().catch(function() {});
@@ -13118,10 +13164,11 @@ function _syncVideoTile(el, tile) {
     var bg = el.querySelector('.video-tile-bg');
     if (bg) {
       var mode = videoBackgroundMode();
-      // An avatar has no picture to put a background behind.
-      bg.classList.toggle('available', videoEffectsAvailable() && !avatarSending());
-      bg.classList.toggle('is-on', mode !== 'off');
-      bg.title = mode === 'off' ? tr('js.change_your_background', 'Change your background') : tr('js.background_on', 'Background: on');
+      // Behind an avatar only an animated scene shows.
+      var bgOn = avatarSending() ? !!FaceAvatar.currentBackdrop() : mode !== 'off';
+      bg.classList.toggle('available', videoEffectsAvailable());
+      bg.classList.toggle('is-on', bgOn);
+      bg.title = !bgOn ? tr('js.change_your_background', 'Change your background') : tr('js.background_on', 'Background: on');
       bg.setAttribute('aria-label', bg.title);
     }
   }
@@ -15099,6 +15146,7 @@ async function startVideoShare() {
     localVideoActive = true;
     updateVideoModeUI();
     devLog('[Avatar] camera on as an avatar: face frames, no video');
+    probeCameraFlip();
     return;
   }
   // Wrap before publishing, so peers only ever see the composited track and
@@ -15111,8 +15159,12 @@ async function startVideoShare() {
   await publishLocalTrack('video', localVideoStream);
   updateVideoModeUI();
   syncBackgroundTilt();
-  // Fire and forget: the flip button appears a tick later if there is a second
-  // camera. Nothing waits on it, so a slow enumerateDevices never delays video.
+  probeCameraFlip();
+}
+
+// Fire and forget: the flip button appears a tick later if there is a second
+// camera. Nothing waits on it, so a slow enumerateDevices never delays video.
+function probeCameraFlip() {
   cameraFlipAvailable().then(function(supported) {
     if (supported === _cameraFlipSupported) return;
     _cameraFlipSupported = supported;
@@ -15191,7 +15243,6 @@ function localVideoSenderTargets() {
 
 async function flipCamera() {
   if (!localVideoActive || _cameraFlipInFlight) return;
-  if (avatarSending()) return; // prototype: the avatar keeps the camera it started on
   _cameraFlipInFlight = true;
   var previousFacing = _cameraFacing;
   var oldStream = localVideoStream;
@@ -15219,8 +15270,27 @@ async function flipCamera() {
       return;
     }
 
+    // Switched off (or restarted) while the other camera was starting: this one
+    // has nowhere to go, and would stay on with nothing showing it.
+    if (!localVideoActive || localVideoStream !== oldStream) {
+      stopStreamTracks(newStream);
+      return;
+    }
+
     // A flip that lands while backgrounded must not silently un-pause capture.
     if (_localCameraSuspended) { try { newTrack.enabled = false; } catch (e) { /* ignore */ } }
+
+    // An avatar publishes no camera at all: only its tracker looks elsewhere.
+    if (avatarSending()) {
+      var trackedRaw = localVideoStream._effectsOriginal;
+      _avatarSend.setSource(newStream);
+      _avatarSend.renderer.setCaptionMirrored(_cameraFacing === 'user');
+      localVideoStream._effectsOriginal = newStream;
+      if (trackedRaw && trackedRaw !== newStream) stopStreamTracks(trackedRaw);
+      updateVideoModeUI();
+      updatePeerList();
+      return;
+    }
 
     // With a background effect running, the thing we publish is the canvas, not
     // the camera — so repointing the effect at the new camera swaps nothing on
@@ -15244,6 +15314,7 @@ async function flipCamera() {
     updatePeerList();   // refreshes the stage, which re-reads localVideoStream
   } finally {
     _cameraFlipInFlight = false;
+    syncCameraFacingSelect();
   }
 }
 
@@ -16163,9 +16234,15 @@ async function applyVideoBackground(mode) {
   mode = VideoEffects.normalizeMode(mode);
   VideoEffects.writeMode(mode);
   syncVideoBackgroundControls();
-  // An avatar camera has no picture to put a background behind; the choice is
-  // saved for the next time the camera goes out as video.
-  if (avatarSending()) return;
+  // An avatar reads the choice at every draw and sends it with every frame, so
+  // there is nothing to switch. It can only have a scene behind it: say so
+  // rather than seem to ignore a choice that is kept for the camera's video.
+  if (avatarSending() || _cameraPreviewAvatar) {
+    if (mode !== 'off' && !FaceAvatar.currentBackdrop()) {
+      showCopyToast(tr('js.avatar_backgrounds', 'Behind an avatar, only the animated backgrounds are shown.'));
+    }
+    if (avatarSending() || !localVideoActive) return;
+  }
 
   // Not sharing. The preference is all that needs to change, unless the
   // settings preview happens to be running the pipeline — then keep it in step
@@ -18135,6 +18212,7 @@ var AVATAR_STALE_MS = 3000;
 var AVATAR_RELAY_MAX_PER_S = 32;
 var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host relays without FaceAvatar
 var AVATAR_HANDS_CHARS = [96, 188];    // one hand, two hands (FaceAvatar.encodeHands)
+var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.currentBackdrop)
 var _avatarModeFromUrl = (function() {
   // '3d' also picks the GNM head (FaceAvatar.readStyle()).
   try { return ['1', '3d'].indexOf(new URLSearchParams(location.search).get('avatar')) >= 0; } catch (_) { return false; }
@@ -18171,7 +18249,7 @@ function startAvatarSend(rawStream) {
   if (typeof FaceAvatar === 'undefined' || !FaceAvatar.isSupported()) return null;
   var session = FaceAvatar.startSelfView(rawStream, avatarSelfViewOpts({
     seed: (peer && peer.id) || '',
-    captionMirrored: true,
+    captionMirrored: _cameraFacing === 'user',
     onFrame: function(encoded, frame, hands) { sendAvatarFrame(encoded, hands); }
   }));
   if (!session.stream) { session.stop(); return null; }
@@ -18202,6 +18280,8 @@ function sendAvatarFrame(encoded, hands) {
   if (!peer || !inRoom) return;
   var msg = { type: 'avatar-frame', peerId: peer.id, f: encoded };
   if (hands) msg.h = hands;
+  var backdrop = FaceAvatar.currentBackdrop();
+  if (backdrop) msg.b = backdrop;
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
   } else {
@@ -18232,7 +18312,7 @@ function avatarStats() {
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h) {
+function relayAvatarFrameAtHost(sourceId, f, h, b) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18240,23 +18320,25 @@ function relayAvatarFrameAtHost(sourceId, f, h) {
   if (++r.count > AVATAR_RELAY_MAX_PER_S) return;
   var msg = { type: 'avatar-frame', peerId: sourceId, f: f };
   if (typeof h === 'string' && AVATAR_HANDS_CHARS.indexOf(h.length) >= 0) msg.h = h;
+  if (typeof b === 'string' && b.length <= AVATAR_BACKDROP_CHARS) msg.b = b;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h) {
+function handleAvatarFrame(peerId, f, h, b) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h);
   if (!frame) return;
   var entry = _avatarReceivers.get(peerId);
-  if (entry) { entry.renderer.push(frame); return; }
+  if (entry) { entry.renderer.setBackdrop(b); entry.renderer.push(frame); return; }
   var renderer = FaceAvatar.createRenderer({ seed: peerId });
   if (!renderer.stream) { renderer.destroy(); return; }
+  renderer.setBackdrop(b);
   renderer.push(frame);
   _avatarReceivers.set(peerId, { renderer: renderer });
   armAvatarStaleCheck();
@@ -19582,6 +19664,7 @@ function resetVideoState() {
   // Session state that belongs to the call, not to the user: every room starts
   // on the front camera with the screen free to sleep again.
   _cameraFacing = 'user';
+  syncCameraFacingSelect();
   _cameraFlipSupported = false;
   _localCameraSuspended = false;
   syncBackgroundTilt();
@@ -20358,7 +20441,7 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -20762,7 +20845,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;
@@ -22403,6 +22486,7 @@ window.addEventListener('DOMContentLoaded', function() {
   var camSelect = $('select-camera-device');
   if (camSelect) {
     camSelect.addEventListener('change', function(e) {
+      if (IS_MOBILE_DEVICE) { chooseCameraFacing(e.target.value); return; }
       if (e.target.value) localStorage.setItem(CAMERA_DEVICE_KEY, e.target.value);
       else localStorage.removeItem(CAMERA_DEVICE_KEY);
       if (_cameraPreviewStream) startCameraPreview().catch(function(err) { console.warn('[Camera preview]', err.message); stopCameraPreview(); });

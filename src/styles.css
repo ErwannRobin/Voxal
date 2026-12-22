@@ -4135,7 +4135,9 @@ input[type="password"]:focus { border-color: var(--accent); }
   border: 1px solid var(--border);
   background: #000;
   object-fit: cover;
+  transform: scaleX(-1);   /* a self-view, mirrored like the tile */
 }
+.camera-preview[data-facing="environment"] { transform: none; }
 
 .mic-test-playback {
   width: 100%;

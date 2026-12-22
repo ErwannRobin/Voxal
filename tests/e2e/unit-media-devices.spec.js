@@ -317,6 +317,18 @@ test.describe('the camera preview', () => {
     });
   });
 
+  test('is mirrored, like any picture of yourself, in both windows', async ({ page }) => {
+    const mirrored = () => page.evaluate(async () => {
+      const v = document.getElementById('camera-preview-video');
+      v.classList.remove('hidden');
+      document.body.appendChild(v);   // out of the closed Settings: a hidden box has no transform
+      return getComputedStyle(v).transform;
+    });
+    expect(await mirrored()).toBe('matrix(-1, 0, 0, 1, 0, 0)');
+    await page.goto('/settings.html');
+    expect(await mirrored()).toBe('matrix(-1, 0, 0, 1, 0, 0)');
+  });
+
   test('the toggle flips between the two', async ({ page }) => {
     const seen = await page.evaluate(async () => {
       await toggleCameraPreview();
