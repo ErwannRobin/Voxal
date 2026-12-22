@@ -92,7 +92,7 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?, b?, t?, a?, p?}        peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?, t?, a?, p?, s?}    peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
@@ -106,6 +106,8 @@
  *                  absent or unknown = the cartoon); older builds ignore or drop it.
  *                  `p`, about once a second and only with the avatar that looks like its sender, is
  *                  what they look like: some 90 measured numbers (src/avatar/traits.js), no picture.
+ *                  `s`, only with the random 3D face ('3d'), is the face the sender rolled (a uint32);
+ *                  absent = the one from the peer id. Older builds ignore or drop it.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -18558,6 +18560,7 @@ function sendAvatarFrame(encoded, extras) {
   if (backdrop) msg.b = backdrop;
   var wearing = FaceAvatar.readStyle();
   if (wearing !== 'cartoon') msg.a = wearing;
+  if (wearing === '3d' && FaceAvatar.readSeed()) msg.s = FaceAvatar.readSeed();
   if (extras && extras.traits && FaceAvatar.avatarById(wearing).own) msg.p = extras.traits;
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
@@ -18590,7 +18593,7 @@ function avatarStats() {
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p) {
+function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18603,15 +18606,16 @@ function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p) {
   // Not checked against this build's list: a newer joiner may wear one we lack.
   if (typeof a === 'string' && a.length <= AVATAR_ID_CHARS) msg.a = a;
   if (typeof p === 'string' && p.length <= AVATAR_TRAITS_CHARS) msg.p = p;
+  if (Number.isInteger(s) && s > 0 && s <= 0xffffffff) msg.s = s;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h, b, t, a, p) {
+function handleAvatarFrame(peerId, f, h, b, t, a, p, s) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h, t);
@@ -18621,9 +18625,10 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p) {
     var wears = FaceAvatar.avatarById(a).id, now = performance.now();
     // Building a 3D head is work: a peer that changes on every frame gets the
     // latest one, not all of them.
-    if (wears !== entry.renderer.style() && now - entry.changedAt >= AVATAR_CHANGE_MS) {
+    var roll = wears === '3d' && s || 0;
+    if ((wears !== entry.renderer.style() || roll !== entry.renderer.roll()) && now - entry.changedAt >= AVATAR_CHANGE_MS) {
       entry.changedAt = now;
-      entry.renderer.setStyle(wears);
+      entry.renderer.setStyle(wears, roll);
     }
     // They come again every second: one that is too soon is not lost.
     if (p && now - entry.traitsAt >= AVATAR_TRAITS_MS && entry.renderer.setTraits(p)) entry.traitsAt = now;
@@ -18631,7 +18636,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p) {
     entry.renderer.push(frame);
     return;
   }
-  var renderer = FaceAvatar.createRenderer({ seed: peerId, style: FaceAvatar.avatarById(a).id });
+  var renderer = FaceAvatar.createRenderer({ seed: peerId, style: FaceAvatar.avatarById(a).id, roll: s });
   if (!renderer.stream) { renderer.destroy(); return; }
   renderer.setTraits(p);
   renderer.setBackdrop(b);
@@ -20737,7 +20742,7 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -21141,7 +21146,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;

@@ -601,6 +601,28 @@ test.describe('avatar picker in the room', () => {
     expect(overlaps).toEqual([]);
   });
 
+  test('every pick of the random face rolls another, and receivers follow it', async ({ page }) => {
+    await seedRoom(page, { selfId: 'host-1', isHost: true, connections: [{ id: 'p1' }, { id: 'p2' }] });
+    const out = await page.evaluate(async (mk) => {
+      const make = eval(mk);
+      const rolls = [0, 1, 2].map(() => { FaceAvatar.choose('3d'); return FaceAvatar.readSeed(); });
+      const sent = [];
+      connections.get('p2').data.send = (m) => { if (m.type === 'avatar-frame') sent.push(m.s); };
+      let seq = 0;
+      const send = (s) => { relayAvatarFrameAtHost('p1', FaceAvatar.encodeFrame(make(++seq, {})), undefined, undefined, undefined, '3d', undefined, s); return _avatarReceivers.get('p1').renderer.roll(); };
+      const seen = [send(7)];
+      await new Promise((r) => setTimeout(r, AVATAR_CHANGE_MS + 30));
+      seen.push(send(8));
+      await new Promise((r) => setTimeout(r, AVATAR_CHANGE_MS + 30));
+      seen.push(send('x'));
+      return { rolls, seen, sent };
+    }, frameJs());
+    expect(out.rolls.every((n) => n > 0)).toBe(true);
+    expect(new Set(out.rolls).size).toBe(3);
+    expect(out.seen).toEqual([7, 8, 0]);
+    expect(out.sent).toEqual([7, 8, undefined]);
+  });
+
   test('receivers draw the sender\'s avatar: relayed, changed live, limited, and a cartoon when unknown', async ({ page }) => {
     await seedRoom(page, { selfId: 'host-1', isHost: true, connections: [{ id: 'p1' }, { id: 'p2' }] });
     const out = await page.evaluate(async (mk) => {
