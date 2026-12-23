@@ -1108,38 +1108,6 @@ test.describe('hands', () => {
 });
 
 test.describe('tongue', () => {
-  test('is read from an open mouth whose colour runs on over the lip', async ({ page }) => {
-    const out = await page.evaluate(() => {
-      const c = document.createElement('canvas');
-      c.width = 200; c.height = 200;
-      const g = c.getContext('2d'), reader = FaceAvatar.createTongueReader();
-      // A mouth: corners 60 apart, `open` px between the lips, skin around.
-      const read = (open, skin, lip, inside, tongue) => {
-        const box = (color, x, y, w, h) => { g.fillStyle = color; g.fillRect(x, y, w, h); };
-        box(skin, 0, 0, 200, 200);
-        box(lip, 65, 72, 70, 28 + open); box(inside, 72, 80, 56, open);
-        if (tongue) box(tongue, 80, 84, 40, open + 30);
-        const lm = [];
-        const put = (i, x, y) => { lm[i] = { x: x / 200, y: y / 200 }; };
-        put(13, 100, 80); put(14, 100, 80 + open); put(17, 100, 98 + open); put(78, 70, 85); put(308, 130, 85);
-        return +reader.read(c, lm, 200, 200).toFixed(2);
-      };
-      const skins = ['#e8b890', '#6b4028'], lips = ['#b8605c', '#5a2a28'], tongues = ['#d8848a', '#a85560'];
-      return skins.map((s, i) => ({
-        out: read(34, s, lips[i], '#2a0c0c', tongues[i]),
-        dark: read(34, s, lips[i], '#2a0c0c', null),
-        teeth: read(24, s, lips[i], '#f0ead8', null),
-        shut: read(2, s, lips[i], lips[i], null),
-      }));
-    });
-    for (const o of out) {
-      expect(o.out).toBeGreaterThan(0.7);
-      expect(o.dark).toBeLessThan(0.4);
-      expect(o.teeth).toBeLessThan(0.4);
-      expect(o.shut).toBe(0);
-    }
-  });
-
   for (const style of ['cartoon', '3d']) {
     test(`${style}: comes out over the lower lip`, async ({ page }) => {
       const out = await page.evaluate(async ([mk, style]) => {
@@ -1164,89 +1132,173 @@ test.describe('tongue', () => {
   }
 });
 
-// The model behind the tongue (src/avatar/tongue-worker.js), with a stand-in
-// worker: 45 MB of files are not staged here.
-test.describe('tongue model', () => {
-  // look() on a face whose mouth corners land on (194, 300) and (254, 300) of the
-  // model's 448 px picture, then the worker's answer.
-  const bench = `(async function () {
-    var sent = [], w = { postMessage: function (m) { sent.push(m); }, terminate: function () { w.dead = true; } };
-    var model = FaceAvatar.createTongueModel({ worker: function () { return w; } });
-    var c = document.createElement('canvas'); c.width = c.height = 448;
-    c.getContext('2d').fillRect(0, 0, 448, 448);
-    var m = 448 / 2 / 1.2, lm = [], put = function (i, x, y) { lm[i] = { x: x / 448, y: y / 448 }; };
-    for (var i = 0; i < 478; i++) put(i, 224, 224);
-    put(0, 224 - m, 224 - m); put(1, 224 + m, 224 + m); put(78, 194, 300); put(308, 254, 300);
-    var say = function (d) { w.onmessage({ data: d }); };
-    var ask = async function (reading, yaw) {
-      var n = sent.length;
-      for (var k = 0; k < 40 && sent.length === n; k++) { model.look(c, lm, 448, 448, yaw || 0); await new Promise(function (r) { setTimeout(r, 10); }); }
-      if (sent.length === n) return null;
-      say(Object.assign({ type: 'reading', id: sent[n].id, ms: 5, spread: 2, side: 0, corners: [[196, 300], [252, 303]] }, reading));
-      return [model.out(), +model.side().toFixed(2)];
-    };
-    return { model: model, w: w, sent: sent, say: say, ask: ask };
-  })()`;
-
-  test('says out, in and to which side, whatever way the head is turned', async ({ page }) => {
-    const out = await page.evaluate(async (mk) => {
-      const b = await eval(mk);
-      const early = b.model.state();
-      b.say({ type: 'ready', backend: 'webgpu', ms: 5 });
-      const res = {
-        early, load: b.sent[0].type, on: b.model.state(),
-        in: await b.ask({}), out: await b.ask({ spread: 9 }),
-        between: await b.ask({ spread: 5.2 }), gone: await b.ask({ spread: 4 }), stillIn: await b.ask({ spread: 5.2 }),
-        left: await b.ask({ spread: 9, side: 0.03 }), right: await b.ask({ spread: 9, side: -0.09 }),
-        turned: await b.ask({ spread: 9, side: 0.03 }, 0.3),
-        // A hand over the mouth: points elsewhere, however "out" they look.
-        elsewhere: await b.ask({ spread: 30, corners: [[90, 200], [150, 200]] }), on2: b.model.state(),
-      };
-      await b.ask({ spread: 9 });
-      b.model.rest();
-      return { ...res, shut: b.model.out() };
-    }, bench);
-    expect(out).toEqual({
-      early: 'loading', load: 'load', on: 'on', in: [false, 0], out: [true, 0], between: [true, 0], gone: [false, 0], stillIn: [false, 0],
-      left: [true, 0.75], right: [true, -1], turned: [true, 0], elsewhere: [false, 0], on2: 'on', shut: false,
+test('3D head: the further out the tongue, the lower it hangs, past the lip from the start', async ({ page }) => {
+  const low = await page.evaluate(async (mk) => {
+    const make = eval(mk);
+    const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: '3d', width: 320, height: 240 });
+    await r.ready3d();
+    const g = r.canvas.getContext('2d');
+    const shot = (seq, out) => { r.push(make(seq, { jawOpen: 0.4, tongueOut: out })); r._settle(); return g.getImageData(100, 100, 120, 140).data; };
+    const without = shot(1, 0);
+    // The lowest row that changes in the middle of the mouth.
+    const res = [0.45, 0.7, 1].map((out, k) => {
+      const d = shot(k + 2, out);
+      for (let y = 139; y >= 0; y--) {
+        let n = 0;
+        for (let x = 50; x < 70; x++) { const i = (y * 120 + x) * 4; if (d[i] - d[i + 1] - without[i] + without[i + 1] > 25) n++; }
+        if (n > 5) return y;
+      }
+      return -1;
     });
+    r.destroy();
+    return res;
+  }, frameJs());
+  expect(low[0]).toBeGreaterThan(0);
+  expect(low[1]).toBeGreaterThan(low[0] + 4);
+  expect(low[2]).toBeGreaterThan(low[1] + 4);
+});
+
+// How the tongue is read: the network (src/avatar/tongue.js, trained by
+// scripts/tongue-train/) and what face-avatar.js makes of its answers.
+test.describe('reading the tongue', () => {
+  // Landmarks of an upright mouth in a 400 px picture, turned by `a` and moved:
+  // eyes 100 px apart, the corners of the mouth at (cx ± 28, cy).
+  const landmarks = `(function (cx, cy, a) {
+    var lm = [], put = function (i, x, y) {
+      lm[i] = { x: (cx + x * Math.cos(a) - y * Math.sin(a)) / 400, y: (cy + x * Math.sin(a) + y * Math.cos(a)) / 400 };
+    };
+    for (var i = 0; i < 478; i++) put(i, 0, 0);
+    put(33, -50, -70); put(263, 50, -70); put(78, -28, 0); put(308, 28, 0); put(13, 0, -4);
+    return lm;
+  })`;
+
+  test('the network gives the same numbers here as where it was trained', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const T = await import('/avatar/tongue.js'), res = await fetch('/assets/avatar/tongue.bin'), file = await res.arrayBuffer();
+      const net = T.parseNet(file), px = new Float32Array(T.SIZE * T.SIZE * 4);
+      // The picture train.py answers for when it writes the file.
+      for (let y = 0; y < T.SIZE; y++) for (let x = 0; x < T.SIZE; x++) for (let c = 0; c < 3; c++) px[(y * T.SIZE + x) * 4 + c] = 128 + 100 * Math.sin(x * 0.11 * (c + 1) + 0.7) * Math.cos(y * 0.09 + c);
+      const a = T.runNet(net, px), b = T.runNet(net, px);
+      return { bytes: file.byteLength, a: [Math.log(a.p / (1 - a.p)), a.x, a.y], again: a.p === b.p && a.x === b.x && a.y === b.y };
+    });
+    expect(out.bytes).toBeLessThan(300_000);
+    expect(out.again).toBe(true);
+    [-1.317, -0.035, 0.166].forEach((v, i) => expect(out.a[i]).toBeCloseTo(v, 2));
   });
 
-  // One page load each: the reason is kept for the page's life.
-  const refusals = {
-    'too slow here (300 ms)': (b) => b.say({ type: 'ready', backend: 'wasm', ms: 300 }),
-    'glr-small.onnx: HTTP 404': (b) => b.say({ type: 'failed', error: 'glr-small.onnx: HTTP 404' }),
-    'its points do not fit the face': async (b) => {
-      b.say({ type: 'ready', backend: 'webgpu', ms: 5 });
-      for (let i = 0; i < 12; i++) await b.ask({ spread: 70, corners: [[90, 200], [150, 200]] });
-    },
-  };
-  for (const [why, act] of Object.entries(refusals)) {
-    test(`gives way to the colour rule: ${why}`, async ({ page }) => {
-      const out = await page.evaluate(async ([mk, act]) => {
-        const b = await eval(mk);
-        await eval('(' + act + ')')(b);
-        return { ...b.model.info(), out: b.model.out(), dead: !!b.w.dead };
-      }, [bench, act.toString()]);
-      expect(out).toMatchObject({ state: 'off', why, out: false, dead: true });
-    });
-  }
+  test('a tilted or moved head shows the network the same mouth', async ({ page }) => {
+    const out = await page.evaluate(async (mk) => {
+      const lm = eval(mk), T = await import('/avatar/tongue.js'), reader = await T.loadReader('/assets/avatar/tongue.bin');
+      const c = document.createElement('canvas'); c.width = c.height = 400;
+      const g = c.getContext('2d');
+      const look = (cx, cy, a) => {
+        g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#c89878'; g.fillRect(0, 0, 400, 400);
+        g.translate(cx, cy); g.rotate(a);
+        const oval = (color, x, y, rx, ry) => { g.fillStyle = color; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, 7); g.fill(); };
+        oval('#a85050', 0, 4, 32, 20); oval('#301010', 0, 4, 25, 13); oval('#d87880', 10, 22, 13, 24);
+        const f = T.mouthFrame(lm(cx, cy, a), 400, 400), r = reader.read(c, lm(cx, cy, a), 400, 400);
+        return { r: [r.p, r.x, r.y], s: f.s, at: [f.x, f.y] };
+      };
+      const res = { straight: look(200, 200, 0), moved: look(230, 170, 0), tilted: look(200, 200, 0.5) };
+      res.none = reader.read(c, Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 })), 400, 400);
+      reader.close();
+      return res;
+    }, landmarks);
+    expect(out.straight.s).toBeCloseTo(100, 3);
+    expect(out.straight.at[1]).toBeCloseTo(218, 3);        // a little below the corners
+    for (const k of ['moved', 'tilted']) out[k].r.forEach((v, i) => expect(Math.abs(v - out.straight.r[i])).toBeLessThan(0.08));
+    expect(out.none).toBeNull();
+  });
 
-  test('reads the tip and the side from the points, along a tilted mouth', async ({ page }) => {
-    const out = await page.evaluate(async () => {
-      const T = await import('/avatar/tongue.js');
-      const xy = new Float32Array(T.POINTS * 2), v = new Float32Array(T.POINTS).fill(4);
-      const put = (i, x, y) => { xy[i * 2] = x; xy[i * 2 + 1] = y; };
-      put(T.CORNERS[0], 200, 280); put(T.CORNERS[1], 260, 340);           // 45 degrees
-      const tip = (along, down) => T.TIP.forEach((i) => { put(i, 230 + (along - down) * Math.SQRT1_2, 310 + (along + down) * Math.SQRT1_2); v[i] = 81; });
-      tip(0, 40); const straight = T.readPoints(xy, v);
-      tip(20, 40); const side = T.readPoints(xy, v);
-      return { n: T.TONGUE.length, all: T.TIP.every((i) => T.TONGUE.includes(i)), spread: straight.spread, straight: straight.side, side: side.side * T.SIZE / T.EXPAND };
+  test('comes out when it is sure, stays until it is not, and forgets a face that left', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const t = FaceAvatar.createTongueState(), seen = (p, n, x = 0, y = 0.3) => { let r; for (let i = 0; i < n; i++) r = t.feed(p === null ? null : { p, x, y }, null, 42); return +r.out.toFixed(2); };
+      const res = { in: seen(0.2, 5), blip: seen(0.8, 1), gone: seen(0.2, 5), unsure: seen(0.6, 20), out: seen(0.8, 20), still: seen(0.5, 20), hidden: seen(null, 1), after: seen(0.2, 12) };
+      // A certain look is believed at once, in both directions.
+      Object.assign(res, { atOnce: seen(0.95, 1), backAtOnce: seen(0.05, 1) });
+      seen(0.9, 20); t.reset();
+      return { ...res, reset: seen(0.1, 1) };
     });
-    expect(out).toMatchObject({ n: 66, all: true });
-    expect(out.spread).toBeCloseTo(9, 3);
-    expect(out.straight).toBeCloseTo(0, 4);
-    expect(out.side).toBeCloseTo(20, 2);
+    expect(out).toMatchObject({ in: 0, blip: 0, gone: 0, unsure: 0, after: 0, backAtOnce: 0, reset: 0 });
+    expect(out.atOnce).toBeGreaterThan(0.6);
+    expect(out.out).toBeGreaterThan(0.6);
+    expect(out.still).toBe(out.out);
+    expect(out.hidden).toBeGreaterThan(0.3);               // one look without a mouth does not pull it in
+  });
+
+  test('how far and to which side, whatever way the head is turned', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const at = (x, y, yaw) => { const t = FaceAvatar.createTongueState(); let r; for (let i = 0; i < 40; i++) r = t.feed({ p: 1, x, y }, [yaw || 0, 0], 42); return [r.out, r.side].map((v) => +v.toFixed(2)); };
+      return { tip: at(0, 0.05), half: at(0, 0.25), long: at(0, 0.5), nearly: at(0.03, 0.25), left: at(0.2, 0.2), right: at(-0.3, 0.2), some: at(-0.1, 0.2), turned: at(0.11, 0.25, 0.5) };
+    });
+    expect(out).toMatchObject({ tip: [0.45, 0], long: [1, 0], nearly: [expect.any(Number), 0], turned: [out.half[0], 0] });
+    expect(out.half[0]).toBeGreaterThan(0.6);
+    expect(out.half[0]).toBeLessThan(0.85);
+    expect([out.left[1], out.right[1]]).toEqual([1, -1]);
+    expect(out.some[1]).toBeLessThan(-0.2);
+    expect(out.some[1]).toBeGreaterThan(-0.7);
+  });
+
+  test('up: above the mouth, not only less far down, and not a head held back', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const at = (x, y, back) => { const t = FaceAvatar.createTongueState(); let r; for (let i = 0; i < 40; i++) r = t.feed({ p: 1, x, y }, [0, back || 0], 42); return { out: +r.out.toFixed(2), side: +r.side.toFixed(2), up: +r.up.toFixed(2) }; };
+      return { hangs: at(0, 0.12), forward: at(0, -0.01), up: at(0, -0.08), far: at(0, -0.26), corner: at(0.2, -0.15), back: at(0, 0, 0.5) };
+    });
+    expect(out.hangs.up).toBe(0);
+    expect(out.forward.up).toBeCloseTo(0.5, 1);
+    expect(out.up.up).toBe(1);
+    expect(out.up.out).toBeLessThan(0.75);
+    expect(out.far).toEqual({ out: 1, side: 0, up: 1 });
+    expect(out.corner).toMatchObject({ side: 1, up: 1 });
+    expect(out.back.up).toBe(0);                            // a hanging tongue, seen from below
+  });
+
+  test('a quick move is followed at once, trembling is not', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const t = FaceAvatar.createTongueState(), at = (x, y) => { const r = t.feed({ p: 0.95, x, y }, null, 42); return [r.out, r.side, r.up]; };
+      for (let i = 0; i < 20; i++) at(0, 0.1);
+      const short = at(0, 0.1)[0], long = at(0, 0.42)[0], left = at(0.2, 0.3)[1], right = at(-0.2, 0.3)[1], up = at(0, -0.2)[2], down = at(0, 0.3)[2];
+      for (let i = 0; i < 20; i++) at(0, 0.25);
+      const still = at(0, 0.25)[0], shaken = at(0, 0.265)[0], full = (() => { const u = FaceAvatar.createTongueState(); let r; for (let i = 0; i < 40; i++) r = u.feed({ p: 1, x: 0, y: 0.265 }, null, 42); return r.out; })();
+      return { short, long, left, right, up, down, tremble: (shaken - still) / (full - still) };
+    });
+    expect(out.short).toBeLessThan(0.5);
+    expect(out.long).toBeGreaterThan(0.95);
+    expect(out.left).toBeGreaterThan(0.9);
+    expect(out.right).toBeLessThan(-0.9);
+    expect(out.up).toBeGreaterThan(0.9);
+    expect(out.down).toBeLessThan(0.1);
+    expect(out.tremble).toBeLessThan(0.55);
+  });
+
+  test('the tracker loads it with the switch, sends what it says, and does without when it cannot load', async ({ page }) => {
+    let asked = 0, broken = false;
+    await page.route('**/assets/avatar/tongue.bin', (r) => { asked++; return broken ? r.fulfill({ status: 404 }) : r.continue(); });
+    const run = () => page.evaluate(async (mk) => {
+      const lm = eval(mk)(200, 200, 0).map((p) => ({ ...p, z: 0 }));
+      const face = { detectForVideo: () => ({ faceBlendshapes: [{ categories: [{ categoryName: 'jawOpen', score: 0.2 }] }], faceLandmarks: [lm], facialTransformationMatrixes: [{ data: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -50, 1] }] }), close() {} };
+      const made = { createFromOptions: async () => face };
+      VideoEffects.loadVisionRuntime = async () => ({ mod: { FaceLandmarker: made }, FaceLandmarker: made, fileset: {} });
+      localStorage.removeItem('avatar-tongue');
+      const c = document.createElement('canvas'); c.width = c.height = 400;
+      const g = c.getContext('2d'), paint = setInterval(() => { g.fillStyle = '#' + Math.random().toString(16).slice(2, 8); g.fillRect(0, 0, 400, 400); }, 30);
+      const t = FaceAvatar.startTracker(c.captureStream(20), () => {});
+      await t.ready;
+      const until = async (state) => { const end = performance.now() + 8000; while (t.stats().tongue.state !== state && performance.now() < end) await new Promise((r) => setTimeout(r, 20)); return t.stats().tongue.state; };
+      const look = async () => { const end = performance.now() + 4000; while (t.stats().tongue.p === undefined && performance.now() < end) await new Promise((r) => setTimeout(r, 20)); return t.stats().tongue; };
+      await new Promise((r) => setTimeout(r, 300));
+      const before = t.stats().tongue.state;
+      localStorage.setItem('avatar-tongue', '1');
+      const on = await Promise.race([until('on'), until('failed')]), first = await (on === 'on' ? look() : {});
+      localStorage.removeItem('avatar-tongue');
+      const after = await until('off');
+      t.stop(); clearInterval(paint);
+      return { before, on, looked: first.p >= 0 && first.ms > 0, after };
+    }, landmarks);
+    expect(await run()).toEqual({ before: 'off', on: 'on', looked: true, after: 'off' });
+    expect(asked).toBe(1);
+    broken = true;
+    expect(await run()).toEqual({ before: 'off', on: 'failed', looked: false, after: 'off' });
   });
 
   test('the side travels beside the frame, and the host drops a malformed one alone', async ({ page }) => {
@@ -1263,6 +1315,52 @@ test.describe('tongue model', () => {
     expect(out.enc).toEqual([-100, null, null, 40, 100]);
     expect(out.dec).toEqual([-0.6, 0, 0, 0, 0]);
   });
+
+  test('so does how far up it points, and what an older build sends hangs', async ({ page }) => {
+    await seedRoom(page, { selfId: 'host', isHost: true, connections: [{ id: 'a' }, { id: 'b' }] });
+    const out = await page.evaluate((mk) => {
+      const make = eval(mk), sent = [], none = undefined;
+      connections.get('b').data.send = (m) => sent.push(m.u);
+      [100, 1, 0, -5, 101, 2.5, '7', none].forEach((u, i) => relayAvatarFrameAtHost('a', FaceAvatar.encodeFrame(make(i + 1, {})), none, none, none, none, none, none, none, none, u));
+      sendAvatarFrame('f', { hands: null, tongueUp: 70 }); sendAvatarFrame('f', { hands: null, tongueUp: null });
+      const f = FaceAvatar.encodeFrame(make(1, {}));
+      return { sent, enc: [-1, 0, 0.004, 0.5, 3].map(FaceAvatar.encodeTongueUp), dec: [100, 50, 0, -5, 101, 2.5, '7', none].map((u) => FaceAvatar.decodeFrame(f, null, null, u).tongueUp) };
+    }, frameJs());
+    const no = undefined;
+    expect(out.sent).toEqual([100, 1, no, no, no, no, no, no, 70, no]);
+    expect(out.enc).toEqual([null, null, null, 50, 100]);
+    expect(out.dec).toEqual([1, 0.5, 0, 0, 0, 0, 0, 0]);
+  });
+
+  for (const style of ['cartoon', '3d', 'film1', 'anime1']) {
+    test(`${style}: the tongue goes up over the upper lip, and down over the lower one`, async ({ page }) => {
+      const out = await page.evaluate(async ([mk, style]) => {
+        const make = eval(mk);
+        const r = FaceAvatar.createRenderer({ seed: 'peer-b', style, width: 320, height: 240 });
+        await r.ready3d();
+        const g = r.canvas.getContext('2d');
+        const shot = (seq, up, out) => { r.push({ ...make(seq, { jawOpen: 0.2, tongueOut: out }), tongueUp: up }); r._settle(); return g.getImageData(120, 80, 80, 160).data; };
+        // The rows that change when the tongue comes out: the first and the last.
+        const without = shot(1, 0, 0), rows = (d) => {
+          const hit = [];
+          for (let y = 0; y < 160; y++) {
+            let n = 0;
+            for (let x = 30; x < 50; x++) { const i = (y * 80 + x) * 4; if (Math.abs(d[i] - without[i]) + Math.abs(d[i + 1] - without[i + 1]) + Math.abs(d[i + 2] - without[i + 2]) > 60) n++; }
+            if (n > 5) hit.push(y);
+          }
+          return [hit[0], hit[hit.length - 1]];
+        };
+        const upward = shot(2, 1, 1), hanging = shot(3, 0, 1), chin = rows(hanging)[1];
+        // How red it is where the end of a hanging tongue is.
+        const red = (d) => { let sum = 0; for (let y = chin - 9; y < chin - 2; y++) for (let x = 35; x < 45; x++) { const i = (y * 80 + x) * 4; sum += d[i] - d[i + 1]; } return sum / 70; };
+        const res = { up: rows(upward), down: rows(hanging), red: [red(upward), red(hanging)] };
+        r.destroy();
+        return res;
+      }, [frameJs(), style]);
+      expect(out.up[0]).toBeLessThan(out.down[0] - 4);
+      expect(out.red[1]).toBeGreaterThan(out.red[0] + 20);
+    });
+  }
 
   for (const style of ['cartoon', '3d']) {
     test(`${style}: the tongue leans to its side`, async ({ page }) => {

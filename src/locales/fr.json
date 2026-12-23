@@ -291,7 +291,7 @@
   "ui.avatar_pixel_size": "Zone pixelisée",
   "ui.avatar_popover_hint": "Avec un avatar, la vidéo de ta caméra n'est pas envoyée : tout le monde voit l'avatar bouger comme ton visage.",
   "ui.avatar_tongue": "Montrer ma langue",
-  "ui.avatar_tongue_hint": "Ton avatar tire la langue quand tu le fais. Il peut se tromper. Ouvre un peu la bouche. Sur un ordinateur, cela peut télécharger 45 Mo une fois.",
+  "ui.avatar_tongue_hint": "Ton avatar tire la langue quand tu le fais, et du même côté. Il peut se tromper.",
   "ui.back": "Retour",
   "ui.background": "Arrière-plan",
   "ui.best_quality": "Meilleure qualité",

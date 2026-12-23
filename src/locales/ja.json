@@ -287,7 +287,7 @@
   "ui.avatar_pixel_size": "モザイクの範囲",
   "ui.avatar_popover_hint": "アバターを使うと、カメラの動画は送られません。みんなには、あなたの顔に合わせて動くアバターが見えます。",
   "ui.avatar_tongue": "舌を表示",
-  "ui.avatar_tongue_hint": "あなたが舌を出すと、アバターも舌を出します。間違えることがあります。口を少し開けてください。パソコンでは、初回のみ 45 MB をダウンロードすることがあります。",
+  "ui.avatar_tongue_hint": "あなたが舌を出すと、アバターも同じ向きに舌を出します。間違えることがあります。",
   "ui.back": "戻る",
   "ui.background": "背景",
   "ui.best_quality": "最高品質",

@@ -20,7 +20,7 @@ help:
 	@echo "  seg-assets   Stage the background-effects runtime into src/assets/seg"
 	@echo "  face-assets  Fetch the avatar camera's face and hand models (prototype)"
 	@echo "  likeness-test  Local page to test the look-like-me 3D head on a real face (docs/avatar-likeness.md)"
-	@echo "  tongue-assets  Download the avatar's tongue tracker (45 MB) into src/assets/tongue"
+	@echo "  tongue-assets  Download Google's face landmarks (45 MB, optional: the look-like-me photo) into src/assets/tongue"
 	@echo "  tongue-test  Local page: is your tongue followed, and how fast on this computer?"
 	@echo "  gnm-head     Re-bake the avatar camera's 3D head from Google's GNM (needs Python)"
 	@echo "  gnm-photo    Re-bake what the look-like-me avatar's photo needs (needs Python)"
@@ -186,19 +186,20 @@ gnm-photo:
 likeness-test: seg-assets face-assets
 	@node scripts/avatar-likeness/test-page.mjs
 
-# The avatar camera's tongue tracker (Google's GLR-small on ONNX Runtime, 45 MB;
-# docs/avatar-camera.md, Tongue). Optional: without it a colour rule reads the
-# tongue. Gitignored, deleted before every desktop build and stripped from
-# build-web and the mobile apps; the web deploy takes it only on request.
+# Google's GLR-small face landmarks on ONNX Runtime, 45 MB, for the photo of the
+# avatar that looks like you (docs/avatar-lookalike.md; the tongue used it once,
+# hence the names). Optional: without it MediaPipe's landmarks are used. Gitignored,
+# deleted before every desktop build and stripped from build-web and the mobile
+# apps; the web deploy takes it only on request.
 tongue-assets:
 	@sh scripts/tongue-fetch.sh
 
 tongue-clean:
 	@rm -rf src/assets/tongue
 
-# A page, for this computer only, that follows your tongue and measures the speed.
-# Not part of the app; sends and stores nothing.
-tongue-test: seg-assets face-assets tongue-assets
+# A page, for this computer only, that shows how your tongue is read and what a
+# look costs. Not part of the app; sends and stores nothing.
+tongue-test: seg-assets face-assets
 	@node scripts/tongue-test/server.mjs
 
 three-vendor:

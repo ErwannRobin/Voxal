@@ -431,72 +431,99 @@ round strokes and a palm. Both add a sleeve toward an invented elbow.
 ## Tongue (`avatar-tongue`)
 
 **Settings → Video → Show my tongue**, off by default, also the sender's. MediaPipe
-has no `tongueOut`, so it comes from one of two readers.
+has no `tongueOut`, so a small network of our own reads it: `src/assets/avatar/tongue.bin`,
+**150 KB**, committed, the same on the web, the desktop app and phones. It is fetched the
+first time the switch is on, and runs in plain JavaScript (`src/avatar/tongue.js`): no
+WASM, no graphics card, no worker.
 
-### The model: in, out, and to which side
+- **What it sees**: 64 px around the mouth, turned upright and scaled with the face. The
+  crop hangs on the mouth's corners and the eyes, never on the lower lip: with the tongue
+  out, MediaPipe lays the lip's landmarks on it.
+- **What it says**: how sure it is that the tongue is out, and where the tip is.
+- **What is made of it** (`createTongueState()` in `face-avatar.js`): a certain look acts
+  at once, in or out. Doubtful ones are averaged over 70 ms, so that one of them alone shows
+  nothing: out above 0.6, in below 0.4, between the two as before. The tip gives how far
+  out, and which way: to a side, and `up`, 0 hanging, 0.5 straight at the camera, 1 pointing
+  up, less what a turned or tilted head adds. All are followed as they are, small
+  trembling aside. The renderer then eases the tongue over 22 ms (the face: 45 ms).
+- **How it is drawn**: the 3D heads have a tongue of their own (`src/avatar/gnm-tongue.js`):
+  a closed shape with a groove, small bumps, a wet shine and a paler underside, 2 to 4 cm
+  long. It rests on the lip it passes, and bends down, to a side, or up over the upper lip.
+  GNM's own tongue only pushes straight at the camera, where neither its length nor its
+  movement shows; it goes down out of the way meanwhile. The drawn heads
+  (`toon-face.js`) and the cartoon draw a flat one, the same ways.
+- **Not read**: a rolled tongue.
+- If the file cannot load, the avatar has no tongue and all the rest works
+  (`avatarStats().tongue`).
 
-Google's **GLR-small** (GNM Prediction, Apache-2.0) places 729 points on a face, 66 of
-them on the tongue. It runs in a worker (`src/avatar/tongue-worker.js`) on ONNX Runtime
-Web, on the graphics card, else on the processor. MediaPipe still does everything else.
+**Wire.** How far out is the `tongueOut` byte that was there. The side is `t` in
+`avatar-frame`, a whole number from -100 to 100, absent when straight. How far up is `u`,
+1 to 100, absent when it hangs. An older build ignores both, and draws it hanging.
 
-- **Out or in.** The model always returns the tongue's points, so their place says
-  little. How *unsure* it is of the tip does: above 5.6 px of spread is out, below 4.8 in,
-  between the two as before.
-- **Side.** The tip's place along the line of the lips, less what a turned head adds.
-  Up and down are not read.
-- **Only when useful.** A look needs an open mouth, one runs at a time, and at most half
-  of the time is spent on them.
-- **When it steps aside** for the colour rule, until the page is reloaded: on a phone;
-  without its files; if a look costs more than 120 ms; if its points never fit MediaPipe's
-  mouth. `avatarStats().tongue` says which.
+### Measured
 
-**Files.** `make tongue-assets` stages 45 MB in the gitignored `src/assets/tongue/`:
-the model, converted from TFLite by `scripts/tongue-convert.mjs` (exact at full
-precision; stored as float16, points move 0.02 px in the median, about 1 px at most), and ONNX Runtime.
-**The web deploy has them only with `TONGUE_ASSETS=1`** (or in a preview with
-`PREVIEW_ENGINES=1`), because Vercel stores every deployment. Desktop and mobile builds
-never do: there the colour rule reads the tongue.
+On photographs, each judged by a network that never saw one by the same author, at the
+threshold of the app. "In, hard" are mouths picked because they look like a tongue: wide
+open, teeth, lips, food. "Ordinary faces" were not labelled one by one; some may well
+have the tongue out.
 
-**Wire.** In or out is the `tongueOut` byte that was there. The side is `t` in
-`avatar-frame`, a whole number from -100 to 100, absent when straight; an older build
-ignores it.
+| | tongue out, found | in, hard: false alarm | ordinary faces: said "out" |
+|---|---|---|---|
+| Colour rule (before) | 230 of 479 (48 %) | 13.1 % of 2739 | 4.4 % of 12721 |
+| First network | 380 of 479 (79 %) | 3.8 % of 2739 | 0.85 % of 12721 |
+| This network | 408 of 488 (84 %) | 6.3 % of 3015 | about 1.6 % (3892 looked at) |
 
-**Measured** on Google's four sample clips (AI-generated people, 400 frames labelled by
-eye by one reader, 13 unclear ones left out), each frame alone, the threshold chosen on
-the other three clips:
+The two networks were not judged on quite the same photographs: labels were looked through
+again and some added. It finds more tongues and is wrong more often on hard still pictures.
+The tip is 0.03 S off in the median across and 0.04 down (S: about half a face), and the
+side was right for 139 of 146 tongues clearly to one side. The labels are one reader's.
 
-| | tongue out, found | tongue in, false alarm |
-|---|---|---|
-| Colour rule | 32 of 56 | 8 of 331 |
-| GLR-small | 55 of 56 | 1 of 331 |
-| GLR-small, picture darkened | 54 of 56 | 6 of 331 |
+**Up.** The first network read hardly any tongue as raised: the larger model that helped to
+mark the tips had marked those in their middle. They were marked again by eye, and since people
+hardly ever photograph one, more are made for the training (*Training it again*). Of the 14
+real photographs with the tip clearly above the mouth's corners, 10 were found and 8 of them
+drawn pointing up; of 345 tongues that hang, none was. **14 is few**: a webcam may be worse.
 
-These figures are the original TFLite model's. Through the app's own code (converted
-model, processor), 12 of 12 frames picked from the clips were right.
+On video through the app's own code, 24 pictures a second:
 
-**Speed**: 370-480 ms a look on two threads of a small cloud machine, so refused there.
-**Not measured**: a real graphics card (on an emulated one the points are right, the speed
-means nothing), a real face, Safari. `make tongue-test` opens a page, for this computer
-only, that shows the points, the speed and both readers side by side.
+- Stock clips of people talking (126 s): **1 flash**, two pictures long. The first network: 4.
+- 4 stock clips with a tongue: **8 of 8** times out were found (first network: 7). None of
+  these tongues points up.
+- **Delay** from the first look that leans to "out" to a tongue that is drawn: 71 ms on
+  average, 18 ms in the median, 234 ms at worst; back in: 75 ms (seven times, on three
+  clips). Camera and tracking come on top.
 
-### The colour rule
+A first version eased twice more: 199 and 217 ms. On a real face that was too slow. The
+times and the threshold were chosen on these clips, so they flatter it a little.
 
-With the tongue out, MediaPipe lays the lower lip's landmarks on it, and the colour runs
-on unchanged from inside the mouth to the lip; with it in, that line crosses teeth or
-dark. `tongueFeatures()`: four colour differences and a small logistic function, on one
-48 px crop. No download, no side.
+**Speed**: 5-8 ms a look in Chromium on a small cloud machine, on one thread.
 
-Measured on 86 stock photographs (not committed), counting the 33 with an
-open mouth that were usable; a shut mouth is always "in":
+**Before this**, computers could use Google's GLR-small (45 MB with ONNX Runtime, on the
+web only when asked for). It found 55 of 56 on Google's own four clips, where this network
+was not tried, but took wide-open mouths for tongues on photographs.
 
-| | tongue out, found | tongue in, false alarm |
-|---|---|---|
-| 23 used to fit it (each left out in turn) | 11 of 13 | 2 of 10 |
-| 10 never used to fit it | 4 of 4 | 1 of 6 |
+**Not measured**: a real webcam, a phone, Safari, a dark room. `make tongue-test` opens a
+page, for this computer only, that shows the crop, the answer and the time.
 
-It is **not reliable**: a tongue lying flat in a wide-open mouth can read as out, a
-deep shadow over it hides it, and a tip between nearly shut lips is not seen at all
-(one more photograph, missed). Not tried on video of a real person.
+### Training it again
+
+```sh
+make face-assets
+pip install torch torchvision mediapipe opencv-python-headless numpy
+python3 scripts/tongue-train/data.py  <work folder>   # downloads the photographs of labels.csv
+python3 scripts/tongue-train/train.py <work folder>   # writes src/assets/avatar/tongue.bin
+```
+
+Some twenty photographs show a tongue that points up or level. So `train.py` makes more
+(`moved()`): a tongue that hangs, cut out, turned over and blended into a mouth without one.
+Other pieces of faces are blended in the same way and stay "in", so that a seam by itself says
+nothing.
+
+`labels.csv` holds ids and labels, never a picture. **Never commit the photographs**: they
+show real people. `train.py --test 0` (to 3) holds a quarter of the authors back and
+measures on them. A new `tongue.bin` changes the numbers in the test *the network gives the
+same numbers here as where it was trained*: the script prints them. The mouth's crop is
+built twice, in `data.py` and `tongue.js`: change both or neither.
 
 ## Known gaps
 
@@ -537,8 +564,10 @@ fed with the replaced picture, a failed start, a late switch, a flip, the switch
 
 `hands`, `tongue`: the codec and its refusals, the position recovered from a
 projected hand, each side drawn on its own side in both styles, the relay, drawn 3D
-hands read back by the real Hand Landmarker (skipped when not staged), the tongue
-rule on drawn mouths, and both switches.
+hands read back by the real Hand Landmarker (skipped when not staged), and both
+switches. `reading the tongue`: the network against the numbers of its training, a tilted
+and a moved mouth, when it comes out and goes in, a quick move, how far, to which side and how far up,
+a file that does not load, up and down in four styles. `3D head: the further out the tongue`: the lower it hangs.
 
 `tests/e2e/unit-avatar-studio.spec.js`: recipes on the wire, the custom avatar here and at a
 receiver, when its recipe goes out, *Looks like me* in every style, and the studio in both

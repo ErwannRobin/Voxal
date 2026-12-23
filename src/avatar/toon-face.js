@@ -205,12 +205,6 @@ export function createFace(r, size = 640) {
       if (low > 0.25 || (stretch > 0.3 && jaw < 0.4)) { band(g, B.map((p, i) => { const u = i / N * 2 - 1; return [p[0], p[1] + th * 0.75 * Math.pow(1 - Math.pow(Math.abs(u), 5), 0.5)]; }), B.map((p) => [p[0], p[1] - 2])); g.fill(); }
       g.restore();
     }
-    if (out > 0.05) {
-      const l = 5 + out * 15, tw = Math.min(w * 0.33, 8.5), q = (st.tongueSide || 0) * 7, y = MOUTH_Y - open * 0.45;
-      g.fillStyle = css(mono ? [176, 172, 178] : pencil ? [205, 172, 172] : [236, 120, 124]); g.strokeStyle = css(ink); g.lineWidth = 1;
-      g.beginPath(); g.moveTo(x0 - tw, y); g.bezierCurveTo(x0 - tw + q * 0.4, y - l * 0.7, x0 - tw * 0.95 + q, y - l, x0 + q, y - l); g.bezierCurveTo(x0 + tw * 0.95 + q, y - l, x0 + tw + q * 0.4, y - l * 0.7, x0 + tw, y); g.closePath(); g.fill(); g.stroke();
-      g.strokeStyle = css(ink, 0.35); g.beginPath(); g.moveTo(x0, y - l * 0.1); g.quadraticCurveTo(x0 + q * 0.4, y - l * 0.5, x0 + q * 0.8, y - l * 0.75); g.stroke();
-    }
     // The line of the mouth: firm at the corners, light in the middle.
     const wt = S === 'comic' ? 2.0 : mono ? 1.6 : 1.5;
     g.fillStyle = css(mono || S === 'comic' || pencil ? ink : blend(ink, lips, 0.18));
@@ -218,6 +212,13 @@ export function createFace(r, size = 640) {
       brush(g, T, (k) => wt * (0.55 + 0.55 * Math.pow(Math.abs(k * 2 - 1), 1.5)));
       brush(g, B, (k) => wt * 0.85 * Math.pow(Math.sin(k * Math.PI), 0.5) + 0.12);
     } else brush(g, T, (k) => wt * (0.42 + 0.75 * Math.pow(Math.abs(k * 2 - 1), 1.6)) * (S === 'comic' ? 1.05 : 1));
+    if (out > 0.05) {
+      // Down over the lower lip, up over the upper one, or, between the two, at you: short.
+      const up = st.tongueUp || 0, way = up > 0.5 ? -1 : 1, l = way * (5 + out * (up > 0.5 ? 10 : 15)) * Math.max(0.3, Math.abs(1 - 2 * up)), tw = Math.min(w * 0.33, 8.5), q = (st.tongueSide || 0) * 7, y = MOUTH_Y - open * (up > 0.5 ? 0.30 : 0.45);
+      g.fillStyle = css(mono ? [176, 172, 178] : pencil ? [205, 172, 172] : up > 0.5 ? [222, 104, 112] : [236, 120, 124]); g.strokeStyle = css(ink); g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x0 - tw, y); g.bezierCurveTo(x0 - tw + q * 0.4, y - l * 0.7, x0 - tw * 0.95 + q, y - l, x0 + q, y - l); g.bezierCurveTo(x0 + tw * 0.95 + q, y - l, x0 + tw + q * 0.4, y - l * 0.7, x0 + tw, y); g.fill(); g.stroke();
+      g.strokeStyle = css(ink, 0.35); g.beginPath(); g.moveTo(x0, y - l * 0.1); g.quadraticCurveTo(x0 + q * 0.4, y - l * 0.5, x0 + q * 0.8, y - l * 0.75); g.stroke();
+    }
     // A smile folds the cheeks at its corners.
     for (const [sm, sd] of [[smL, 1], [smR, -1]]) if (sm > 0.35) {
       g.fillStyle = css(ink, 0.6 * smooth(0.35, 0.8, sm));

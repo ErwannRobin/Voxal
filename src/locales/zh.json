@@ -287,7 +287,7 @@
   "ui.avatar_pixel_size": "打码范围",
   "ui.avatar_popover_hint": "使用虚拟头像时，不会发送你的摄像头视频：大家看到的是头像跟随你的面部动作。",
   "ui.avatar_tongue": "显示我的舌头",
-  "ui.avatar_tongue_hint": "你吐舌头时，你的虚拟形象也会吐舌头。它可能出错。请稍微张开嘴。在电脑上，可能需要下载一次 45 MB 的数据。",
+  "ui.avatar_tongue_hint": "你吐舌头时，你的虚拟形象也会吐舌头，并朝向同一侧。它可能出错。",
   "ui.back": "返回",
   "ui.background": "背景",
   "ui.best_quality": "最佳画质",
