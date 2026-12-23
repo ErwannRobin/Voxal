@@ -308,7 +308,8 @@
             </div>
             <div id="settings-avatar"></div>
           </div>
-          <p data-i18n="ui.avatar_camera_hint" class="settings-hint" style="margin-top:10px">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees the avatar you pick here, following you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. The 3D faces are invented, not a likeness; they use more processing power and download 3 MB the first time. Preview shows your avatar; switching between your picture and an avatar restarts your camera. Behind an avatar, only the animated backgrounds are shown.</p>
+          <p data-i18n="ui.avatar_camera_hint" class="settings-hint" style="margin-top:10px">Experimental. Instead of your picture, your camera sends only how your face moves, and everyone sees the avatar you pick here, following you. Uses a tiny fraction of a video's upload. Your face is tracked on this device. The numbered 3D faces are invented, not a likeness; 3D uses more processing power and downloads 3 MB the first time. Preview shows your avatar; switching between your picture and an avatar restarts your camera. Behind an avatar, only the animated backgrounds are shown.</p>
+          <p data-i18n="ui.avatar_me_hint" class="settings-hint">“Looks like me” is made from pictures of your face. The pictures stay on this device; the 3D picture made from them is kept here until you delete it. In a call, everyone receives it in the style you choose: in “Real”, that is your own skin and hair. If you skip the pictures, it is made during the call instead and gone when the call ends. On a computer, the first time may download 50 MB.</p>
           <div class="settings-field avatar-pixel-row hidden">
             <label data-i18n="ui.avatar_pixel_size" for="btn-settings-avatar-pixel">Pixelated area</label>
             <div id="settings-avatar-pixel"></div>
@@ -1616,7 +1617,7 @@
         // Avatar camera: stored here; the main window holds the camera and
         // restarts it. A running preview here follows at once.
         if (typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
-          FaceAvatar.renderPicker($id('settings-avatar'), { label: 'Avatar', camera: function() { return isRoomActive() ? false : _cameraPreviewStream; } });
+          FaceAvatar.renderPicker($id('settings-avatar'), { label: 'Avatar', camera: function() { return isRoomActive() ? false : _cameraPreviewAvatar ? _cameraPreviewAvatar.raw : _cameraPreviewStream; } });
           FaceAvatar.onModeChange(function() {
             if (_cameraPreviewStream) startCameraPreview().catch(function() { stopCameraPreview(); });
           });

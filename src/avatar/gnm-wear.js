@@ -8,6 +8,7 @@ import { growHair, hairGeometry, hairline, createSwing } from './hair.js';
 import { dressBody, collarParts, clothAt } from './wear.js';
 import { props } from './props.js';
 import { strandMaterial, rigged } from './gnm-shading.js';
+import { depthsOf, sheetsOf, behindOf, onSheet, skullOn, capMesh, locksOn, onDisc, toDisc, distance, BOX, MID as CAP_MID } from './photo-hair.js';
 
 const MID = [0, 0.300, -0.004], CHEST = [0, -0.02, -0.012], EYES_UP = 0.024;   // this head's eyes over a drawn one's
 
@@ -105,20 +106,85 @@ function clothMesh(torso, top, U = 128, V = 84) {
   return g;
 }
 
+// The hair of a photo: the cap all around the skull, a sheet before it that is the front
+// picture and goes on past its outline, and one behind the neck. hair: { size, pixels:
+// RGBA, alpha: how much is hair, cap: { pixels, thick, rough } or null, material(map) → a
+// material, fine: with loose hairs }
+function photoLocks(m, base, hair, { own, uni, root, ink }) {
+  const S = hair.size, mask = new Uint8ClampedArray(S * S), [first, count] = m.groups.skin, near = (f, n) => (u, v) => f[Math.max(0, Math.min(n - 1, Math.round(v))) * n + Math.max(0, Math.min(n - 1, Math.round(u)))] / 255;
+  for (let o = 0; o < S * S; o++) mask[o] = hair.pixels[4 * o + 3];
+  const back = behindOf(mask, S), read = (f) => { const at = near(f, S); return (x, y) => at((x - BOX.x) / BOX.side * S, (BOX.y - y) / BOX.side * S); };
+  const paint = (pixels, alpha) => {
+    const data = new Uint8Array(pixels);
+    for (let o = 0; o < S * S; o++) data[4 * o + 3] = alpha[o];
+    const map = own(new THREE.DataTexture(data, S, S));
+    map.colorSpace = THREE.SRGBColorSpace; map.magFilter = THREE.LinearFilter; map.minFilter = THREE.LinearMipmapLinearFilter; map.generateMipmaps = true; map.anisotropy = 4; map.needsUpdate = true;
+    return map;
+  };
+  const add = (name, { pos, uv, free, index, nor }, map, order) => {
+    if (!index.length) return null;
+    const g = own(new THREE.BufferGeometry()), mat = own(rigged(hair.material(map), uni, 'worn'));
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
+    g.setIndex(index);
+    if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); else g.computeVertexNormals();
+    const x = new THREE.Mesh(g, mat);
+    x.name = 'hair-' + name; x.frustumCulled = false; x.renderOrder = order;
+    root.add(x);
+    return g;
+  };
+  let cap = null, on = null;
+  if (hair.cap) {
+    const alpha = new Uint8ClampedArray(S * S);
+    for (let o = 0; o < S * S; o++) alpha[o] = hair.cap.pixels[4 * o + 3];
+    on = (x, y) => onDisc(alpha, S, x, y) / 255;
+    const skull = skullOn(base, m.a.index, first, count);
+    cap = capMesh(skull, hair.cap.thick, on);
+    const map = paint(hair.cap.pixels, alpha), g = add('cap', cap, map, 2);
+    if (g) ink(g, 'worn');
+    // More where the person's own outline is uneven.
+    if (g && hair.fine) add('locks', locksOn(skull, hair.cap.thick, on, Math.min(0.007, 0.0015 + Math.max(0, 7 * (hair.cap.rough - 0.0007)))), map, 2);
+  }
+  const depths = depthsOf(base, m.a.index, first, count, cap), sheets = sheetsOf(depths, read(mask), read(back), !!cap), front = mask.slice();
+  const off = cap && distance(Float32Array.from(front, (_, o) => (onSheet(depths.solid, BOX.x + (o % S + 0.5) / S * BOX.side, BOX.y - (Math.floor(o / S) + 0.5) / S * BOX.side) > 0.5 ? 0 : 1)), S);
+  // How much hair there is beside the cheeks, left and right in the picture (0.00 with short hair).
+  const cheek = read(mask), hangs = [-1, 1].map((side) => { let sum = 0; for (let i = 0; i < 120; i++) sum += cheek(side * (0.045 + 0.05 * (i % 12) / 11), 0.228 + 0.024 * Math.floor(i / 12) / 9); return smooth(0.02, 0.08, sum / 120); });
+  if (cap) for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
+    const o = v * S + u, x = BOX.x + (u + 0.5) / S * BOX.side, y = BOX.y - (v + 0.5) / S * BOX.side;
+    // Over the head the cap is behind it already.
+    back[o] *= 1 - smooth(0.245, 0.275, y);
+    if (!front[o]) continue;
+    // Over the ears it goes no further than loose hairs do.
+    if (off[o]) { front[o] *= 1 - smooth(10, 24, off[o] * BOX.side / S * 1000) * smooth(0.31, 0.34, y); continue; }
+    // Where the head turns away from the front, its picture is a smear: there the cap
+    // shows, if it has hair there.
+    const e = 0.004, z = onSheet(depths.front, x, y), sx = (onSheet(depths.front, x + e, y) - onSheet(depths.front, x - e, y)) / (2 * e), sy = (onSheet(depths.front, x, y + e) - onSheet(depths.front, x, y - e)) / (2 * e), flat = 1 / Math.hypot(1, sx, sy);
+    if (flat < 0.62) front[o] *= 1 - (1 - smooth(0.34, 0.62, flat)) * smooth(0.5, 0.95, on(...toDisc(x - CAP_MID[0], y - CAP_MID[1], z - CAP_MID[2])));
+    // Steeper still it is a smear, cap or not, unless this is hair that hangs.
+    if (flat < 0.3 && y > 0.255) front[o] *= 1 - (1 - smooth(0.16, 0.3, flat)) * (1 - hangs[x < 0 ? 0 : 1]);
+  }
+  add('behind', sheets.behind, paint(hair.pixels, back), 1);
+  add('front', sheets.front, paint(hair.pixels, front), 3);
+}
+
 //   r: a whole recipe, and fit: a change to its hair (likeness.js); colours:
 //   { hair, tips, wear, wear2 }, linear, already as they are to be lit; hideTop:
 //   no bust (over the camera); paint: how much lighter cloth is painted
 // → { root, cap: how much of the scalp shows as hair, under(x, y, z): degrees
 //     above the hairline, simple(on): fewer locks, hides(x, y, z): under the clothes, move(st, turn: the head's matrix, seconds), dispose() }
-export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1 }) {
+export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1, photoHair = null, drawn = null }) {
   const root = new THREE.Group(), trash = [], own = (x) => { trash.push(x); return x; };
   const uni = { vxTurn: { value: new THREE.Matrix4() }, vxSwing: { value: new THREE.Vector3() }, vxTime: { value: 0 } };
   const bone = skullOf(m, base, SKIN), skull = bone.field, field = skull, torso = torsoOf(m, base, r);
   const deep = {};
   const depth = (kind) => deep[kind] || (deep[kind] = own(rigged(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }), uni, kind)));
+  // The stuff everything here is made of: lit, or for a drawing (photo-look.js) flat,
+  // with its outline.
+  const lit = (o) => new THREE.MeshPhysicalMaterial(o), cloth = (o, kind) => own(rigged(drawn ? drawn.stuff({ map: o.map || null, color: o.map ? '#ffffff' : o.color, side: o.side, rig: true }) : lit(o), uni, drawn && kind === 'cloth' ? 'cut' : kind));
+  const ink = (geo, kind) => { if (drawn && drawn.hull) { const x = new THREE.Mesh(geo, own(rigged(drawn.hull({ rig: true }), uni, kind === 'cloth' ? 'cut' : kind))); x.frustumCulled = false; root.add(x); } };
   const add = (geo, mat, { still, cut } = {}) => { const x = new THREE.Mesh(geo, mat); x.frustumCulled = false; x.castShadow = shadows && !still; x.receiveShadow = shadows; if (x.castShadow) x.customDepthMaterial = depth(cut ? 'cut' : 'depth'); root.add(x); return x; };
 
-  const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: r.fit });
+  if (photoHair) photoLocks(m, base, photoHair, { own, uni, root, ink });
+  const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: photoHair ? 'none' : r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: r.fit });
   let simple = () => {};
   if (grown.locks.length) {
     const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mould: 0.72, few: 2 })), { all, few } = geo.userData;
@@ -130,24 +196,27 @@ export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, 
   }
 
   if (!hideTop) {
-    const cloth = dressBody(r, { ink: { x: 0, y: 0, z: 0 }, size: 1024 }), map = own(new THREE.CanvasTexture(cloth.canvas));
+    const top = dressBody(drawn ? Object.assign({}, r, { style: drawn.look.flat === 'manga' ? 'manga' : 'comic' }) : r, { ink: { x: 0, y: 0, z: 0 }, size: 1024 }), map = own(new THREE.CanvasTexture(top.canvas));
     map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
-    add(own(clothMesh(torso, r.top)), own(rigged(new THREE.MeshPhysicalMaterial({ map, color: new THREE.Color(paint, paint, paint), roughness: 0.88, sheen: 0.25, sheenRoughness: 0.7, sheenColor: colours.wear, side: THREE.DoubleSide }), uni, 'cloth')), { cut: true });
+    const shirt = own(clothMesh(torso, r.top));
+    add(shirt, cloth({ map, color: new THREE.Color(paint, paint, paint), roughness: 0.88, sheen: 0.25, sheenRoughness: 0.7, sheenColor: colours.wear, side: THREE.DoubleSide }, 'cloth'), { cut: true });
+    ink(shirt, 'cloth');
     for (const part of collarParts(r, torso.field, neckOf(m, base))) {
       const g = own(part.geo), f = g.attributes.aFollow, free = new Float32Array(f.count * 2);
       for (let i = 0; i < f.count; i++) free[i * 2 + 1] = f.getX(i);
       g.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
-      add(g, own(rigged(new THREE.MeshPhysicalMaterial({ color: part.colour === 2 ? colours.wear2 : colours.wear, roughness: 0.88, sheen: 0.25, sheenRoughness: 0.7, side: THREE.DoubleSide }), uni, 'collar')));
+      add(g, cloth({ color: part.colour === 2 ? colours.wear2 : colours.wear, roughness: 0.88, sheen: 0.25, sheenRoughness: 0.7, side: THREE.DoubleSide }, 'collar'));
+      ink(g, 'collar');
     }
   }
   const eye = joints[2];
-  for (const part of props(r, { field, skull, mid: MID, eyes: [Math.abs(eye[0]) + 0.001, eye[1] - 0.003, eye[2]], ties: grown.ties, cover: grown.cover, natural: true })) {
+  for (const part of props(r, { field, skull, mid: MID, eyes: [Math.abs(eye[0]) + 0.001, eye[1] - 0.003, eye[2]], ties: grown.ties, cover: grown.cover, natural: true, big: r.bigGlasses || 1 })) {
     const g = own(part.geo), n = g.attributes.position.count, free = new Float32Array(n * 2);
     for (let i = 0; i < n; i++) free[i * 2 + 1] = 1;
     g.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
     const colour = new THREE.Color(part.colour);
     add(g, own(rigged(part.glass ? new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.05, transparent: true, opacity: part.glass, depthWrite: false, side: THREE.DoubleSide })
-      : new THREE.MeshPhysicalMaterial({ color: colour, roughness: part.dull ? 0.8 : 0.32, clearcoat: part.dull ? 0 : 0.5, clearcoatRoughness: 0.2, side: THREE.DoubleSide }), uni, 'worn')), { still: !!part.glass });
+      : drawn ? drawn.stuff({ color: colour, side: THREE.DoubleSide, rig: true }) : new THREE.MeshPhysicalMaterial({ color: colour, roughness: part.dull ? 0.8 : 0.32, clearcoat: part.dull ? 0 : 0.5, clearcoatRoughness: 0.2, side: THREE.DoubleSide }), uni, 'worn')), { still: !!part.glass });
   }
 
   const swing = createSwing();

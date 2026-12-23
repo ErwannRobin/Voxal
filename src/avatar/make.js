@@ -5,10 +5,16 @@ import { createToonHead } from './toon-head.js';
 import { createHead } from './gnm-head.js';
 import { recipeFromTraits } from './likeness.js';
 import { decor } from './decor.js';
+import { PHOTO_STYLES } from './photo.js';
 export { decodeRecipe, encodeRecipe, randomRecipe, whole } from './recipe.js';
 export { decodeTraits } from './traits.js';
 export { recipeFromTraits } from './likeness.js';
 export { READY } from './catalogue.js';
+export { openPhoto } from './gnm-head.js';
+export { drawPhoto } from './photo-styler.js';
+
+// The styles worn on one's own photo head. The others are drawn from the traits alone.
+export { PHOTO_STYLES };
 
 // behind(w, h): the picture behind the head when no scene is chosen.
 const before = (head, r) => Object.assign(head, { recipe: r, behind: (w, h) => decor(r.style, r.back, w, h) });
@@ -19,11 +25,17 @@ export async function createAny(recipe, opts) {
   return before(r.style === 'natural' || r.style === 'film' ? await createHead(Object.assign({}, opts, { recipe: r })) : createToonHead(r, opts), r);
 }
 
-// Somebody measured by traits-capture.js, in one of the STYLES. In the natural
-// one the head is shaped from the traits themselves, which say more than a recipe.
+// What a style that is only drawn from a photo looks like until there is one.
+const UNTIL = { clear: ['comic'], yellow: ['comic', { skin: '#ffd62e', lips: '#d8a03c' }], pop: ['comic'], blue: ['film', { skin: '#3a76ba', eyes: '#e8a81c', lips: '#5c5a9a' }], statue: ['film', { skin: '#e6e1d8', hair: '#d8d2c6', tips: '#d8d2c6', brow: '#c9c2b5', eyes: '#b8b0a2', lips: '#d2cabd', wear: '#d9d4ca' }] };
+
+// Somebody measured by traits-capture.js, in one of the STYLES or the PHOTO_STYLES. With
+// opts.photo, that head in that style. Without, in the natural one a head shaped from
+// the traits themselves, which say more than a recipe; else a drawn one.
 export async function createLike(traits, style, opts) {
-  const r = recipeFromTraits(traits, style || 'natural');
-  return r.style === 'natural' ? before(await createHead(Object.assign({}, opts, { traits })), r) : createAny(r, opts);
+  style = style || 'natural';
+  const [as, colours] = UNTIL[style] || [style], r = Object.assign(recipeFromTraits(traits, as), colours);
+  if (opts.photo && opts.photo.style === style) return before(await createHead(Object.assign({}, opts, { traits, style })), { style, back: r.back });
+  return r.style === 'natural' ? before(await createHead(Object.assign({}, opts, { traits, photo: null })), r) : createAny(r, opts);
 }
 
 // The heads that are no recipe: a face from a seed, the blue one, the wireframe.

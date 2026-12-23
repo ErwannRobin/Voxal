@@ -83,6 +83,45 @@ const PAINT = {
   },
 };
 PAINT.natural = PAINT.film;
+Object.assign(PAINT, {
+  // A plain wall and what light comes through a window.
+  clear(g, w, h, c) {
+    g.fillStyle = css(blend(c, [240, 226, 190], 0.72)); g.fillRect(0, 0, w, h);
+    g.fillStyle = css(blend(c, [255, 246, 220], 0.80));
+    for (const x of [0.02, 0.21]) for (const y of [0.06, 0.34]) { g.beginPath(); g.moveTo(w * x, h * y); g.lineTo(w * (x + 0.15), h * (y - 0.05)); g.lineTo(w * (x + 0.15), h * (y + 0.19)); g.lineTo(w * x, h * (y + 0.24)); g.fill(); }
+    g.fillStyle = css(blend(c, [176, 120, 92], 0.70)); g.fillRect(0, h * 0.86, w, h * 0.14);
+    g.fillStyle = css(INK); g.fillRect(0, h * 0.86 - Math.max(1, h / 240), w, Math.max(1.5, h / 160));
+  },
+  // A summer sky.
+  yellow(g, w, h) {
+    const s = g.createLinearGradient(0, 0, 0, h);
+    s.addColorStop(0, '#5bb7ea'); s.addColorStop(1, '#b5e3f7');
+    g.fillStyle = s; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.94)';
+    for (const [x, y, k] of [[0.13, 0.24, 1], [0.88, 0.38, 1.25], [0.72, 0.09, 0.6], [0.05, 0.70, 0.8]]) { g.beginPath(); for (const [dx, dy, r] of [[-0.10, 0.02, 0.05], [-0.04, -0.02, 0.07], [0.04, -0.01, 0.065], [0.10, 0.025, 0.045]]) { g.moveTo(w * x + h * k * (dx + r), h * (y + k * dy)); g.arc(w * x + h * k * dx, h * (y + k * dy), h * k * r, 0, 7); } g.fill(); g.fillRect(w * x - h * k * 0.12, h * (y + k * 0.02), h * k * 0.24, h * k * 0.045); }
+  },
+  // A forest at night that shines by itself.
+  blue(g, w, h, c, r) {
+    const s = g.createRadialGradient(w * 0.62, h * 0.30, 0, w * 0.5, h * 0.5, h * 1.0);
+    s.addColorStop(0, '#2c7f8e'); s.addColorStop(0.45, '#123f5c'); s.addColorStop(1, '#070f26');
+    g.fillStyle = s; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 12; i++) { const x = w * r(), b = h * mix(0.008, 0.04, r()); g.fillStyle = 'rgba(4,14,30,0.42)'; g.fillRect(x, 0, b, h); }
+    for (let i = 0; i < 70; i++) { const x = w * r(), y = h * r(), R = h * mix(0.003, 0.018, r() ** 3), q = g.createRadialGradient(x, y, 0, x, y, R * 3), p = r() < 0.7 ? '120,240,255' : '210,150,255'; q.addColorStop(0, `rgba(${p},0.9)`); q.addColorStop(0.3, `rgba(${p},0.35)`); q.addColorStop(1, `rgba(${p},0)`); g.fillStyle = q; g.fillRect(x - R * 3, y - R * 3, R * 6, R * 6); }
+  },
+  // One loud colour beside another.
+  pop(g, w, h) {
+    g.fillStyle = '#ffd400'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#12b5cb'; g.fillRect(w / 2, 0, w / 2, h);
+    const step = h / 22;
+    for (const [x0, x1, c] of [[0, w / 2, '#ff8a00'], [w / 2, w, '#0a7fa6']]) { g.save(); g.beginPath(); g.rect(x0, 0, x1 - x0, h); g.clip(); g.fillStyle = c; for (let y = 0, j = 0; y < h + step; y += step * 0.866, j++) for (let x = x0 + (j % 2) * step / 2; x < x1 + step; x += step) { g.beginPath(); g.arc(x, y, step * mix(0.10, 0.44, y / h), 0, 7); g.fill(); } g.restore(); }
+  },
+  // A museum's wall after closing time.
+  statue(g, w, h) {
+    const s = g.createRadialGradient(w * 0.34, h * 0.26, 0, w * 0.5, h * 0.5, h * 1.1);
+    s.addColorStop(0, '#6b5a4e'); s.addColorStop(0.5, '#3b3230'); s.addColorStop(1, '#15121a');
+    g.fillStyle = s; g.fillRect(0, 0, w, h);
+  },
+});
 
 const kept = new Map();   // the last few: a room is a handful of avatars, each at one size
 

@@ -3,6 +3,10 @@ https://github.com/google/GNM, https://huggingface.co/google/gnm-v4, under the
 Apache License 2.0 below. It was modified for Voxal: see scripts/gnm-convert.py
 for the list of changes.
 
+gnm-photo.bin is derived from the same model and from the landmark table of GLR v4.0,
+Copyright Google LLC, https://huggingface.co/google/glr-v4, under the same license:
+see scripts/gnm-photo.py.
+
 
                                  Apache License
                            Version 2.0, January 2004

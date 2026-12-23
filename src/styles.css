@@ -5230,6 +5230,97 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   .avatar-studio-actions { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 }
 
+/* The guided set-up of "looks like me" (avatar/setup.js). */
+.avatar-setup {
+  width: min(860px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 20px 22px 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text);
+  overflow: hidden auto;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+}
+.avatar-setup[data-phase="intro"], .avatar-setup[data-phase="loading"], .avatar-setup[data-phase="capture"] { width: min(520px, calc(100vw - 24px)); }
+.avatar-setup::backdrop { background: rgba(8, 8, 16, 0.6); backdrop-filter: blur(4px); }
+.avatar-setup .btn { font-family: inherit; }
+.avatar-setup button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.avatar-setup-title { margin: 0 0 10px; font-size: 18px; }
+.avatar-setup-lead { margin: 0 0 12px; font-size: 14px; line-height: 1.5; }
+.avatar-setup-tips { display: grid; gap: 8px; margin: 0 0 12px; padding: 0 0 0 20px; font-size: 14px; }
+.avatar-setup-problem { margin: 0 0 10px; font-size: 13px; color: var(--red); }
+.avatar-setup-problem:empty { display: none; }
+.avatar-setup-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 16px -22px 0;
+  padding: 12px 22px calc(14px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.avatar-setup-mirror { position: relative; width: min(320px, 46dvh, 100%); aspect-ratio: 1; margin: 4px auto 22px; }
+.avatar-setup-video { position: absolute; inset: 6%; width: 88%; height: 88%; border-radius: 50%; object-fit: cover; background: #000; transform: scaleX(-1); }
+.avatar-setup-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.avatar-setup-track, .avatar-setup-fill { fill: none; stroke-width: 5; stroke-linecap: round; }
+.avatar-setup-track { stroke: var(--border); }
+.avatar-setup-fill { stroke: var(--accent); opacity: 0; transition: stroke 0.2s; }
+.avatar-setup-fill.is-done { stroke: var(--green); }
+.avatar-setup-mirror::after { content: ''; position: absolute; inset: 6%; border-radius: 50%; pointer-events: none; opacity: 0; box-shadow: inset 0 0 0 6px var(--green); }
+.avatar-setup-mirror.is-taken::after { animation: avatar-setup-taken 0.6s ease-out; }
+@keyframes avatar-setup-taken { from { opacity: 1; } to { opacity: 0; } }
+/* The way to turn, in the mirror: your left is on the left. */
+.avatar-setup-arrow { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px; opacity: 0; }
+.avatar-setup-arrow::before { content: ''; position: absolute; inset: 7px; border: solid #fff; border-width: 5px 5px 0 0; border-radius: 3px; filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.7)); }
+.avatar-setup-mirror:is([data-aim="left"], [data-aim="right"], [data-aim="up"], [data-aim="down"], [data-aim="top"]) .avatar-setup-arrow { opacity: 1; animation: avatar-setup-point 1.1s ease-in-out infinite; }
+.avatar-setup-mirror[data-aim="left"] .avatar-setup-arrow { --at: rotate(180deg); }
+.avatar-setup-mirror[data-aim="right"] .avatar-setup-arrow { --at: rotate(0deg); }
+.avatar-setup-mirror[data-aim="up"] .avatar-setup-arrow { --at: rotate(-90deg); }
+.avatar-setup-mirror:is([data-aim="down"], [data-aim="top"]) .avatar-setup-arrow { --at: rotate(90deg); }
+.avatar-setup-arrow { transform: var(--at, none) translateX(112px) rotate(45deg); }
+@keyframes avatar-setup-point {
+  0%, 100% { transform: var(--at, none) translateX(98px) rotate(45deg); }
+  50% { transform: var(--at, none) translateX(118px) rotate(45deg); }
+}
+.avatar-setup-mirror.is-making .avatar-setup-video { filter: blur(3px) saturate(0.6); }
+.avatar-setup-mirror.is-making .avatar-setup-ring { animation: avatar-setup-spin 1.6s linear infinite; }
+@keyframes avatar-setup-spin { to { transform: rotate(360deg); } }
+.avatar-setup-ask { margin: 0 0 4px; font-size: 17px; font-weight: 600; text-align: center; }
+/* Two lines, whatever is asked: the mirror must not jump while somebody looks into it. */
+.avatar-setup[data-phase="capture"] .avatar-setup-ask { display: grid; align-content: center; min-height: 2.5em; line-height: 1.25; }
+.avatar-setup-tip { min-height: 21px; margin: 0; font-size: 14px; text-align: center; color: var(--text-muted); }
+.avatar-setup-dots { display: flex; justify-content: center; gap: 7px; margin-top: 10px; }
+.avatar-setup-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--border); }
+.avatar-setup-dots .is-now { background: var(--accent); }
+.avatar-setup-dots .is-done { background: var(--green); }
+.avatar-setup-dots .is-skipped { background: var(--text-muted); }
+.avatar-setup-choice { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 18px; align-items: start; }
+.avatar-setup-head { display: block; width: 100%; aspect-ratio: 1; border-radius: 14px; object-fit: cover; transform: scaleX(-1); }
+.avatar-setup-stage .settings-hint { margin: 8px 0 0; text-align: center; }
+.avatar-setup-side .avatar-setup-ask { margin-bottom: 10px; text-align: start; }
+.avatar-setup-styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; padding: 2px; }
+.avatar-setup-pic { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; background: var(--bg); }
+.avatar-setup-card.is-waiting .avatar-setup-pic { animation: avatar-setup-wait 1.2s ease-in-out infinite alternate; }
+@keyframes avatar-setup-wait { from { opacity: 0.35; } to { opacity: 0.9; } }
+@media (max-width: 640px) {
+  .avatar-setup, .avatar-setup[data-phase] { width: 100vw; max-height: 100dvh; height: 100dvh; border: 0; border-radius: 0; padding: calc(16px + var(--stage-safe-top, 0px)) 16px 0; }
+  .avatar-setup[open] { display: flex; flex-direction: column; }
+  .avatar-setup-body { display: flex; flex: 1 0 auto; flex-direction: column; }
+  .avatar-setup-actions { margin: auto -16px 0; padding-inline: 16px; }
+  .avatar-setup-choice { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .avatar-setup-head { width: min(100%, 38dvh); margin: 0 auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar-setup-arrow, .avatar-setup-mirror.is-taken::after, .avatar-setup-card.is-waiting .avatar-setup-pic { animation: none !important; }
+}
+
 /* The scene on its own (VideoEffects.renderScenePreview). A 16:9 window the
    canvas fills; what is drawn is the scene and nothing else. */
 .scene-preview { max-width: 480px; }

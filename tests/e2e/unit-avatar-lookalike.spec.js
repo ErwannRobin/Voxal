@@ -129,7 +129,10 @@ test.describe('drawing', () => {
       };
       const apart = (a, b) => { let n = 0; for (let i = 0; i < a.px.length; i += 4) if (Math.abs(a.px[i] - b.px[i]) > 25) n++; return n; };
       const before = await r.ready3d();
-      const light = await wear({}), again = await wear({}), dark = await wear({ skin: [110, 70, 50] }), long = await wear({ long: [2, 2] }), glasses = await wear({ glasses: [1] }), beard = await wear({ beard: [1, 1, 1, 1] }), junk = await wear('x'.repeat(lookalike.wire.TRAIT_CHARS));
+      const light = await wear({}), again = await wear({}), dark = await wear({ skin: [110, 70, 50] }), long = await wear({ long: [2, 2] }), glasses = await wear({ glasses: [1] });
+      let beard, junk;
+      // A slow computer goes over to simpler hair and shadows, once (stage.js): not between these two.
+      for (let i = 0; i < 3 && !(junk && apart(beard, junk) < 50); i++) { beard = await wear({ beard: [1, 1, 1, 1] }); junk = await wear('x'.repeat(lookalike.wire.TRAIT_CHARS)); }
       const res = { before, took: [light.took, again.took], three: [light.three, dark.three, junk.three, r.is3d()], cheeks: [light.cheek, dark.cheek], chins: [light.chin, beard.chin],
         long: apart(light, long), glasses: apart(light, glasses), junk: apart(beard, junk) };
       r.destroy();
@@ -208,8 +211,8 @@ test.describe('in the room', () => {
     expect(out).toEqual({ sent: [['me', false], ['me', true], ['blue', false]], own: true, three: true });
   });
 
-  test('it is one of the avatars to pick, by name', async ({ page }) => {
-    const out = await page.evaluate(() => { const b = document.querySelector('#avatar-picker [data-avatar="me"]'); b.click(); return [b.title, b.getAttribute('aria-checked'), FaceAvatar.readChoice()]; });
+  test('it is one of the avatars to pick, by name, once there are pictures of you', async ({ page }) => {
+    const out = await page.evaluate(async () => { await FaceAvatar.saveMe({ photo: new Uint8Array([1]), traits: lookalike.text({}) }); const b = document.querySelector('#avatar-picker [data-avatar="me"]'); b.click(); return [b.title, b.getAttribute('aria-checked'), FaceAvatar.readChoice()]; });
     expect(out).toEqual(['Looks like me', 'true', 'me']);
   });
 });

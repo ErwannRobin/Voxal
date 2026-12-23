@@ -101,7 +101,7 @@ test.describe('worn', () => {
     expect(out).toEqual({ first: 'a', often: true, soon: true, changed: 'b', blue: 0, running: true, after: false });
   });
 
-  test('"Looks like me" in every style: seven pictures of the same person', async ({ page }) => {
+  test('"Looks like me" in every style, without a photo: the traits draw it, or stand in until the photo is there', async ({ page }) => {
     test.setTimeout(60_000);
     await page.evaluate(lookalikeHelpers);
     const out = await page.evaluate(async (mk) => {
@@ -113,14 +113,15 @@ test.describe('worn', () => {
         r.push(make(1)); r._settle();
         const d = r.canvas.getContext('2d').getImageData(0, 0, 240, 180).data;
         const far = (e) => { let n = 0; for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - e[i]) + Math.abs(d[i + 1] - e[i + 1]) + Math.abs(d[i + 2] - e[i + 2]) > 40) n++; return n; };
-        res[id] = [ok, r.is3d(), FaceAvatar.needsMore(id), shots.every((e) => far(e) > 4000), id.length <= AVATAR_ID_CHARS];
+        if (ok && r.is3d() && FaceAvatar.needsMore(id) && id.length <= AVATAR_ID_CHARS) res[id] = shots.every((e) => far(e) > 4000);
         shots.push(d);
         r.destroy();
       }
       return res;
     }, frame);
-    const all = [true, true, true, true, true];
-    expect(out).toEqual({ me: all, 'me-film': all, 'me-anime': all, 'me-manga': all, 'me-comic': all, 'me-paint': all, 'me-sketch': all });
+    expect(Object.keys(out)).toEqual(await page.evaluate(() => FaceAvatar.LIKE_STYLES.map(FaceAvatar.likeId)));
+    // These have a drawing of their own from the traits alone; the rest borrow one of them.
+    for (const id of ['me', 'me-film', 'me-anime', 'me-manga', 'me-comic', 'me-paint', 'me-sketch']) expect([id, out[id]]).toEqual([id, true]);
   });
 });
 
