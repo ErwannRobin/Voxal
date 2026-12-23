@@ -81,13 +81,11 @@ Metal). Found while building and reviewing them:
 **Visual weak points, per scene**
 - **Neon rain (penthouse):** facade windows are chunky; the day look reads too
   much like night; GPU 4–5 ms with the resolve on an M5 (the dearest scene).
-- **Island:** flat overall; a heavy roof band across the top of an upright
-  (9:16) picture.
-- **Mountain:** near trees are visibly faceted.
+- **Island:** a heavy roof band across the top of an upright (9:16) picture.
+- **Mountain:** 2.9x the bits it used to cost, about a third of it near trees.
 - **Countryside:** the casale and cypresses are backlit and too dark; the
   umbrella pine sits low in portrait; distant wheat is flat.
-- **Office:** the window leaves the frame in portrait; the dust motes in the
-  sunbeam are invisible.
+- **Office:** the window leaves the frame in portrait.
 - **Cyber café:** the pendants cast no shadows; the tram is a plain slab; little
   of the bar shows in portrait; night portrait luma is ~31 (just over the
   25 floor).
@@ -108,6 +106,10 @@ Metal). Found while building and reviewing them:
   the old shaders.
 
 **Validation not done yet**
+- Post chain, baked clouds and the reworked scenes (2026-12): drawn on
+  SwiftShader only. On a real GPU, measure a redraw (`scene-bench.mjs --gpu`)
+  and the catalogue's `kbps` (estimates now, see `docs/scene-engine.md`),
+  and on a phone the first frame (the cloud bake) and the heat.
 - Real devices: iOS, Android, the macOS app (`make dev`), an integrated GPU.
 - The mesh suite with keyed receivers drawing the new scenes.
 - Decide when the ray-marched fallback shaders in `video-scenes.js` can go.

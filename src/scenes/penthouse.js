@@ -1163,6 +1163,7 @@ export default {
   id: 'penthouse',
   camera: { pos: [0, 0, 0], target: [0, -Math.tan(0.09) * 10, -10], fov: 50, near: 0.25, far: 9000 },
   nearness: [1.2, 11.0],
+  post: { ao: { radius: 0.5, strength: 0.8, sun: 0.6, far: 12 }, bloom: { strength: 0.5, threshold: 0.8, knee: 0.5, veil: 0.03 } },
 
   build(k) {
     const st = {};
@@ -1436,13 +1437,13 @@ float tzChip(vec2 p, float fw) {
     // the room
     const L = st.lights;
     const lampOn = 0.62 + 0.38 * night;
-    L.lamp.intensity = 2.6 * lampOn * comp;
-    L.cyanL.intensity = 0.35 * (1 + 0.2 * night) * comp;
-    L.magL.intensity = 0.35 * (1 + 0.2 * night) * comp;
-    L.under.intensity = 0.25 * comp;
+    L.lamp.intensity = 4.2 * lampOn * comp;
+    L.cyanL.intensity = 1.25 * (1 + 0.2 * night) * comp;
+    L.magL.intensity = 1.25 * (1 + 0.2 * night) * comp;
+    L.under.intensity = 0.8 * comp;
     L.flashL.intensity = 0.35 * f * comp;
     if (st.env(night)) k.renderer.resetState();
-    k.scene.environmentIntensity = 0.55 * comp;
+    k.scene.environmentIntensity = 0.85 * comp;
     // the rain is lighter at the blue hour
     const ra = 0.75 + 0.25 * night;
     st.rain[0].uniforms.uRainLook.value.z = 1.0 * ra;

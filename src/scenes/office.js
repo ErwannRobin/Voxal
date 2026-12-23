@@ -332,7 +332,7 @@ vec4 facadeAt(vec2 uv, out float glass) {
   vec2 br = uv / vec2(0.24, 0.075);
   vec2 fb = bufPx2(br) + 1e-4;
   float mortar = 1.0 - pulse(br.y, 0.12, 1.0, fb.y) * pulse(br.x + 0.5 * floor(br.y), 0.05, 1.0, fb.x);
-  vec3 brick = vec3(0.60, 0.40, 0.16) * (0.93 + 0.12 * vnoise(floor(br) * 0.73));
+  vec3 brick = vec3(0.60, 0.44, 0.27) * (0.93 + 0.12 * vnoise(floor(br) * 0.73));
   brick = mix(brick, vec3(0.62, 0.55, 0.42), mortar * 0.6);
   vec3 c = brick;
   // the plastered ground floor, string courses, the cornice
@@ -418,7 +418,7 @@ if (KIND > 0.5 && KIND < 1.5) {
   vec3 nwl = inverseTransformDirection(normalize(vNormal), viewMatrix);
   vec3 toWin = normalize(vec3(${WXG.toFixed(2)}, 1.6, ${((WZ0 + WZ1) / 2).toFixed(2)}) - P);
   float back = max(dot(-nwl * sign(dot(nwl, normalize(cameraPosition - P))), toWin), 0.0);
-  EMIT = diffuseColor.rgb * vec3(0.9, 1.0, 0.55) * uWinRad * 0.11 * (0.35 + back);
+  EMIT = diffuseColor.rgb * vec3(0.9, 1.0, 0.55) * uWinRad * 0.17 * (0.25 + 1.1 * back);
 } else if (KIND > 7.5 && KIND < 8.5) {
   float gl;
   vec4 F = facadeAt(vec2(-P.z, P.y - ${STREET.toFixed(2)}), gl);
@@ -434,7 +434,14 @@ if (KIND > 0.5 && KIND < 1.5) {
   vec3 warm = mix(vec3(1.0, 0.58, 0.26), vec3(1.0, 0.74, 0.46), hash12(id + 3.0));
   EMIT = mix(warm * lit, vec3(1.0, 0.66, 0.36) * 0.35, far) * gl * uFacLit;
   // its upper floors catch a little sun over our roof
-  EMIT += diffuseColor.rgb * uFacSun.rgb * sstep(9.0, 14.0, P.y - ${STREET.toFixed(2)}) * (1.0 - gl);
+  // the morning sun over our roof: the shadow of our own cornice and of a
+  // chimney climbs the facade, crisp; the panes above it catch the sky
+  {
+    float up = P.y - ${STREET.toFixed(2)};
+    float line = 8.6 + 0.045 * (P.z + 20.0) + 1.5 * boxF(P.z, -21.0, -18.6, 0.5) + 1.1 * boxF(P.z, -34.0, -30.5, 0.5);
+    EMIT += diffuseColor.rgb * uFacSun.rgb * sstep(line - 0.18, line + 0.18, up) * (1.0 - gl);
+    EMIT += vec3(0.75, 0.85, 1.0) * uFacSun.rgb * gl * 0.10 * sstep(line - 0.18, line + 0.18, up);
+  }
 } else if (KIND > 8.5 && KIND < 9.5) {
   // the linden's leaves, gold turning: clusters lit through from behind,
   // dark gaps between them; their average where they are finer than the buffer
@@ -996,10 +1003,10 @@ function buildFig(B, r) {
     BR.push([o, e]);
   }
   // forty leaves, spiralling up the trunk and the branches, larger low down
-  const LEAF_A = linA(0x34502a), LEAF_B = linA(0x4a6a34);
+  const LEAF_A = linA(0x3a6330), LEAF_B = linA(0x6c9444);
   let n = 0;
   const leafAt = (base, dirA, tilt, len) => {
-    const { g, par } = leafGeo(len, len * r.range(0.66, 0.78), r.range(0.15, 0.32), r.range(0.4, 1.0));
+    const { g, par } = leafGeo(len, len * r.range(0.58, 0.70), r.range(0.12, 0.26), r.range(0.35, 0.8));
     g.rotateX(-tilt);
     g.rotateY(dirA);
     g.translate(base.x, base.y, base.z);
@@ -1010,28 +1017,28 @@ function buildFig(B, r) {
     for (let i = 0; i < idx.length; i++) pv[i] = par[idx[i]];
     g.dispose();
     const c = mixA(LEAF_A, LEAF_B, r());
-    const P = B.add(G, c, [K_LEAF, 0.55, 0, 0.6], [0.36, 0.006, r(), 0]);
+    const P = B.add(G, c, [K_LEAF, 0.42, 0, 0.6], [0.36, 0.006, r(), 0]);
     const S = P.getAttribute('aSway');
     for (let i = 0; i < pv.length; i++) S.setW(i, pv[i]);
     n++;
   };
-  // up the trunk, alternate, broad leaves held out and a little down at the tip
-  for (let i = 0; i < 24; i++) {
-    const t = i / 23;
-    const y = 0.78 + t * 0.92 + r.range(-0.03, 0.03);
-    const a = i * 2.4 + r.range(-0.3, 0.3);
-    const base = new THREE.Vector3(fx + Math.cos(a) * 0.02, y, fz + Math.sin(a) * 0.02);
-    // mostly toward or away from the room, so few are seen edge-on
-    const face = Math.atan2(-FIG.x, -FIG.z) + (i % 2 ? Math.PI : 0) + r.range(-0.75, 0.75);
-    leafAt(base, face + Math.PI, r.range(0.75, 1.15) - 0.3 * t, r.range(0.27, 0.36) * (1.05 - 0.2 * t));
+  // up the trunk in a spiral, each leaf held up and out: the oldest nearly
+  // level, the youngest at the tip almost upright
+  for (let i = 0; i < 30; i++) {
+    const t = i / 29;
+    const y = 0.84 + t * 0.80 + r.range(-0.02, 0.02);
+    const a = i * 2.39996 + r.range(-0.25, 0.25);
+    const base = new THREE.Vector3(fx + Math.sin(a) * -0.03, y, fz + Math.cos(a) * -0.03);
+    leafAt(base, a, 1.12 - 0.85 * t + r.range(-0.12, 0.12), r.range(0.27, 0.35) * (1.06 - 0.28 * t * t));
   }
-  // and along the three branches
-  for (let i = 0; i < 16; i++) {
-    const [o, e] = BR[i % 3];
-    const t = 0.3 + 0.7 * r();
-    const base = o.clone().lerp(e, t);
-    const out = Math.atan2(e.x - o.x, e.z - o.z);
-    leafAt(base, out + r.range(-0.6, 0.6), r.range(0.6, 1.1), r.range(0.24, 0.32));
+  // and a rosette along and at the end of each branch
+  for (let b = 0; b < 3; b++) {
+    const [o, e] = BR[b];
+    for (let i = 0; i < 9; i++) {
+      const t = 0.35 + 0.65 * i / 8, a = i * 2.39996 + b;
+      const base = o.clone().lerp(e, t);
+      leafAt(base, a, 1.05 - 0.7 * t + r.range(-0.12, 0.12), r.range(0.22, 0.30));
+    }
   }
   return n;
 }
@@ -1101,6 +1108,7 @@ export default {
     fov: 50, near: 0.1, far: 400
   },
   nearness: [4.6, 24],
+  post: { ao: { radius: 0.55, strength: 1, sun: 0.7, far: 14 }, bloom: { strength: 0.32, threshold: 0.95, knee: 0.5, veil: 0.02 } },
 
   build(k) {
     const st = {};
@@ -1323,7 +1331,7 @@ export default {
     const hard = sstep(0.06, 0.5, key);
     const sunAmt = (0.06 + 0.94 * hard) * (1 - n);
     st.sun.color.setRGB(1.0, 0.86, 0.66);
-    st.sun.intensity = 17 * sunAmt;
+    st.sun.intensity = 23 * sunAmt;
     // the window: brighter when the sky is overcast, deep blue at night
     const over = 1 - hard;
     // an overcast sky is no brighter than a clear one: what goes is the sun,
@@ -1339,19 +1347,20 @@ export default {
     U.uIbl.value.set(0.55, 1.0, 1.0, 0);
     // the lamps
     const on = sstep(0.15, 0.7, n);
-    U.uLampI.value.setRGB(1.0, 0.70, 0.42).multiplyScalar(1.6 * on * comp);
+    // (the little opal lamp among the books is on by day too)
+    U.uLampI.value.setRGB(1.0, 0.70, 0.42).multiplyScalar(0.5 * (1 - on) + 1.6 * on * comp);
     st.lanternL.intensity = 2.6 * on * comp;
     U.uLantern.value.setRGB(1.0, 0.62, 0.32).multiplyScalar(1.1 * on);
-    U.uOpal.value.setRGB(1.0, 0.78, 0.52).multiplyScalar(3.5 * on + 0.0);
+    U.uOpal.value.setRGB(1.0, 0.78, 0.52).multiplyScalar(2.6 + 0.9 * on);
     U.uFacLit.value.setRGB(1, 1, 1).multiplyScalar(0.55 * sstep(0.3, 0.8, n));
-    U.uFacSun.value.set(0.10 * sunAmt, 0.08 * sunAmt, 0.05 * sunAmt, 0);
+    U.uFacSun.value.set(2.6 * sunAmt, 2.05 * sunAmt, 1.35 * sunAmt, 0);
     U.uOutAmb.value.setRGB(3.0, 3.25, 3.75).multiplyScalar(1 - n).add(st.tmp.setRGB(0.5, 0.85, 2.1).multiplyScalar(comp * n));
     U.uOutRefl.value.setRGB(0.42, 0.50, 0.62).multiplyScalar(1 - n).add(st.tmp.setRGB(0.10, 0.14, 0.26).multiplyScalar(comp * n));
     U.uTreeTrans.value.setRGB(1.0, 0.82, 0.45).multiplyScalar(0.15 + 0.8 * sunAmt);
     st.glowU.uHaloL.value.setRGB(1.0, 0.7, 0.42).multiplyScalar(0.35 * on);
-    st.glowU.uHaloO.value.setRGB(1.0, 0.75, 0.5).multiplyScalar(0.6 * on);
+    st.glowU.uHaloO.value.setRGB(1.0, 0.75, 0.5).multiplyScalar(0.3 + 0.3 * on);
     st.glowU.uSunC.value.setRGB(1.0, 0.9, 0.75);
-    st.glowU.uMote.value.set(0.9 * sunAmt, look.motion, 0, 0);
-    st.beamU.uBeam.value.setRGB(1.0, 0.88, 0.7).multiplyScalar(0.22 * sunAmt);
+    st.glowU.uMote.value.set(1.6 * sunAmt, look.motion, 0, 0);
+    st.beamU.uBeam.value.setRGB(1.0, 0.88, 0.7).multiplyScalar(0.42 * sunAmt);
   }
 };

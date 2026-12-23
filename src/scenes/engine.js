@@ -13,6 +13,7 @@
 //     camera: { pos: [x, y, z], target: [x, y, z], fov: 50, near: 0.1, far: 2000 },
 //     nearness: [1.0, 12.0],   // metres: full shadow weight up to the first,
 //                              // none past the second (log curve)
+//     post: { ao, bloom, grade }, // optional: the camera's finish (post.js)
 //     build(k) -> state        // once per renderer: geometry, materials, lights
 //     update(k, state, t, look) // every redraw, BEFORE the render: pure in (t, look)
 //   }
@@ -38,6 +39,7 @@
 // culled). Measured in the architecture spike: 2.5 us a draw.
 
 import * as THREE from '../assets/three/three.min.js';
+import { Post, POST_GLSL, resolvePost } from './post.js';
 
 export { THREE };
 
@@ -231,12 +233,21 @@ float hash12(vec2 p) {
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
+` + POST_GLSL + `
 vec4 tap(ivec2 q) {
   vec4 c = texelFetch(uHdr, q, 0);
   float d = texelFetch(uDepth, q, 0).r;
   float z = uNearFar.x * uNearFar.y / (uNearFar.y - d * (uNearFar.y - uNearFar.x));
   float near = clamp(1.0 - log2(max(z, 1e-3) / uNearness.x) / log2(uNearness.y / uNearness.x), 0.0, 1.0);
-  return vec4(c.rgb * uHdrScale, d >= 0.999999 ? 0.0 : clamp(c.a, 0.0, 1.0) * near);
+  vec3 x = max(c.rgb * uHdrScale, vec3(0.0)) * uTint * uExposure * 0.55;
+  if (uPostAo.x > 0.0 && c.a > 0.0) {
+    // what emits writes alpha 0 and is not occluded; what the sun is on, less
+    float on = uPostAo.x * min(c.a * 12.0, 1.0);
+    on *= 1.0 - uPostAo.y * smoothstep(0.45, 1.5, dot(x, vec3(0.2126, 0.7152, 0.0722)));
+    x *= mix(vec3(1.0), aoBounce(aoAt(q, z), clamp(x * 1.2, 0.0, 0.8)), on);
+  }
+  if (uPostGlow > 0.0) x += textureLod(uGlowMap, (vec2(q) + 0.5) / vec2(textureSize(uHdr, 0)), 0.0).rgb * uPostGlow;
+  return vec4(x, d >= 0.999999 ? 0.0 : clamp(c.a, 0.0, 1.0) * near);
 }
 void main() {
   ivec2 q = ivec2(gl_FragCoord.xy);
@@ -245,7 +256,8 @@ void main() {
   if (uSideMix >= 0.999) c = tap(q);
   else if (uSideMix <= 0.001) c = tap(m);
   else c = mix(tap(m), tap(q), uSideMix);
-  vec3 o = srgb(aces(max(c.rgb, vec3(0.0)) * uTint * uExposure * 0.55));
+  vec3 o = srgb(aces(c.rgb));
+  if (uGrade.z > 0.5) o = gradeOf(o);
   o += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
   outColor = vec4(o, c.a);
 }
@@ -324,6 +336,7 @@ class Engine {
     this.rt = null;
     this.rts = [];
     this.out = null;
+    this.post = null;
     this.dead = false;
     restoreState(gl);
   }
@@ -361,7 +374,8 @@ class Engine {
     return rt;
   }
 
-  outputPass(fb, w, h, o) {
+  // The output pass's program and the triangle every raw pass draws.
+  outputProgram() {
     const gl = this.gl;
     if (!this.out) {
       const p = compileRaw(gl, OUT_VERT, OUT_FRAG);
@@ -374,14 +388,31 @@ class Engine {
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
       const loc = {};
-      ['uHdr', 'uDepth', 'uExposure', 'uTint', 'uSideMix', 'uNearFar', 'uNearness', 'uHdrScale']
+      ['uHdr', 'uDepth', 'uExposure', 'uTint', 'uSideMix', 'uNearFar', 'uNearness', 'uHdrScale',
+        'uAoMap', 'uGlowMap', 'uPostAo', 'uPostGlow', 'uGrade', 'uGradeShadow', 'uGradeLight']
         .forEach((n) => { loc[n] = gl.getUniformLocation(p, n); });
       this.out = { p, vao, buf, loc };
     }
+    return this.out;
+  }
+
+  postPass() {
+    if (!this.post) this.post = new Post(this.gl, this.outputProgram().vao, this.float);
+    return this.post;
+  }
+
+  outputPass(fb, w, h, o) {
+    const gl = this.gl;
+    this.outputProgram();
     const props = this.renderer.properties;
     const color = props.get(this.rt.texture).__webglTexture;
     const depth = props.get(this.rt.depthTexture).__webglTexture;
     const { p, vao, loc } = this.out;
+    const post = o.post || null;
+    const S = 0.55 * o.exposure * this.hdrScale;
+    const fin = post && (post.ao || post.bloom) ? this.postPass().run(post, color, depth, w, h, {
+      near: o.near, far: o.far, tanX: o.tanX, tanY: o.tanY, taps: o.taps, gain: o.tint.map((v) => v * S)
+    }) : null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb || null);
     gl.viewport(0, 0, w, h);
     gl.useProgram(p);
@@ -391,7 +422,20 @@ class Engine {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, depth);
     gl.uniform1i(loc.uDepth, 1);
+    // The post maps' samplers always hold a complete texture, used or not.
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, (fin && fin.ao) || color);
+    gl.uniform1i(loc.uAoMap, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, (fin && fin.glow) || color);
+    gl.uniform1i(loc.uGlowMap, 3);
     gl.activeTexture(gl.TEXTURE0);
+    const ao = fin && fin.ao ? post.ao : null, g = post && post.grade;
+    gl.uniform2f(loc.uPostAo, ao ? (ao.strength == null ? 1 : ao.strength) : 0, ao ? (ao.sun == null ? 0.6 : ao.sun) : 0);
+    gl.uniform1f(loc.uPostGlow, fin && fin.glow ? post.bloom.strength : 0);
+    gl.uniform4f(loc.uGrade, g ? g.contrast || 0 : 0, g && g.saturation != null ? g.saturation : 1, g ? 1 : 0, g ? g.lift || 0 : 0);
+    gl.uniform3fv(loc.uGradeShadow, (g && g.shadow) || [0, 0, 0]);
+    gl.uniform3fv(loc.uGradeLight, (g && g.light) || [0, 0, 0]);
     gl.uniform1f(loc.uExposure, o.exposure);
     gl.uniform3f(loc.uTint, o.tint[0], o.tint[1], o.tint[2]);
     gl.uniform1f(loc.uSideMix, o.sideMix);
@@ -413,10 +457,13 @@ class Engine {
       this.renderer.renderLists.dispose();
       this.renderer.dispose();
     } catch (e) { /* a lost context */ }
+    if (this.post) {
+      try { this.post.dispose(); } catch (e) { /* lost */ }
+    }
     if (this.out) {
       try { gl.deleteProgram(this.out.p); gl.deleteVertexArray(this.out.vao); gl.deleteBuffer(this.out.buf); } catch (e) { /* lost */ }
     }
-    this.rt = this.out = null;
+    this.rt = this.out = this.post = null;
     this.rts = [];
     try { restoreState(gl); } catch (e) { /* lost */ }
   }
@@ -541,6 +588,12 @@ class SceneRenderer {
       // GPU allows it, 4 on a phone (its memory bandwidth is the limit), none
       // on a software rasteriser or for a thumbnail.
       samples: thumb ? 0 : Math.min(this.opts.mobile ? 4 : 8, eng.maxSamples),
+      // The occlusion pass (post.js): directions, and steps along each.
+      ao: eng.software ? [2, 3] : this.opts.mobile || thumb ? [2, 4] : [3, 6],
+      // The baked cumulus (clouds.js): a cloud's width in texels, and the
+      // steps marched through it, once per scene.
+      clouds: thumb ? 128 : eng.software || this.opts.mobile ? 384 : 512,
+      cloudSteps: eng.software || thumb ? 28 : 56,
       // A software rasteriser: a scene may leave out its dearest layers.
       software: eng.software
     };
@@ -648,6 +701,10 @@ class SceneRenderer {
     const U = this.U;
     const uRecv = { value: receiver };
     const opaque = !m.transparent;
+    // `alphaToCoverage` spends the alpha a surface writes on how many of its
+    // pixel's samples it covers, so such a material has no receiver of its
+    // own: keep it for what stands past the scene's nearness.
+    const cover = !!m.alphaToCoverage;
     m.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, U, { uReceiver: uRecv }, patch && patch.uniforms || {});
       let vs = s.vertexShader, fs = s.fragmentShader;
@@ -655,7 +712,7 @@ class SceneRenderer {
       vs = vs.replace('#include <project_vertex>', '#include <project_vertex>\n{ vec4 ew = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\n ew = instanceMatrix * ew;\n#endif\n vWorld = (modelMatrix * ew).xyz; }');
       fs = fs.replace('#include <common>', '#include <common>\n' + ENGINE_UNIFORMS_GLSL + 'uniform float uReceiver;\nvarying vec3 vWorld;\n' + ENGINE_GLSL + (patch && patch.fragmentHead || ''));
       fs = fs.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= uEmis;');
-      if (opaque) fs = fs.replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = uReceiver;');
+      if (opaque && !cover) fs = fs.replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = uReceiver;');
       fs = fs.replace('#include <fog_fragment>', 'gl_FragColor.rgb = engFog(gl_FragColor.rgb, vWorld);');
       if (patch) {
         for (const [chunk, code] of Object.entries(patch.vertex || {})) vs = vs.replace('#include <' + chunk + '>', '#include <' + chunk + '>\n' + code);
@@ -666,7 +723,7 @@ class SceneRenderer {
       s.vertexShader = vs;
       s.fragmentShader = fs;
     };
-    const key = 'eng2|' + (opaque ? 'o' : 't') + '|' + (patch ? patch.key || JSON.stringify(Object.keys(patch)) : '');
+    const key = 'eng2|' + (cover ? 'c' : opaque ? 'o' : 't') + '|' + (patch ? patch.key || JSON.stringify(Object.keys(patch)) : '');
     m.customProgramCacheKey = () => key;
     m.userData.receiver = uRecv;
     return m;
@@ -781,9 +838,11 @@ void main() {
     r.render(this.scene, cam);
     r.setRenderTarget(null);
     restoreState(gl);
+    const tanY = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
     eng.outputPass(fb, w, h, {
       exposure: L.exposure, tint: L.tint, sideMix: L.sideMix,
-      near: cam.near, far: cam.far, nearness: this.nearness
+      near: cam.near, far: cam.far, nearness: this.nearness,
+      post: resolvePost(this.def.post, L), tanX: tanY * w / h, tanY, taps: this.quality.ao
     });
     restoreBindings(gl, saved);
   }
@@ -797,6 +856,8 @@ void main() {
     r.resetState();
     this.prepare(w || 512, h || 288, 37, defaultLook(), null);
     r.setRenderTarget(eng.target(w || 512, h || 288, this.quality.samples));
+    // The post passes start compiling here too, and are waited for when drawn.
+    if (this.def.post) eng.postPass().warm(resolvePost(this.def.post, { night: 0, exposure: 1, key: 0.6, motion: 0, tint: [1, 1, 1] }));
     let done;
     try { done = r.compileAsync(this.scene, this.camera, this.scene); } catch (e) { done = Promise.reject(e); }
     // Synchronous work (and Three's bindings) happened above: hand the

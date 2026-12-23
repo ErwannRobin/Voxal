@@ -36,6 +36,8 @@ scene (see `kit.js`).
 |---|---|
 | `src/assets/three/three.min.js` | Three r186 + `mergeGeometries`, `mergeVertices`, `RoundedBoxGeometry`, one ES module (`make three-vendor`, entry `scripts/three-entry.mjs`) |
 | `src/scenes/engine.js` | one Three renderer per GL context, the HDR target, the output pass, the material patch, `createRenderer()` |
+| `src/scenes/post.js` | the camera's finish: ambient occlusion, a bloom in HDR, a grade (a scene's `post`, below) |
+| `src/scenes/clouds.js` | `cumulusAtlas()`: volumetric cumulus, ray-marched once into a texture (below) |
 | `src/scenes/kit.js` | shared generators: sky + IBL bake, planar mirror, water, heightfield terrain, facade windows, rain, glass, foliage, instancing |
 | `src/scenes/<id>.js` | one scene each (`export default { id, camera, nearness, build, update }`) |
 | `src/video-scenes.js` | the catalogue; `createRenderer(gl, id, opts)` loads a `module: true` scene with `import()` |
@@ -55,9 +57,48 @@ move one at a time.
    resolve's sub-pixel offset (`setViewOffset`), vertical FOV widened for an
    upright picture (`fovFor()`: the old FOCAL rule).
 5. Render into a half-float target with a depth texture.
-6. `restoreState()`, then the **output pass** (raw GL) into the pipeline's
+6. `restoreState()`, then the scene's **post passes**, if it has any (below).
+7. The **output pass** (raw GL) into the pipeline's
    framebuffer: `rgb = srgb(aces(hdr × tint × exposure × 0.55)) + dither` —
    the old shaders' tone — and `alpha = receiver × nearness(depth)`.
+
+### Post: the camera's finish
+
+A scene asks for it with `post`, next to `camera`:
+
+```js
+post: {
+  ao:    { radius: 0.5, strength: 1, sun: 0.6, far: 16 },
+  bloom: { strength: 0.4, threshold: 0.9, knee: 0.5, veil: 0.02 }
+}
+```
+
+- **`ao`** — ground-truth ambient occlusion from the depth buffer, at half size
+  and blurred along depth: the dark line where a cup stands on a table, the
+  gap under a shelf. `radius` is metres, `grow` widens it with distance (a
+  landscape), `sun` is how far a lit surface escapes it (direct light is not
+  occluded), `far` is where it stops. `k.quality.ao` is its number of taps.
+- **`bloom`** — light above `threshold` spreads, computed on the HDR picture
+  before the tone curve, so a lamp glows and a white wall does not. It is not
+  the catalogue's `bloom` (Neon rain only), which the resolve makes from the
+  redraw's mip levels in display light.
+- **`grade`** — contrast, saturation, lift, tinted shadows and lights. No scene
+  uses it yet.
+
+The passes hold no state between redraws and no per-frame noise: the same
+moment gives the same picture. The bloom costs the encoder nothing. The
+occlusion is free where surfaces are broad (mountain: 360 kb/s with the chain,
+366 without) and is not over thin grass (countryside: 254 with it, 214
+without), which is why the countryside has none.
+
+### Volumetric clouds, drawn once
+
+`cumulusAtlas(k, { clouds: [{ seed, aspect, az }], sun, sunN, seed })` marches
+each cloud through 3D noise with self-shadowing **at build time**, into an atlas
+that keeps its lighting apart: day sun, sky light, evening sun, cover. The sky
+shader reads `cumulusAt(i, l, px)` and mixes the lights for the hour. Island and
+countryside use it. A cloud then costs a redraw one texture read, and holds
+still. `k.quality.clouds` / `cloudSteps` size the bake.
 
 ### Mirroring is an image flip
 
@@ -150,6 +191,10 @@ Then set `module: true` on its catalogue entry in `src/video-scenes.js`.
   (windows, bricks, ripples, rows). The resolve adds up jittered redraws, so
   static detail sharpens; anything that differs between redraws reads as
   motion and costs every receiver bandwidth.
+- **Cut-outs need `alphaToCoverage`.** Multisampling smooths the edge of a
+  triangle, not of an `alphaTest`. Foliage past the scene's nearness sets
+  `alphaToCoverage: k.quality.samples > 0`; it spends the alpha channel, so
+  such a material has no `receiver`.
 - **Calm behind the head.** Middle ~40% of the width, from 15% of the height
   down: low contrast, no vertical edges, no motion, no bright sources;
   `subjectMask()` follows the actual subject. Interest goes to the sides and the
@@ -199,9 +244,29 @@ now draws — the picture's own size, multisampled — and what it costs
 The sharper picture costs more where something fine moves everywhere (the
 island's water, +32% moving); where the multisampling calms edges that used to
 flicker between redraws it costs less (mountain, countryside held still). The
-catalogue's `kbps` (shown under the Settings preview) are the right-hand
-column. A redraw at 1280x720, fenced: 1.2–1.9 ms without samples, 1.5–2.6 with
+catalogue's `kbps` (shown under the Settings preview) were the right-hand
+column until the rework below. A redraw at 1280x720, fenced: 1.2–1.9 ms without samples, 1.5–2.6 with
 4, 2.0–3.3 with 8 (M5).
+
+### The 2026-12 rework: what it costs to send
+
+The scenes were reworked for looks (post chain, baked clouds, trees drawn
+bough by bough, a lagoon with a bottom) with no GPU at hand. Same method
+(`--long 1280 --bits --person`, moving / `--still`) on SwiftShader, before and
+after, with the multisampling it normally goes without forced on (4 samples):
+
+| scene | before | after | ratio | estimate for an M5 (kb/s) |
+|---|---|---|---|---|
+| office | 738 / 644 | 821 / 699 | 1.11 / 1.09 | 470 / 370 |
+| island | 1150 / 807 | 1195 / 827 | 1.04 / 1.02 | 1060 / 690 |
+| cybercafe | 668 / 620 | 742 / 686 | 1.11 / 1.11 | 480 / 470 |
+| mountain | 194 / 189 | 555 / 524 | 2.9 / 2.8 | 370 / 460 |
+| countryside | 524 / 355 | 720 / 500 | 1.37 / 1.41 | 570 / 310 |
+| penthouse | 1194 / 775 | 1120 / 705 | 0.94 / 0.91 | 830 / 450 |
+
+The catalogue's `kbps` are the last column: the M5's own numbers above times the
+ratio, **not measured on one**. Mountain was the cheapest scene because it was
+the emptiest; about a third of what it costs now is the boughs of its near trees.
 
 ### Measured against the old shaders (`scripts/scene-bench.mjs --compare`)
 
