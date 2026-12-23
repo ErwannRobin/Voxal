@@ -92,7 +92,7 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?, b?, t?, a?, p?, s?}    peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?, t?, a?, p?, s?, v?} peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
@@ -109,6 +109,9 @@
  *                  (src/avatar/traits.js), or the avatar they made (src/avatar/recipe.js).
  *                  `s`, only with the random 3D face ('3d'), is the face the sender rolled (a uint32);
  *                  absent = the one from the peer id. Older builds ignore or drop it.
+ *                  `v`, only with `b` and while the sender's phone (or hand) turns that scene, is
+ *                  how far (a uint32, FaceAvatar.currentTurn); absent = a scene that stands still.
+ *                  Older builds ignore or drop it.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -15207,6 +15210,7 @@ async function startVideoShareNow(run) {
     localVideoActive = true;
     updateVideoModeUI();
     devLog('[Avatar] camera on as an avatar: face frames, no video');
+    syncBackgroundTilt();
     probeCameraFlip();
     return;
   }
@@ -15379,6 +15383,7 @@ async function swapLiveCamera(choose, revert) {
       _avatarSend.renderer.setCaptionMirrored(_cameraFacing === 'user');
       localVideoStream._effectsOriginal = newStream;
       if (trackedRaw && trackedRaw !== newStream) stopStreamTracks(trackedRaw);
+      syncBackgroundTilt();   // the other camera looks the opposite way
       updateVideoModeUI();
       updatePeerList();
       return;
@@ -15579,11 +15584,19 @@ var _videoBgTilt = null;
 var _tiltGestureArmed = false;
 var _tiltTimer = null;
 
+// Something of yours is on screen that a turn moves: the effect's background, or
+// the scene behind your avatar, which has no pipeline (its turn goes out beside
+// each frame, sendAvatarFrame()).
+function backgroundTurnable() {
+  if (!localVideoActive || !localVideoStream) return false;
+  if (avatarSending()) return !!FaceAvatar.currentBackdrop();
+  return !!localVideoStream._effectsProcessor && backgroundMovable();
+}
+
 function backgroundTiltWanted() {
   if (!IS_MOBILE_DEVICE || typeof DeviceTilt === 'undefined' || !DeviceTilt.supported()) return false;
   if (!keyedApi('readBackgroundTilt') || !VideoEffects.readBackgroundTilt()) return false;
-  if (!localVideoActive || !localVideoStream || !localVideoStream._effectsProcessor) return false;
-  return backgroundMovable();
+  return backgroundTurnable();
 }
 
 // iOS shows its motion prompt only from a user gesture, and the one that chose
@@ -15623,9 +15636,7 @@ var _sensorTurn = null;
 var _orbitTurn = null;
 
 function backgroundOrbitWanted() {
-  if (!keyedApi('attachOrbit')) return false;
-  if (!localVideoActive || !localVideoStream || !localVideoStream._effectsProcessor) return false;
-  return backgroundMovable();
+  return keyedApi('attachOrbit') && backgroundTurnable();
 }
 
 // What the scene is turned by: the sensor's turn and the drag's, added, never
@@ -18580,6 +18591,8 @@ function sendAvatarFrame(encoded, extras) {
   if (extras && extras.tongueSide) msg.t = extras.tongueSide;
   var backdrop = FaceAvatar.currentBackdrop();
   if (backdrop) msg.b = backdrop;
+  var turn = FaceAvatar.currentTurn();
+  if (turn !== undefined) msg.v = turn;
   var wearing = FaceAvatar.readStyle();
   msg.a = wearing;
   if (wearing === '3d' && FaceAvatar.readSeed()) msg.s = FaceAvatar.readSeed();
@@ -18615,7 +18628,7 @@ function avatarStats() {
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s) {
+function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18629,15 +18642,16 @@ function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s) {
   if (typeof a === 'string' && a.length <= AVATAR_ID_CHARS) msg.a = a;
   if (typeof p === 'string' && p.length <= AVATAR_TRAITS_CHARS) msg.p = p;
   if (Number.isInteger(s) && s > 0 && s <= 0xffffffff) msg.s = s;
+  if (Number.isInteger(v) && v >= 0 && v <= 0xffffffff) msg.v = v;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h, b, t, a, p, s) {
+function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h, t);
@@ -18655,6 +18669,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s) {
     // They come again every second: one that is too soon is not lost.
     if (p && now - entry.traitsAt >= AVATAR_TRAITS_MS && entry.renderer.setTraits(p)) entry.traitsAt = now;
     entry.renderer.setBackdrop(b);
+    entry.renderer.setTurn(v);
     entry.renderer.push(frame);
     return;
   }
@@ -18662,6 +18677,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s) {
   if (!renderer.stream) { renderer.destroy(); return; }
   renderer.setTraits(p);
   renderer.setBackdrop(b);
+  renderer.setTurn(v);
   renderer.push(frame);
   _avatarReceivers.set(peerId, { renderer: renderer, changedAt: performance.now(), traitsAt: p ? performance.now() : -AVATAR_TRAITS_MS });
   armAvatarStaleCheck();
@@ -20764,7 +20780,7 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v); return; }
     if (msg.type === 'hello') {
       rememberPeer(joinerId);
       const requestedPseudo = msg.pseudo || shortId(joinerId);
@@ -21168,7 +21184,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v); return; }
   if (msg.type === 'audio-check-request') {
     respondToAudioCheckRequest(msg.from || null, msg.durationMs);
     return;

@@ -1328,6 +1328,9 @@ measured: double-integrating an accelerometer drifts inside a second.
   whichever side the sun is on. Things drawn in the picture's plane rather than
   the world (the countryside's foreground grass, the chimney's smoke via
   `toScreen()`) follow it through `viewShift()` / `viewInv()`.
+* **Behind an avatar too**, where nobody receives a frame to carry the strip: the
+  turn goes beside each `avatar-frame` (*It turns with the phone* in
+  `docs/avatar-camera.md`).
 * **iOS asks.** `DeviceOrientationEvent.requestPermission()` only from a user
   gesture, and the one that picked the scene is long gone by the time the camera
   is up — so `armTiltGesture()` asks on the first tap while the sensor is wanted

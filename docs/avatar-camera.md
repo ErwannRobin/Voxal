@@ -306,6 +306,32 @@ are alive (2 on a phone). Until a scene is ready, or where it cannot be drawn, i
 from the picker stands in (soft: 192 px wide). A 3D head takes part of the chosen scene light.
 The cost on a real graphics chip or a phone is **not measured**.
 
+### It turns with the phone
+
+The same turn as behind the camera's picture (*The room turns with the phone* in
+`docs/video-effects.md`): the same sensor, limits, switch (**Settings → Video → Move the
+background with my phone**) and iOS prompt, and on any device a drag of your own picture.
+`backgroundTurnable()` in `main.js` decides for both. Only behind an animated scene.
+
+**Wire.** `v` in each `avatar-frame`: yaw, pitch and roll in one uint32, the bits of a
+keyed frame's tilt strip (`VideoEffects.encodeTilt()`), absent when nothing turns the
+scene. Up to 15 characters, about 3 kbps more. The host relays it, an older one drops it,
+an older receiver ignores it: the scene stands still there. Each receiver eases it like
+the head, so both move together; your own tile goes the same way and shows what the
+others see.
+
+**Drawing** (`src/avatar/backdrop.js`). An avatar that turns has a picture of its own, no
+longer shared. Five redraws a second would be a slide show, so each is drawn 12% larger
+than what shows (`overscan`, about 3° on every side) and, until the next one, moved to
+where the phone has got to (`moveBetween()`: exact in the middle, 4 px off at the sides
+2.3° away, measured). While one is more than 0.6° behind, the page redraws up to 15 times
+a second instead of 10 (5 on a phone), the one that is furthest behind sooner. A turn
+faster than the margin waits at it: the picture's edge never shows. The still picture
+moves too, less far.
+
+**Not tried on a real phone**: the direction and size of the turn were checked with made-up
+sensor events and rendered pictures only.
+
 ## Only your head (`avatar-head-only`)
 
 *Only replace my head*, in the avatar picker of the call and in **Settings → Video**,
@@ -499,6 +525,10 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
 
 `virtual background`: what is named and refused, drawing behind both styles, the wire
 and the relay, one shared context (`@slow-gl`). `front and back camera`: the flip.
+
+`the scene turns with the phone`: the wire and its refusals, the direction on the still
+picture, a moved picture against a fresh redraw (`@slow-gl`), the sensor started, sent,
+flipped and stopped, the drag on a computer.
 
 `head over the picture`: nothing of the face left in any style, the rest of the picture
 untouched, blur when no face is found, the camera published and released, the effect

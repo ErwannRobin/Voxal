@@ -1215,6 +1215,7 @@ Shipped on web/JS (OTA); `NSMotionUsageDescription` needs a store build. Everyth
 - [ ] **The strip through a real encoder** at starved bitrates on the smallest portrait frame (cells are 4–5 px). The check rejects a mangled strip (the room holds its last turn), so the failure is a stiff background, not a broken picture.
 - [ ] **Lag:** the scene is redrawn at ≤20 Hz, so the room can trail the person by a frame or two in a quick turn. Raise the scene's rate while the phone moves, or re-project the resolve history by the rotation (also keeps it sharp in motion).
 - [ ] Settings preview does not tilt (it runs no published camera); the picker's chips never do.
+- [ ] **Behind an avatar** (`src/avatar/backdrop.js`): does the room move with the head on a real phone, by the same amount? Measure the 15 redraws a second (`MOVING_MS`) beside the face tracker and the 3D head, on the sender and on a phone that watches several.
 
 ## 🔬 Cutout fragments — find the stage (segmentation diagnostic)
 
