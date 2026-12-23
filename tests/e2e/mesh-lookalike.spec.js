@@ -5,7 +5,8 @@ import { lookalikeHelpers } from './_lookalike.js';
 // The avatar that looks like its sender, between real peers
 // (docs/avatar-lookalike.md): what a guest looks like reaches the host, another
 // guest through the host, one who comes later, and a new host. The person is
-// drawn, and only the tracker around the measuring is replaced. The 3D head is
+// drawn, only the tracker around the measuring is replaced, and the photo is so
+// many bytes, which must arrive whole. The 3D head is
 // not loaded: five pages drawing it in software leave no time for the calls, and
 // unit-avatar-lookalike.spec.js draws it.
 
@@ -31,21 +32,21 @@ test.describe('lookalike avatar @mesh', () => {
       const g = cam.getContext('2d', { willReadFrequently: true });
       navigator.mediaDevices.getUserMedia = async () => cam.captureStream(10);
       FaceAvatar.startTracker = (stream, onFrame) => {
-        const capture = createTraitCapture({ segment: lookalike.segment, onTraits: (t) => { window.annLooks = encodeTraits(t); } });
+        const capture = createTraitCapture({ segment: lookalike.segment, onTraits: (t) => { window.annLooks = encodeTraits(t); window.annPhoto = { id: 'v' + t.skin[0].toFixed(0), bytes: Uint8Array.from({ length: 15000 }, (_, i) => (i * 31 + t.skin[0]) & 255) }; } });
         let seq = 0;
         const timer = setInterval(() => {
           capture.feed(cam, lookalike.shoot(g, window.who), 640, 480, [0, 0, 0, 1], () => 0);
           const enc = FaceAvatar.encodeFrame({ seq: ++seq, present: true, shapes: new Array(52).fill(0), q: [0, 0, 0, 1], t: [0, 0, -50] });
-          onFrame(enc, FaceAvatar.decodeFrame(enc), { traits: seq % 10 ? null : window.annLooks });
+          onFrame(enc, FaceAvatar.decodeFrame(enc), seq % 10 ? {} : { traits: window.annLooks, photo: window.annPhoto });
         }, 80);
         return { ready: Promise.resolve(true), setSource() {}, stop() { clearInterval(timer); capture.stop(); }, stats: () => ({ frames: seq, bytes: 0, hz: 12, detectMs: 0, startedAt: 0 }) };
       };
       await startVideoShare();
     });
 
-    const drawn = (page) => page.evaluate((id) => { const e = _avatarReceivers.get(id); return e && e.renderer.style() === 'me' ? e.renderer.traits() : null; }, annId);
+    const drawn = (page) => page.evaluate((id) => { const e = _avatarReceivers.get(id); return e && e.renderer.style() === 'me' ? e.renderer.traits() + e.renderer.photo() + sum(_avatarPhotos.get(id)) : null; function sum(p) { return p ? p.bytes.reduce((s, v, i) => (s * 31 + v + i) % 1000003, 7) : 0; } }, annId);
     const same = async (pages) => {
-      const looks = await ann.evaluate(() => window.annLooks), seen = await Promise.all(pages.map(drawn));
+      const looks = await ann.evaluate(() => window.annLooks && window.annLooks + window.annPhoto.id + window.annPhoto.bytes.reduce((s, v, i) => (s * 31 + v + i) % 1000003, 7)), seen = await Promise.all(pages.map(drawn));
       return !!looks && seen.every((s) => s === looks);
     };
     await expect.poll(() => same([host, bob]), { timeout: 30_000 }).toBe(true);

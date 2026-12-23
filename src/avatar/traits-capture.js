@@ -256,7 +256,7 @@ export function readTraits(px, hair, at, face, whiteGain, lids) {
 }
 
 // opts: { segment(canvas) → Promise<Float32Array of hair, 0-1, canvas-sized>,
-// onTraits(traits) }. One sender's; see feed().
+// onTraits(traits), onSomeoneElse?() }. One sender's; see feed().
 export function createTraitCapture(opts) {
   let samples = [], sent = null, who = null, from = 0, nextAt = 0, checkedAt = 0, doubt = 0, likeness = 1, person = 0, busy = false, stopped = false, before = null, beforeAt = 0;
   const canvas = document.createElement('canvas'), toneCanvas = document.createElement('canvas');
@@ -337,7 +337,7 @@ export function createTraitCapture(opts) {
         likeness = sameness(alike(who.tones, tones(source, lm, w, h)), shapeGap(who.points, P));
         // Doubt adds up check by check, and one good look at the right face takes it away.
         doubt = Math.max(0, doubt + SAME_FACE - likeness);
-        if (doubt > MAX_DOUBT) restart();
+        if (doubt > MAX_DOUBT) { restart(); if (opts.onSomeoneElse) opts.onSomeoneElse(); }
       }
       if (now < nextAt || turned < 0.9 || doubt) return;
       if (!from) from = now;

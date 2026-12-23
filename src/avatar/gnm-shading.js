@@ -71,6 +71,16 @@ const SKIN_LIGHT = /* glsl */`
   vxD += vec3(0.28, 0.06, 0.03) * vxThin * saturate(-dot(vxSmoothN, directLight.direction));
   reflectedLight.directDiffuse += vxD * vxD * (1.0 + vxW * 0.6) * directLight.color * BRDF_Lambert(material.diffuseContribution) * (1.0 - F);`;
 
+// The scalp: the hair's colour under the hair, short hairs where that is all.
+// p: the point at rest, px: its size on a pixel. Leaves how much is hair in bristle.
+const SCALP = /* glsl */`
+    float grain = vxNoise(p * 1500.0) * vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
+    float cap = smoothstep(-4.0, 8.0, vVxCap + 1.0 * tuft + 1.6 * grain + 2.4 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
+    float bristle = cap * clamp(vxCap * (0.92 + 0.35 * grain), 0.0, 1.0);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vxHairC * (0.85 + 0.35 * grain + 0.25 * tuft), bristle);
+    roughnessFactor = mix(roughnessFactor, 0.85, cap);
+`;
+
 const SKIN_DETAIL = /* glsl */`
   vxSmoothN = normal;
   {
@@ -105,12 +115,7 @@ const SKIN_DETAIL = /* glsl */`
     // Relief needs a pattern a few pixels wide, or it turns into 2x2 blocks.
     float h = mix(0.00005 * fine * vxSeen(px * 6900.0) + 0.000035 * pore + 0.00012 * slow, 0.00009 * crease, lip);
     normal = vxBump(normal, -vViewPosition, h);
-    // The scalp: the hair's colour under the hair, short hairs where that is all.
-    float grain = vxNoise(p * 1500.0) * vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
-    float cap = smoothstep(-4.0, 8.0, vVxCap + 1.0 * tuft + 1.6 * grain + 2.4 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
-    vec3 crop = vxHairC * (0.85 + 0.35 * grain + 0.25 * tuft);
-    diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, crop, clamp(vxCap * (0.92 + 0.35 * grain), 0.0, 1.0)), cap);
-    roughnessFactor = mix(roughnessFactor, 0.85, cap);
+    ${SCALP}
     roughnessFactor = clamp(roughnessFactor - 0.06 * oily - 0.10 * lip + 0.07 * slow + 0.025 * fine, 0.40, 1.0);
   }`;
 
@@ -372,6 +377,29 @@ function patch(material, kind, uniforms) {
   };
   material.customProgramCacheKey = () => 'vx-' + kind;
   return material;
+}
+
+// The same scalp on another skin, one with a picture and a light of its own
+// (photoSkin() in gnm-head.js): edits its shader. Attributes: vxRest, vxOver.
+export function scalpOver(shader, hair, cap) {
+  const vert = edit(shader.vertexShader, [
+    ['#include <common>', '#include <common>\nattribute vec3 vxRest; attribute float vxOver;\nvarying vec3 vVxRest; varying float vVxCap;\n'],
+    ['#include <begin_vertex>', '#include <begin_vertex>\nvVxRest = vxRest; vVxCap = vxOver;'],
+  ]);
+  const frag = edit(shader.fragmentShader, [
+    ['#include <common>', '#include <common>\nvarying float vVxCap; uniform vec3 vxHairC; uniform float vxCap;\n' + NOISE],
+    ['#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  {
+    vec3 p = vVxRest;
+    float px = length(fwidth(p));
+    ${SCALP}
+    totalEmissiveRadiance *= 1.0 - bristle;
+  }`],
+  ]);
+  if (!vert || !frag) { console.warn('[Avatar] this Three.js cannot take the scalp'); return; }
+  shader.vertexShader = vert;
+  shader.fragmentShader = frag;
+  Object.assign(shader.uniforms, { vxHairC: { value: hair }, vxCap: { value: cap } });
 }
 
 // The lids' edges, found once in a head file: per eye, the skin vertex at the
