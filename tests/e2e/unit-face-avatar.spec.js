@@ -1427,6 +1427,188 @@ test.describe('virtual background', () => {
   });
 });
 
+// The scene behind an avatar turns with the sender's phone, for everybody.
+test.describe('the scene turns with the phone', () => {
+  test('the turn is relayed with the frame, eased by who draws it, and anything else is refused', async ({ page }) => {
+    await seedRoom(page, { selfId: 'self', isHost: true, connections: [{ id: 'peer-a' }, { id: 'peer-b' }] });
+    const out = await page.evaluate((mk) => {
+      const make = eval(mk), sent = [];
+      connections.get('peer-b').data.send = (m) => { if (m.type === 'avatar-frame') sent.push(m); };
+      let seq = 0;
+      const say = (v) => {
+        relayAvatarFrameAtHost('peer-a', FaceAvatar.encodeFrame(make(++seq, {})), undefined, 'office', undefined, undefined, undefined, undefined, v);
+        const r = _avatarReceivers.get('peer-a').renderer;
+        r._settle(); r._settle();
+        return [sent.pop().v, r.turn()];
+      };
+      const wire = VideoEffects.encodeTilt({ yaw: 0.2, pitch: -0.1, roll: 0.05 });
+      return { wire, turned: say(wire), bad: [undefined, -1, 1.5, '7', 2 ** 33, null].map(say), mangled: say((wire ^ 64) >>> 0)[1] };
+    }, frameJs());
+    expect(out.turned[0]).toBe(out.wire);
+    expect(out.turned[1].yaw).toBeCloseTo(0.2, 2);
+    expect(out.turned[1].pitch).toBeCloseTo(-0.1, 2);
+    expect(out.turned[1].roll).toBeCloseTo(0.05, 2);
+    out.bad.forEach((b) => expect(b).toEqual([undefined, null]));
+    expect(out.mangled).toBe(null);
+  });
+
+  test('the picture follows the turn: a camera turned left moves the room right, one turned up moves it down', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { createBackdrop, moveBetween } = await import('/avatar/backdrop.js');
+      const c = document.createElement('canvas');
+      c.width = 640; c.height = 480;
+      const g = c.getContext('2d', { willReadFrequently: true }), b = createBackdrop(), spec = { id: 'mountain', light: null, key: 'mountain' };
+      const draw = (turn) => {
+        g.clearRect(0, 0, 640, 480);
+        // This software renderer gets the scene's still picture.
+        const how = b.draw(g, 640, 480, spec, turn), d = g.getImageData(0, 0, 640, 480).data, grey = new Float32Array(160 * 120);
+        let bare = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i] < 255) bare++;
+        for (let y = 0; y < 120; y++) for (let x = 0; x < 160; x++) grey[y * 160 + x] = d[(y * 4 * 640 + x * 4) * 4 + 1];
+        return { how, bare, grey };
+      };
+      for (let i = 0; i < 100 && !draw(null).how; i++) await new Promise((f) => setTimeout(f, 50));
+      // Where the middle of `to` is found in `from`, in quarter pixels.
+      const shift = (from, to) => {
+        let best = Infinity, at = null;
+        for (let dy = -9; dy <= 9; dy++) for (let dx = -20; dx <= 20; dx++) {
+          let s = 0;
+          for (let y = 30; y < 90; y += 2) for (let x = 40; x < 120; x += 2) s += Math.abs(from.grey[y * 160 + x] - to.grey[(y + dy) * 160 + x + dx]);
+          if (s < best) { best = s; at = [dx, dy]; }
+        }
+        return at;
+      };
+      const rest = draw({ yaw: 0, pitch: 0, roll: 0 });
+      const views = [{ yaw: 0.1, pitch: 0, roll: 0 }, { yaw: -0.1, pitch: 0, roll: 0 }, { yaw: 0, pitch: 0.1, roll: 0 }, { yaw: 0, pitch: -0.1, roll: 0 }].map(draw);
+      const far = draw({ yaw: 0.55, pitch: -0.27, roll: 0.13 });
+      b.dispose();
+      const m = moveBetween({ yaw: 0.3, pitch: 0.1, roll: 0.02 }, { yaw: 0.3, pitch: 0.1, roll: 0.05 });
+      return { how: rest.how, shifts: views.map((v) => shift(rest, v)), bare: [rest, far, ...views].map((v) => v.bare), m };
+    });
+    expect(out.how).toBe('still');
+    const [right, left, down, up] = out.shifts;
+    expect(right[0]).toBeGreaterThan(5);
+    expect(left[0]).toBeLessThan(-5);
+    expect(down[1]).toBeGreaterThan(2);
+    expect(up[1]).toBeLessThan(-2);
+    expect(out.bare.every((n) => n === 0)).toBe(true);   // never past the picture's edge
+    expect(out.m.roll).toBeCloseTo(0.03, 5);
+    expect(Math.hypot(out.m.x, out.m.y)).toBeLessThan(1e-6);
+  });
+
+  test('between two redraws the scene is where the next one draws it @slow-gl', async ({ page }) => {
+    test.setTimeout(90_000);
+    const out = await page.evaluate(async () => {
+      window.__voxalThumbsOnSoftwareGL = true;
+      const { createBackdrop } = await import('/avatar/backdrop.js');
+      const c = document.createElement('canvas');
+      c.width = 640; c.height = 480;
+      const g = c.getContext('2d', { willReadFrequently: true }), b = createBackdrop(), spec = { id: 'mountain', light: null, key: 'mountain' };
+      // A clock that only this test moves: a redraw is due when it says so.
+      let clock = performance.now();
+      performance.now = () => clock;
+      const draw = (turn) => b.draw(g, 640, 480, spec, turn);
+      const middle = () => g.getImageData(220, 80, 200, 240).data;
+      const settle = async (turn) => {
+        for (let i = 0; i < 1500; i++) { clock += 300; if (draw(turn) === 'scene' && i > 3) break; await new Promise((f) => setTimeout(f, 30)); }
+        return middle();
+      };
+      const off = (p, q) => { let s = 0; for (let i = 0; i < p.length; i++) s += Math.abs(p[i] - q[i]); return s / p.length; };
+      const res = [];
+      for (const turn of [{ yaw: 0.04, pitch: 0, roll: 0 }, { yaw: 0, pitch: 0.03, roll: 0 }, { yaw: -0.03, pitch: -0.02, roll: -0.02 }]) {
+        const before = await settle({ yaw: 0, pitch: 0, roll: 0 });
+        clock += 10; draw(turn);
+        const moved = middle(), drawn = await settle(turn);
+        res.push([off(before, drawn), off(moved, drawn)]);
+      }
+      b.dispose();
+      return res;
+    });
+    for (const [still, moved] of out) expect(moved).toBeLessThan(still / 3);
+  });
+
+  test('a computer turns it by hand, and only a scene that is shown', async ({ page }) => {
+    await page.goto('/?avatar=1');
+    await seedRoom(page, { selfId: 'self', isHost: true, connections: [] });
+    await page.evaluate(stubAvatarCamera);
+    const out = await page.evaluate(async () => {
+      VideoEffects.writeMode('preset:office');
+      await startVideoShare();
+      const res = [backgroundOrbitWanted(), backgroundTiltWanted()];
+      onBackgroundOrbit({ yaw: 0.1, pitch: 0, roll: 0 });
+      res.push(FaceAvatar.parseTurn(FaceAvatar.currentTurn()).yaw);
+      await applyVideoBackground('blur');
+      res.push(backgroundOrbitWanted(), FaceAvatar.currentTurn(), VideoEffects.getTilt());
+      stopVideoShare();
+      return res;
+    });
+    expect(out[2]).toBeCloseTo(0.1, 2);
+    out.splice(2, 1);
+    expect(out).toEqual([true, false, false, undefined, null]);
+  });
+
+  test.describe('on a phone', () => {
+    test.use({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
+
+    test('the sensor runs with an avatar in front of a scene, goes out with each frame, and stops with it', async ({ page }) => {
+      await page.goto('/?avatar=1');
+      await seedRoom(page, { selfId: 'self', isHost: true, connections: [{ id: 'peer-a' }] });
+      await page.evaluate(stubAvatarCamera);
+      const out = await page.evaluate(async (mk) => {
+        const make = eval(mk), sent = [], facing = [];
+        connections.get('peer-a').data.send = (m) => { if (m.type === 'avatar-frame') sent.push(m); };
+        const setFacing = DeviceTilt.setFacing;
+        DeviceTilt.setFacing = (f) => { facing.push(f); setFacing(f); };
+        let seq = 0;
+        const say = () => {
+          const e = FaceAvatar.encodeFrame(make(++seq, {}));
+          window.__onFrame(e, FaceAvatar.decodeFrame(e));
+          _avatarSend.renderer._settle();
+          return { v: FaceAvatar.parseTurn(sent.pop().v), mine: _avatarSend.renderer.turn() };
+        };
+        const turnPhone = async (alpha) => {
+          window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha, beta: 90, gamma: 0 }));
+          await new Promise((f) => setTimeout(f, 200));
+        };
+        const res = {};
+        await startVideoShare();
+        await turnPhone(0);
+        res.noScene = [DeviceTilt.ready(), say().v];
+        await applyVideoBackground('preset:office');
+        await turnPhone(0);
+        await turnPhone(8); await turnPhone(8);
+        res.ready = DeviceTilt.ready();
+        res.turned = say();
+        await flipCamera();
+        res.facing = facing.pop();
+        VideoEffects.setBackgroundTilt(false);
+        res.off = [DeviceTilt.ready(), say().v];
+        VideoEffects.setBackgroundTilt(true);
+        await turnPhone(0);
+        res.on = DeviceTilt.ready();
+        stopVideoShare();
+        res.stopped = [DeviceTilt.ready(), VideoEffects.getTilt()];
+        await startVideoShare();           // the scene is chosen already
+        await turnPhone(0);
+        res.again = DeviceTilt.ready();
+        stopVideoShare();
+        return res;
+      }, frameJs());
+      expect(out.noScene).toEqual([false, null]);
+      expect(out.ready).toBe(true);
+      // Eight degrees to the left, less what the baseline has followed.
+      expect(out.turned.v.yaw).toBeGreaterThan(0.11);
+      expect(out.turned.v.yaw).toBeLessThan(0.142);
+      expect(out.turned.mine.yaw).toBeCloseTo(out.turned.v.yaw, 6);   // your own tile shows what the others see
+      expect(out.facing).toBe('environment');
+      expect(out.off).toEqual([false, null]);
+      expect(out.on).toBe(true);
+      expect(out.stopped).toEqual([false, null]);
+      expect(out.again).toBe(true);
+    });
+  });
+});
+
 test.describe('front and back camera', () => {
   test.use({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
 

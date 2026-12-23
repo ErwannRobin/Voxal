@@ -986,6 +986,19 @@ var FaceAvatar = (function () {
     return scene.id + (light === 'auto' ? '' : '@' + light);
   }
 
+  // How far that scene is turned, with the sender's phone or by hand
+  // (VideoEffects.setTilt), as it goes on the wire: the 32 bits of a keyed
+  // frame's tilt strip. undefined: not turned, or no scene.
+  function currentTurn() {
+    var turn = currentBackdrop() && VideoEffects.getTilt();
+    return turn ? VideoEffects.encodeTilt(turn) : undefined;
+  }
+
+  // Untrusted input: { yaw, pitch, roll }, or null.
+  function parseTurn(v) {
+    return Number.isInteger(v) && v >= 0 && v <= 0xffffffff && typeof VideoEffects !== 'undefined' ? VideoEffects.decodeTilt(v) : null;
+  }
+
   // Untrusted input: { id, light: { exposure, tint } | null, key }, or null.
   function parseBackdrop(s) {
     if (typeof s !== 'string' || typeof VideoScenes === 'undefined') return null;
@@ -1030,6 +1043,7 @@ var FaceAvatar = (function () {
     var r = k === 17 ? 0.6 : 0.71;
     CUT_FINGERS.push([k, k + 1, r], [k + 1, k + 2, r * 0.95], [k + 2, k + 3, r * 0.87]);
   });
+  var NO_TURN = { yaw: 0, pitch: 0, roll: 0 };
   var LOST_CELLS = 14;       // that blur: this many cells across, no face survives it
   var PIXEL_CELLS = 8;       // the pixelated face: this many blocks across the head
   var PIXEL_GROW = 1.1;      // and this much wider than the egg, for the hair
@@ -1072,6 +1086,24 @@ var FaceAvatar = (function () {
     // The scene behind the head. `backdrop` is null while its module loads, and
     // for good if it cannot: the plain backdrop is drawn then.
     var backdropText = '', backdropSpec = null, backdrop = null, backdropAsked = false, backdropDrawn = false;
+    // Its turn, eased like the head so that both move together; null: stands still.
+    var turn = null, turnTo = null;
+
+    function setTurn(v) { turnTo = parseTurn(v); }
+
+    // How far there is to go, in radians.
+    function turnLeft() {
+      if (!turn && !turnTo) return 0;
+      var a = turn || NO_TURN, b = turnTo || NO_TURN;
+      return Math.max(Math.abs(a.yaw - b.yaw), Math.abs(a.pitch - b.pitch), Math.abs(a.roll - b.roll));
+    }
+
+    function easeTurn(k) {
+      if (!turn && !turnTo) return;
+      if (!turnTo && turnLeft() < 0.001) { turn = null; return; }
+      var a = turn || NO_TURN, b = turnTo || NO_TURN;
+      turn = { yaw: a.yaw + (b.yaw - a.yaw) * k, pitch: a.pitch + (b.pitch - a.pitch) * k, roll: a.roll + (b.roll - a.roll) * k };
+    }
 
     function setBackdrop(text) {
       text = typeof text === 'string' ? text : '';
@@ -1098,7 +1130,7 @@ var FaceAvatar = (function () {
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false;
-      try { ok = backdrop.draw(ctx, W, H, backdropSpec); } catch (e) { /* the plain one */ }
+      try { ok = backdrop.draw(ctx, W, H, backdropSpec, turn); } catch (e) { /* the plain one */ }
       ctx.restore();
       return ok;
     }
@@ -1233,6 +1265,7 @@ var FaceAvatar = (function () {
       if (hands[0] || hands[1] || (room > 0 && room < 0.99)) return true;
       for (var i = 0; i < cur.shapes.length; i++) if (Math.abs(cur.shapes[i] - target.shapes[i]) > 0.002) return true;
       if (Math.abs(cur.tongueSide - target.tongueSide) > 0.01) return true;
+      if (backdropSpec && turnLeft() > 0.001) return true;
       var tq = target.q, dot = 0;
       for (var k = 0; k < 4; k++) dot += cur.q[k] * tq[k];
       return Math.abs(dot) < 0.999999 || Math.abs(cur.present - (target.present ? 1 : 0)) > 0.005 ||
@@ -1956,6 +1989,7 @@ var FaceAvatar = (function () {
       for (var j = 0; j < 3; j++) cur.t[j] += (target.t[j] - cur.t[j]) * k;
       cur.present += ((target.present ? 1 : 0) - cur.present) * k;
       cur.tongueSide += (target.tongueSide - cur.tongueSide) * k;
+      easeTurn(k);
       easeHands(dt);
     }
 
@@ -2017,6 +2051,8 @@ var FaceAvatar = (function () {
       caption: function () { return caption; },
       setCaptionMirrored: function (on) { captionMirrored = !!on; },
       setBackdrop: setBackdrop,
+      setTurn: setTurn,
+      turn: function () { return turn; },
       setStyle: applyStyle,
       setTraits: setTraits,
       traits: function () { return traitsText; },
@@ -2105,6 +2141,7 @@ var FaceAvatar = (function () {
     // Through the public object, so a test (or a future tracker) can stand in.
     var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
       if (extras && extras.traits) renderer.setTraits(extras.traits);
+      renderer.setTurn(currentTurn());
       renderer.push(frame);
       if (opts.onFrame) opts.onFrame(encoded, frame, extras);
     });
@@ -2595,6 +2632,8 @@ var FaceAvatar = (function () {
     startHeadSwap: startHeadSwap,
     currentBackdrop: currentBackdrop,
     parseBackdrop: parseBackdrop,
+    currentTurn: currentTurn,
+    parseTurn: parseTurn,
     FRAME_VERSION: FRAME_VERSION,
     FRAME_BYTES: FRAME_BYTES,
     FRAME_B64_CHARS: FRAME_B64_CHARS,

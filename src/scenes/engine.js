@@ -474,10 +474,11 @@ export function viewQuat(v, m, out) {
 
 // The vertical field of view for a buffer of aspect a: the scene's own for a
 // landscape picture, wider for an upright one so a phone held upright still
-// sees the room (the ray-marched scenes' FOCAL rule).
-export function fovFor(fovDeg, aspect) {
+// sees the room (the ray-marched scenes' FOCAL rule). `overscan` (1.12) sees that
+// much more on every side, for who moves the picture between two redraws.
+export function fovFor(fovDeg, aspect, overscan) {
   const hx = 0.5 * aspect;
-  const k = Math.min(1, Math.max(0.66, hx / 0.70));
+  const k = Math.min(1, Math.max(0.66, hx / 0.70)) / (overscan || 1);
   const f = 0.5 / Math.tan(THREE.MathUtils.degToRad(fovDeg) / 2);
   return THREE.MathUtils.radToDeg(2 * Math.atan(0.5 / (f * k)));
 }
@@ -764,7 +765,7 @@ void main() {
     } finally { this.drawing = false; }
     const cam = this.camera;
     cam.aspect = w / h;
-    cam.fov = fovFor(this.fov, w / h);
+    cam.fov = fovFor(this.fov, w / h, frame && frame.overscan);
     const j = frame && frame.jitter;
     // The resolve looks at each pixel jitter px off its centre (x right, y
     // up); Three's view offset is in pixels, y down. Mirrored for a picture
@@ -881,6 +882,7 @@ export function createRenderer(gl, def, opts) {
   return {
     id: def.id,
     engine: 'three',
+    fov: (aspect) => fovFor(sr.fov, aspect),
     draw: (fb, w, h, time, look, frame, view) => sr.draw(fb, w, h, time, look, frame, view),
     compile: (w, h) => sr.compile(w, h),
     info: () => sr.info(),
