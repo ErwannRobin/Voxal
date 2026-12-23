@@ -68,7 +68,7 @@ function walk(n, file) {
     else if (v && typeof v.type === 'string') walk(v, file);
   }
 }
-for (const f of ['src/main.js', 'src/video-effects.js', 'src/net-usage.js', 'src/face-avatar.js', 'src/avatar/studio.js']) {
+for (const f of ['src/main.js', 'src/video-effects.js', 'src/net-usage.js', 'src/face-avatar.js', 'src/avatar/studio.js', 'src/avatar/setup.js']) {
   const code = fs.readFileSync(path.join(root, f), 'utf8');
   walk(espree.parse(code, { ecmaVersion: 2024, sourceType: f.startsWith('src/avatar/') ? 'module' : 'script', loc: true }), f);
 }

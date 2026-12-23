@@ -209,7 +209,7 @@ const EYE_DETAIL = /* glsl */`
     vec3 up = vxUp[k], low = vxLow[k];
     float x = q.x, dUp = up.x + up.y * x + up.z * x * x - q.y, dLow = q.y - (low.x + low.y * x + low.z * x * x);
     float shade = mix(0.30, 1.0, smoothstep(-0.0004, 0.0042, dUp)) * mix(0.55, 1.0, smoothstep(-0.0002, 0.0018, dLow));
-    diffuseColor.rgb = c * shade;
+    diffuseColor.rgb = c * shade * vxDim;
     // The wet surface: the cornea's own dome over the iris, the ball elsewhere.
     vec3 dome = normalize(d - vec3(0.0, 0.0, 0.0080)), ball = normalize(d);
     vec3 n = normalize(mat3(vxHead) * mat3(vxLook[k]) * mix(dome, ball, smoothstep(R * 0.85, R * 1.15, r)));
@@ -278,7 +278,9 @@ const RIG_POINT = `
 // kind: 'depth' (its shadow), 'cloth' (cut where the skin shows: aCloth), 'cut'
 // (that one's shadow), else as it is.
 export function rigged(material, uniforms, kind) {
+  const own = material.onBeforeCompile;
   material.onBeforeCompile = (shader) => {
+    own.call(material, shader);
     Object.assign(shader.uniforms, uniforms);
     const cloth = kind === 'cloth', cut = cloth || kind === 'cut';
     const vert = edit(shader.vertexShader, [
@@ -298,7 +300,7 @@ export function rigged(material, uniforms, kind) {
     ]);
     if (frag) shader.fragmentShader = frag;
   };
-  material.customProgramCacheKey = () => 'vx-rig-' + kind;
+  material.customProgramCacheKey = () => 'vx-rig-' + kind + (material.userData.kind || '');
   return material;
 }
 
@@ -356,7 +358,7 @@ function patch(material, kind, uniforms) {
       ? [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [DIFFUSE, SKIN_LIGHT]]
       : [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
     const pars = NOISE + SHADOW + (eye
-      ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey; uniform float vxBig;\n' : skin
+      ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey; uniform float vxBig, vxDim;\n' : skin
       ? 'varying vec2 vVxMask; varying float vVxCap; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; float vxThin;\n'
       : 'varying vec3 vVxRestN;\nuniform mat4 vxHead; uniform vec3 vxPole, vxAxis, vxPart; uniform float vxBuzz, vxBrow;\nvec3 vxTangent; float vxShift, vxGloss;\n');
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
@@ -450,7 +452,8 @@ function arc(out, ids, pos, J, big) {
 // opts: { iris: Color, pure: as given, or greyed like a camera sees it, key:
 //   Vector3 toward the key light, eyes: the rest centres, lids: lidEdges(), hair:
 //   Color, cap: how much of the scalp's hair is seen (0-1), film: an animated
-//   film's, big: how much larger its eyes are }
+//   film's, big: how much larger its eyes are, dim: how dark the eyes' own light
+//   is, wideIris: how much wider the coloured ring is }
 // → { skin, fur (a beard), brows, eyes, attributes(geometry, rest, restNormals, mask, cap),
 //     look(positions before the head turns, joints, eye matrices), turn(matrix4) }
 export function fineMaterials(opts) {
@@ -465,7 +468,7 @@ export function fineMaterials(opts) {
     brows: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }), 'hair', flow(1)),
     eyes: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.6, specularIntensity: 0 }), 'eye', {
       vxHead: head, vxLook: { value: looks }, vxEye: { value: opts.eyes.map((j) => new THREE.Vector3(...j)) },
-      vxUp: { value: up }, vxLow: { value: low }, vxIris: { value: opts.pure ? opts.iris.clone() : grey(opts.iris, 0.3) }, vxKey: { value: opts.key.clone().normalize() }, vxBig: { value: opts.film ? 1.36 : 1 },
+      vxUp: { value: up }, vxLow: { value: low }, vxIris: { value: opts.pure ? opts.iris.clone() : grey(opts.iris, 0.3) }, vxKey: { value: opts.key.clone().normalize() }, vxBig: { value: opts.film ? 1.36 : opts.wideIris || 1 }, vxDim: { value: opts.dim || 1 },
     }),
     look(pos, joints, eyes) {
       for (let k = 0; k < 2; k++) {

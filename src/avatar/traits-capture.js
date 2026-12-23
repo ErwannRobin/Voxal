@@ -249,7 +249,7 @@ export function readTraits(px, hair, at, face, whiteGain, lids) {
 
   const light = (c) => c.map((v) => Math.min(255, v * whiteGain));
   return {
-    skin: light(skin), hair: light(hairColour || brow), brow: light(beardPx ? typical(beardPx, 0.3, brow) : browColour), iris: light(typical(irisPx, 0.5, [70, 50, 35])),
+    skin: light(skin), hair: light(hairColour || brow), brow: light(beardPx ? typical(beardPx, 0.3, brow) : browColour), iris: light(typical(irisPx, 0.3, [70, 50, 35])),
     lips: light(typical([...disc(...mid(0, 13, 0.5), 2), ...disc(...mid(14, 17, 0.5), 3)], 0.5, skin)), shirt: light(typical(cloth, 0.55, [70, 80, 100])), frame: light(typical(framePx, 0.3, [30, 30, 30])),
     face, reach, line, long, wide, curl: [curl], beard, browSize: [0.4 + 1.6 * Math.min(1, darkBrow * 1.1)], glasses: [glasses], lens: [lens], rim: [smooth(0.1, 0.24, bridge.v)], lids
   };

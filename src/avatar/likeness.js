@@ -70,7 +70,7 @@ export function recipeFromTraits(t, style) {
   const beard = B[1] > 0.62 && B[2] > 0.55 ? 'full' : B[1] > 0.42 && B[2] > 0.35 ? 'short' : B[1] > 0.5 ? 'goatee' : B[0] > 0.55 ? 'moustache' : all > 0.24 ? 'stubble' : 'none';
   // Film is lit like the natural head: its colours stay nearer the camera's.
   const rich = !drawn ? 0 : style === 'film' ? 0.3 : 1, paint = (c, light, more) => (drawn ? painted(c, light * (rich < 1 ? 0.7 : 1), more * rich) : c);
-  const skin = paint(t.skin, lum(t.skin) > 0.35 ? clamp(0.80 / Math.max(0.3, lum(t.skin)) - 1, 0, 0.45) : 0.18, 0.10);
+  const skin = paint(t.skin, mix(0.10, clamp(0.80 / Math.max(0.3, lum(t.skin)) - 1, 0, 0.45), smooth(0.35, 0.65, lum(t.skin))), 0.10);
   const hair = paint(t.hair, 0.22, 0.30), shirt = paint(t.shirt, 0.15, 0.25);
   return whole({
     style, skin: hex(skin), hair: hex(hair), tips: hex(hair), brow: hex(paint(t.brow, -0.1, 0.1)), eyes: hex(paint(t.iris, 0.50, 0.25)), lips: hex(paint(t.lips, 0.12, 0.2)),

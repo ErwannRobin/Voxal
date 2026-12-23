@@ -6,7 +6,7 @@ import { lookalikeHelpers } from './_lookalike.js';
 // (docs/avatar-lookalike.md): what a guest looks like reaches the host, another
 // guest through the host, one who comes later, and a new host. The person is
 // drawn, only the tracker around the measuring is replaced, and the photo is so
-// many bytes, which must arrive whole. The 3D head is
+// many bytes, the most there can be, which must arrive whole. The 3D head is
 // not loaded: five pages drawing it in software leave no time for the calls, and
 // unit-avatar-lookalike.spec.js draws it.
 
@@ -32,7 +32,7 @@ test.describe('lookalike avatar @mesh', () => {
       const g = cam.getContext('2d', { willReadFrequently: true });
       navigator.mediaDevices.getUserMedia = async () => cam.captureStream(10);
       FaceAvatar.startTracker = (stream, onFrame) => {
-        const capture = createTraitCapture({ segment: lookalike.segment, onTraits: (t) => { window.annLooks = encodeTraits(t); window.annPhoto = { id: 'v' + t.skin[0].toFixed(0), bytes: Uint8Array.from({ length: 15000 }, (_, i) => (i * 31 + t.skin[0]) & 255) }; } });
+        const capture = createTraitCapture({ segment: lookalike.segment, onTraits: (t) => { window.annLooks = encodeTraits(t); window.annPhoto = { id: 'v' + t.skin[0].toFixed(0), bytes: Uint8Array.from({ length: AVATAR_PHOTO_BYTES }, (_, i) => (i * 31 + t.skin[0]) & 255) }; } });
         let seq = 0;
         const timer = setInterval(() => {
           capture.feed(cam, lookalike.shoot(g, window.who), 640, 480, [0, 0, 0, 1], () => 0);

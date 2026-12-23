@@ -13,6 +13,9 @@ const EVERY_MS = 350;
 const PAINTS_MS = [0, 3000, 6000, 12000, 25000, 40000];   // after the one before
 const ENOUGH_MS = 90000;                 // then the worker and its models go
 const BETTER = 0.35;                     // of awkwardness(): worth another picture
+export const LARGEST = 1024;             // px: a picture is kept as large as the camera made it, up to this
+
+const HAIR_SIZE = 512, HAIR_ROOM = 2.5;   // px, and how much larger than the face the picture of the hair is
 
 // Brows, eyes and mouth: a view without one of them says nothing about it.
 const FACE = [105, 334, 33, 263, 61, 291, 17];
@@ -41,7 +44,29 @@ export function cropOf(lm, w, h) {
   return { x: (x0 + x1 - side) / 2, y: (y0 + y1 - side) / 2, side };
 }
 
+// The larger square its hair is taken from.
+export function wideOf(crop) {
+  const side = crop.side / EXPAND * HAIR_ROOM;
+  return { x: crop.x + (crop.side - side) / 2, y: crop.y + (crop.side - side) / 2, side };
+}
+
 export const yawOf = (q) => 2 * (q[0] * q[2] + q[3] * q[1]), pitchOf = (q) => 2 * (q[3] * q[0] - q[1] * q[2]);
+
+// How crisp a face is, whatever its light and size: how much of its fine detail is
+// left. A head that moves, or a lens that looks for its focus, loses it first.
+// px: RGBA of n x n; at(i): landmark i in it.
+export function crispness(px, n, at) {
+  const [x0] = at(234), [x1] = at(454), y0 = at(105)[1], y1 = at(17)[1], step = Math.max(1, Math.round(n / 448));
+  let fine = 0, coarse = 0, count = 0;
+  const lum = (x, y) => { const o = 4 * (y * n + x); return 0.3 * px[o] + 0.59 * px[o + 1] + 0.11 * px[o + 2]; };
+  for (let y = Math.max(4 * step, y0 | 0); y < Math.min(n - 4 * step, y1); y += 2) for (let x = Math.max(4 * step, Math.min(x0, x1) | 0); x < Math.min(n - 4 * step, Math.max(x0, x1)); x += 2) {
+    const c = 2 * lum(x, y);
+    fine += Math.abs(c - lum(x - step, y) - lum(x + step, y)) + Math.abs(c - lum(x, y - step) - lum(x, y + step));
+    coarse += Math.abs(c - lum(x - 4 * step, y) - lum(x + 4 * step, y)) + Math.abs(c - lum(x, y - 4 * step) - lum(x, y + 4 * step));
+    count++;
+  }
+  return count ? fine / Math.max(1, coarse) : 0;
+}
 
 // How much brighter the room should have been: white is somewhere in most pictures.
 export function whiteGain(px) {
@@ -51,14 +76,28 @@ export function whiteGain(px) {
   return Math.min(1.5, Math.max(1, 215 / Math.max(1, light[Math.floor(light.length * 0.97)])));
 }
 
+// The guided set-up (setup.js) asks for one view after another. How far each turns the
+// head: radians, and against the way it looks at the camera when it looks straight.
+export const AIMS = {
+  front: { of: () => 1 },
+  left: { of: (yaw, pitch, at) => (yaw - at[0]) / 0.36, max: (yaw, pitch) => Math.abs(yaw) < 0.70 && Math.abs(pitch) < NOD },
+  right: { of: (yaw, pitch, at) => (at[0] - yaw) / 0.36, max: (yaw, pitch) => Math.abs(yaw) < 0.70 && Math.abs(pitch) < NOD },
+  up: { of: (yaw, pitch, at) => (at[1] - pitch) / 0.22, max: (yaw, pitch) => pitch > -0.55 && Math.abs(yaw) < 0.4 },
+  down: { of: (yaw, pitch, at) => (pitch - at[1]) / 0.22, max: (yaw, pitch) => pitch < 0.55 && Math.abs(yaw) < 0.4 },
+};
+
 // opts: { segment(canvas) → Promise of the hair (Float32Array, canvas-sized), names: the
 // tracker's blendshapes, glr: may Google's landmarks be used, onPhoto(bytes, info),
-// worker(): for tests } → { feed(), restart(), info(), stop() }
+// worker(): for tests }. Guided: aim() → { name: one of AIMS, at: [yaw, pitch] of the front
+// view, late: 0-1, how much less will do by now } or null, onView(name, [yaw, pitch]) when
+// one is taken, onUnfit() when nothing could be made of them; it paints once finish() is
+// called. → { feed(), finish(), restart(), info(), stop() }
 export function createPhotoCapture(opts) {
-  const canvas = document.createElement('canvas'), small = document.createElement('canvas');
-  canvas.width = canvas.height = SIZE; small.width = 64; small.height = 48;
-  const g = canvas.getContext('2d', { willReadFrequently: true }), sg = small.getContext('2d', { willReadFrequently: true });
-  let worker = null, state = 'off', person = 0, busy = false, fresh = false, painting = false, best = new Map();
+  const canvas = document.createElement('canvas'), large = document.createElement('canvas'), small = document.createElement('canvas');
+  const hairs = document.createElement('canvas');
+  canvas.width = canvas.height = SIZE; small.width = 64; small.height = 48; hairs.width = hairs.height = HAIR_SIZE;
+  const g = canvas.getContext('2d', { willReadFrequently: true }), lg = large.getContext('2d', { willReadFrequently: true }), sg = small.getContext('2d', { willReadFrequently: true });
+  let held = !!opts.aim, worker = null, state = 'off', person = 0, busy = false, fresh = false, painting = false, best = new Map();
   let paints = 0, paintedAt = 0, startedAt = 0, nextAt = 0, before = null, beforeAt = 0, last = null, timer = null;
 
   function close(next) {
@@ -86,7 +125,7 @@ export function createPhotoCapture(opts) {
         if (data.id !== person) return;
         last = data;
         if (data.type === 'photo') opts.onPhoto(data.bytes, data);
-        else { best.clear(); worker.postMessage({ type: 'forget' }); }   // none of these would do: take others
+        else { best.clear(); worker.postMessage({ type: 'forget' }); if (opts.onUnfit) opts.onUnfit(); }   // none of these would do: take others
       }
       paint();
     };
@@ -97,7 +136,7 @@ export function createPhotoCapture(opts) {
   // less often: each one is sent to everybody.
   function paint(atOnce) {
     clearTimeout(timer);
-    if (state !== 'on' || painting || !fresh || !best.has('front')) return;
+    if (state !== 'on' || held || painting || !fresh || !best.has('front')) return;
     const wait = paintedAt + PAINTS_MS[Math.min(paints, PAINTS_MS.length - 1)] - performance.now();
     if (paints && wait > 0 && atOnce !== true) { timer = setTimeout(paint, wait); return; }
     fresh = false; painting = true; paints++; paintedAt = performance.now();
@@ -106,24 +145,45 @@ export function createPhotoCapture(opts) {
 
   async function take(source, lm, w, h, q, shapes, key, score) {
     busy = true;
-    const mine = person, crop = cropOf(lm, w, h), k = SIZE / crop.side;
+    const mine = person, crop = cropOf(lm, w, h), side = Math.round(Math.min(LARGEST, Math.max(SIZE, crop.side)));
     try {
+      // Twice: small for the models, and as the camera made it for the painting.
       // Black outside the picture, as Google's model was trained.
-      g.fillStyle = '#000';
-      g.fillRect(0, 0, SIZE, SIZE);
-      g.imageSmoothingQuality = 'high';
-      g.drawImage(source, -crop.x * k, -crop.y * k, w * k, h * k);
+      if (large.width !== side) large.width = large.height = side;
+      const draw = (to, n, sq) => {
+        const q = n / sq.side;
+        to.fillStyle = '#000';
+        to.fillRect(0, 0, n, n);
+        to.imageSmoothingQuality = 'high';
+        to.drawImage(source, -sq.x * q, -sq.y * q, w * q, h * q);
+      };
+      draw(g, SIZE, crop); draw(lg, side, crop);
       sg.drawImage(source, 0, 0, 64, 48);
       const px = g.getImageData(0, 0, SIZE, SIZE).data;
-      if (!eyesThere(px, SIZE, (i) => [(lm[i].x * w - crop.x) * k, (lm[i].y * h - crop.y) * k])) return;
+      const on = (n) => (i) => [(lm[i].x * w - crop.x) * n / crop.side, (lm[i].y * h - crop.y) * n / crop.side];
+      if (!eyesThere(px, SIZE, on(SIZE))) return;
+      const crisp = crispness(lg.getImageData(0, 0, side, side).data, side, on(side));
       const white = whiteGain(sg.getImageData(0, 0, 64, 48).data), weights = {};
       opts.names.forEach((n, i) => (ARKIT_TO_GNM[n] || []).forEach(([t, by]) => { weights[t] = (weights[t] || 0) + shapes[i] * by; }));
       const marks = Float32Array.from({ length: 936 }, (_, i) => i % 2 ? lm[i >> 1].y * h : lm[i >> 1].x * w);
-      const [picture, hair] = await Promise.all([createImageBitmap(canvas), opts.segment(canvas)]);
-      if (mine !== person || !worker) { picture.close(); return; }
+      const got = [createImageBitmap(large), opts.segment(canvas)];
+      let wide = null;
+      if (key === 'front') {
+        // And once more for the hair, which reaches further.
+        const sq = wideOf(crop), n = Math.round(Math.min(LARGEST, Math.max(HAIR_SIZE, sq.side))), all = document.createElement('canvas');
+        all.width = all.height = n;
+        draw(all.getContext('2d'), n, sq);
+        draw(hairs.getContext('2d', { willReadFrequently: true }), HAIR_SIZE, sq);
+        wide = { crop: sq, hairSize: HAIR_SIZE };
+        got.push(createImageBitmap(all), got[1].then(() => opts.segment(hairs)));
+      }
+      const [picture, hair, whole, around] = await Promise.all(got);
+      if (mine !== person || !worker) { picture.close(); if (whole) whole.close(); return; }
+      if (wide) Object.assign(wide, { picture: whole, hair: around });
       best.set(key, score);
-      worker.postMessage({ type: 'view', key, picture, w, h, crop, q: Array.from(q), weights, marks, hair, white }, [picture]);
+      worker.postMessage({ type: 'view', key, picture, w, h, crop, q: Array.from(q), weights, marks, hair, white, crisp, glasses: !!(opts.glasses && opts.glasses()), wide }, whole ? [picture, whole] : [picture]);
       fresh = true;
+      if (opts.onView) opts.onView(key, [yawOf(q), pitchOf(q)]);
       paint();
     } catch (e) { giveUp(e); } finally { busy = false; }
   }
@@ -135,12 +195,23 @@ export function createPhotoCapture(opts) {
       if (!lm) { before = null; return; }
       if (state === 'off') open();
       if (!startedAt) startedAt = now;
-      if (paints && !painting && now - startedAt > ENOUGH_MS) { close('done'); return; }
+      if (!opts.aim && paints && !painting && now - startedAt > ENOUGH_MS) { close('done'); return; }
       const facePx = Math.hypot((lm[10].x - lm[152].x) * w, (lm[10].y - lm[152].y) * h);
       let moved = 1;
       if (before) { moved = 0; for (const i of [10, 152, 234, 454, 1]) moved += 42 / Math.max(20, now - beforeAt) * Math.hypot((lm[i].x - before[i].x) * w, (lm[i].y - before[i].y) * h) / 5 / facePx; }
       before = lm; beforeAt = now;
-      if (busy || !worker || now < nextAt || facePx < 60 || !FACE.every((i) => lm[i].x > 0.01 && lm[i].x < 0.99 && lm[i].y > 0.01 && lm[i].y < 0.99)) return;
+      const shown = FACE.every((i) => lm[i].x > 0.01 && lm[i].x < 0.99 && lm[i].y > 0.01 && lm[i].y < 0.99);
+      if (opts.aim) {
+        const a = opts.aim(), yaw = yawOf(q), pitch = pitchOf(q);
+        if (busy || !a || !worker || now < nextAt || facePx < 60 || !shown) return;
+        const by = AIMS[a.name];
+        if (a.name === 'front' ? Math.hypot(yaw, pitch) > 0.15 + 0.2 * a.late : by.of(yaw, pitch, a.at) < 1 - 0.35 * a.late || !by.max(yaw, pitch)) return;
+        if (awkwardness({ q: [0, 0, 0, 1], shape, moved, facePx }) > 0.45 + 1.2 * a.late) return;
+        nextAt = now + EVERY_MS;
+        take(source, lm, w, h, q, shapes, a.name, 0);
+        return;
+      }
+      if (busy || !worker || now < nextAt || facePx < 60 || !shown) return;
       const yaw = yawOf(q), pitch = pitchOf(q), turned = Math.hypot(yaw, pitch);
       // A camera beside the screen never sees the front: after a while, nearly is enough.
       const front = turned < (best.has('front') ? FRONT : FRONT + Math.min(0.24, (now - startedAt) / 16000));
@@ -153,15 +224,17 @@ export function createPhotoCapture(opts) {
       nextAt = now + EVERY_MS;
       take(source, lm, w, h, q, shapes, key, score);
     },
+    // Guided: that is all there is. Better points may still come and paint it again.
+    finish() { held = false; paint(true); },
     // Somebody else, or the same one with other glasses.
     restart() {
       if (state === 'stopped' || state === 'failed') return;
-      person++; best.clear(); fresh = false; paints = 0; startedAt = 0; nextAt = 0;
+      person++; best.clear(); fresh = false; held = !!opts.aim; paints = 0; startedAt = 0; nextAt = 0;
       if (state === 'done') state = 'off';
       else if (worker) worker.postMessage({ type: 'forget' });
     },
     info() { return { state, views: best.size, paints, busy: busy || painting, fresh, last }; },
     _paint() { paint(true); },             // for scripts that do not wait
-    stop() { close('stopped'); person++; canvas.width = canvas.height = small.width = small.height = 0; }
+    stop() { close('stopped'); person++; canvas.width = canvas.height = large.width = large.height = small.width = small.height = hairs.width = hairs.height = 0; }
   };
 }

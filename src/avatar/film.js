@@ -5,10 +5,11 @@
 // changes run into each other and leave no edge.
 import { mix, smooth } from './shape.js';
 
-// Changes the rest positions and the joints in place.
+// Changes the rest positions and the joints in place. much: 0-1, how far (a real
+// person's head goes only part of the way, or nobody would know them).
 // → { gain: what each vertex's expressions are multiplied by, eyes: how much larger }
-export function film(m, base, joints, r, { SKIN, LASH, BROW }) {
-  const a = m.a, n = m.vertices, gain = new Float32Array(n).fill(1), size = mix(1.36, 1.70, r.eyeSize), eyes = joints.slice(2, 4).map((j) => j.slice());
+export function film(m, base, joints, r, { SKIN, LASH, BROW }, much = 1) {
+  const a = m.a, n = m.vertices, gain = new Float32Array(n).fill(1), size = 1 + (mix(1.36, 1.70, r.eyeSize) - 1) * much, eyes = joints.slice(2, 4).map((j) => j.slice());
   const from = base.slice(), apart = 0.0115 * (size - 1), deep = 0.0150 * (size - 1);
   for (let i = 0; i < n; i++) {
     const p = i * 3;
@@ -21,7 +22,7 @@ export function film(m, base, joints, r, { SKIN, LASH, BROW }) {
     x += mx * (s - 1) + (2 * share - 1) * apart * near; y += dy * (s - 1); z += dz * (s - 1) * (k ? 1 : 0.85) - deep * near;
     gain[i] = s;
     if (!k) {
-      const front = smooth(-0.03, 0.05, z), face = smooth(0.165, 0.195, y);
+      const front = smooth(-0.03, 0.05, z), whole = [x, y, z], face = smooth(0.165, 0.195, y);
       // Nose: a smaller one, its tip up.
       const q = Math.exp(-((base[p] / 0.026) ** 2) - ((base[p + 1] - 0.268) / 0.026) ** 2) * smooth(0.070, 0.105, z);
       x *= 1 - 0.14 * q; z -= 0.30 * q * Math.max(0, z - 0.100); y += (0.266 - y) * 0.20 * q + 0.0035 * q;
@@ -38,6 +39,7 @@ export function film(m, base, joints, r, { SKIN, LASH, BROW }) {
       // A larger skull, a higher forehead.
       const top = smooth(0.318, 0.385, y);
       x *= 1 + 0.045 * top; y += 0.010 * top;
+      if (much < 1) { x = mix(whole[0], x, much); y = mix(whole[1], y, much); z = mix(whole[2], z, much); }
     }
     if (a.cls[i] === LASH) { z += 0.0018; y += 0.0010; }
     base[p] = x; base[p + 1] = y; base[p + 2] = z;

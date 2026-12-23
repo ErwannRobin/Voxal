@@ -127,8 +127,9 @@ the same on every screen.
 
 | Id | |
 |---|---|
-| `me` | *Looks like me*: a 3D face shaped like the sender's, with their own skin as a still picture (which is sent) and their hair, glasses and colours: `docs/avatar-lookalike.md` |
-| `me-film`, `me-anime`, `me-manga`, `me-comic`, `me-paint`, `me-sketch` | the same person in another style, drawn from what is measured alone: no picture is taken or sent. Not chips of their own: a row of styles under the chips while a *Looks like me* is worn |
+| `me` | *Looks like me*: a 3D face shaped like the sender's, with their own skin and hair as a still picture (which is sent), made in a guided set-up: `docs/avatar-lookalike.md` |
+| `me-film`, `me-comic`, `me-manga`, `me-clear`, `me-yellow`, `me-blue`, `me-paint`, `me-sketch`, `me-pop`, `me-statue` | the same person in another style: the same picture, drawn over on the sender's device before it is sent. Not chips of their own: a row of styles under the chips while a *Looks like me* is worn |
+| `me-anime` | the same person as an anime character, drawn from what is measured alone: no picture is sent |
 | `custom` | *My own avatar*, made in the avatar studio (below) |
 | `film1`-`film4`, `anime1`-`anime4`, `manga1`-`manga2`, `comic1`-`comic3`, `paint1`-`paint2`, `sketch1` | ready-made characters: recipes in `src/avatar/catalogue.js` |
 | `3d` | a 3D face picked at random: a new one at every pick, kept until the next (`avatar-seed`, sent as `s`); from a hash of the peer id before the first pick and on older builds |
@@ -519,7 +520,7 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
   a rendered face only (above).
 - **Only *Looks like me* looks like its sender** (`docs/avatar-lookalike.md`); with the others
   nothing of the sender's appearance is sent. In the *real* style it sends a still picture of
-  their skin.
+  their skin and hair, in the others a drawing made from it.
 
 ## Tests
 

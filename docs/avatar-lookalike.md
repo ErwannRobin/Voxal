@@ -1,22 +1,40 @@
 # The avatar that looks like you
 
-Pick **Looks like me** among the avatars (`docs/avatar-camera.md`). The 3D head
-then wears **your face**: its shape is fitted to yours, and its skin is painted from a
-few pictures your camera takes. Hair, eyes, glasses and clothes are drawn, from what
-is measured of them. Under the avatars, pick its **style**: real (that one), animated
-film, anime, manga, comic, painted or sketch. Those are drawn characters with your
-features: no picture is taken for them, and none is sent.
+Pick **Looks like me** among the avatars (`docs/avatar-camera.md`). The first time, a
+dialog tells you how to turn your head, makes a 3D head with **your** shape, skin and hair,
+and asks for a **style**: real, animated film, comic, manga, anime, clear line, yellow
+cartoon, blue alien, painted, sketch, pop art or marble statue. Each card shows your own face.
 
-- **Nothing to prepare.** It measures you by itself at the first good moments,
-  usually within a second or two, and the photo follows a few seconds later. Until then
-  the room sees the cartoon, then a head with your colours and hair.
-- **It adapts.** Someone else sits down: they are measured in turn. Glasses on or
-  off, or another hairstyle, are noticed within a minute or so.
-- **A picture of your face is sent**, which no other avatar does (*Only replace my head*
-  sends your camera's picture). It is one small still, the skin of your face laid flat,
-  made on your device, with 32 numbers for the shape of your head. It goes to the people in the call through its host,
-  is kept in memory only, and is forgotten when you turn the camera off or leave. The
-  app says so where the avatar is picked. No video is sent.
+- **Your camera's pictures stay on your device.** What is made from them (the 3D
+  picture: skin and hair laid flat, and 32 numbers for the shape of your head) is kept there
+  too, until *Delete my pictures* under the avatars.
+- **In a call, people get that 3D picture in the style you chose**, through the call's host.
+  It is drawn over on your device first, so in every style but *Real* they receive a drawing
+  and not your skin. They keep it in memory only. The app says so where the avatar is
+  picked. No video is sent.
+- **The set-up can be skipped** (*Skip: learn my face during calls*): then it measures you by
+  itself in the call at the first good moments, as below, and what it made is gone when the
+  camera is off.
+
+The names are of kinds of drawing, not of works or characters: those belong to somebody.
+
+## The set-up
+
+`src/avatar/setup.js`, a dialog both documents open through `FaceAvatar.openSetup()`; it opens
+by itself when *Looks like me* is picked and there are no pictures yet.
+
+1. **Advice**: light on the face, all the hair in the picture, better without glasses.
+2. **Five views**: front, left, right, chin up, chin down. The camera is shown mirrored in a
+   circle whose edge fills as each is done, with an arrow and a dot for where the head points.
+   `tipFor()` says one thing at a time: no face, too far, hair cut off, too dark, relax, more,
+   less, hold still. A view that will not come can be skipped after 6 s.
+3. **Making it**: the capture below with `aim()`: only the view asked for is taken, and nothing
+   is painted before the last (`finish()`). Pictures that do not fit one head start over.
+4. **Style**: a live preview that moves with you, and a card for each style.
+
+`FaceAvatar.saveMe()` keeps the real one and the traits (IndexedDB `voxal-avatar`, store `me`;
+`localStorage['avatar-me']` says that there is one, which other windows follow). While they are
+there the call measures nobody: the tracker sends them, in the style worn.
 
 ## The photo
 
@@ -24,10 +42,11 @@ features: no picture is taken for them, and none is sent.
 alone, and people did not look like themselves. Now:
 
 1. **Which pictures** (`photo-capture.js`). A calm one from the front, then calm ones
-   from other sides as they come by, one for each 0.2 rad of turning, seven at most. Each
-   is a 448 px square around the face. Left out: a face partly outside the picture, and
-   landmarks that sit beside the eyes (the iris would be as light as the cheek).
-   After 90 s the worker and its models are closed.
+   from other sides, those the set-up asks for or, without it, as they come by: one for each
+   0.2 rad of turning, seven at most. Each is a square around the face at the camera's own
+   size (1024 px at most), and one 2.5 times wider for the hair. Left out: a face partly
+   outside the picture, and landmarks that sit beside the eyes (the iris would be as light as
+   the cheek). Without the set-up the worker and its models are closed after 90 s.
 2. **Landmarks** (`photo-worker.js`, from here on in a worker). Google's GLR-small, 729 points
    with a variance each, where its files are served (`make tongue-assets`, the same as
    the tongue's), on a computer only, and not when the browser asks to save data.
@@ -37,14 +56,24 @@ alone, and people did not look like themselves. Now:
    is left in the face at rest (`habit`: lids, mouth corners) is this person's, and
    replaces the 3D head's own resting face. A picture that fits badly is dropped (`fitWell()`).
 4. **Skin** (`photo-bake.js`). Each picture is projected onto the head in its pose, what
-   was seen straight on counting most; the landmarks pull the skin onto the exact place.
+   was seen straight on counting most and **the sharpest picture giving the fine detail**: a
+   mean of several is a blur. The landmarks pull the skin onto the exact place.
    The slope of the room's light is taken off. Hair, clothes and the wall are kept out,
    and what nobody saw is filled from the skin around it.
-5. **Out**: a 512 px JPEG and one byte a number (`photo.js`), 11 to 17 KB.
+5. **Hair** (`bakeHair()`, `photo-hair.js`). The front picture's own hair, cut out by the Hair
+   Segmenter, on two sheets shaped around the head: one over the skull, one behind the neck.
+6. **Style** (`photo-style.js`, drawn by the same worker through `photo-styler.js`). The skin and
+   the hair are drawn over: flat steps of light and ink (comic, manga, pop art), a few simple
+   shapes (clear line, yellow cartoon), strokes (painted), pencil, stripes (blue), stone. A skin
+   keeps its own tone where the style has skin colours. How the head is then lit, outlined and
+   shaped (large eyes, pointed ears) is `photo-look.js`'s, at the receiver. *Anime* is the
+   exception: the drawn head of `toon-head.js`, from the traits alone, with no picture.
+7. **Out**: one JPEG of 1024 x 1536 px, the skin above the hair and its mask, one byte a number,
+   and the style (`photo.js`): 64 to 86 KB for the clips below, 128 KB at most.
 
-It is painted again as better pictures come, less and less often (3 s, 6 s, 12 s…), when
-glasses come on or off, and from nothing when someone else sits down: the first person's
-photo is taken off at once.
+Without the set-up it is painted again as better pictures come, less and less often (3 s, 6 s,
+12 s…), when glasses come on or off, and from nothing when someone else sits down: the first
+person's photo is taken off at once.
 
 `src/assets/avatar/gnm-photo.bin` (1.9 MB, 1.3 MB on the wire) holds the head shapes, the
 skin's layout and where each landmark is on the head. Loaded only when this avatar is
@@ -53,7 +82,7 @@ worn or seen. Baked by `make gnm-photo`.
 ## What is measured
 
 Everything but the skin's picture and the head's shape: hair, eyes, clothes, glasses, and
-the whole face until there is a photo (or where none can be made).
+the whole face until there is a photo (or where none can be made). The set-up measures it too.
 
 `src/avatar/traits-capture.js`, on the sender's device, while that avatar is worn:
 
@@ -91,7 +120,7 @@ The photo is too large for that. Beside `p` goes `i`, its name. Whoever lacks th
 sends `avatar-photo-need`; the host asks its owner once and passes the answer (`avatar-photo`)
 to everybody, and serves it from memory to who comes later. A guest's question to the
 host is repeated every 3 s until answered. So an older host never asks, and nothing is
-sent through it. The host takes only what it asked for, 64 KB at most, and a receiver
+sent through it. The host takes only what it asked for, 128 KB at most, and a receiver
 reads the JPEG's own size before decoding it. `p` without `i` takes the photo off.
 
 ## How it is drawn
@@ -107,19 +136,20 @@ like the others, and costs about the same per frame. Making one takes about 0.2 
 (others: 0.05 s) on the test machine.
 
 With a photo (`photoSkin()` in `gnm-head.js`) the skin is a mesh of its own with the JPEG
-on it, half of it shown whatever the light, since a photo already has a face's small
-shadows. Its brows and beard are in the picture. Thick glasses are still drawn; thin ones
-are only in the picture. Hair and clothes are those of the other heads, grown and cut on
-the fitted shape: under the hair the skin takes its colour, and under the clothes it is
-left out. On an Apple M5 a head with a photo took 4.7 ms a frame, one without 6.0 ms, both
+on it, part of it shown whatever the light (`glow` of its style in `photo-look.js`), since a
+photo already has a face's small shadows; a drawn style is flat colour with an outline. Its
+brows, beard and glasses are in the picture; the two simple drawings (clear line, yellow
+cartoon) leave the glasses out of it and wear drawn ones. The hair is the picture's too, on its
+two sheets (`photoSheets()` in `gnm-wear.js`). Clothes are those of the other heads. On an Apple M5 a head with a photo took 4.7 ms a frame, one without 6.0 ms, both
 with a read-back that a call does not have (measured before the hair of `hair.js`, which
-costs more).
+costs more, and before the larger picture and its hair).
 
 ## Checked on real people
 
 **The photo**: `node scripts/avatar-lookalike/photo.mjs` runs the same clips through the
 app's own picking, worker and drawing: camera, skin, and the head from three sides. Of 21
 clips, 19 gave a photo; two have no usable face. Look at them: they are people one would recognise.
+The styles were looked at on the same clips, light and dark skin, glasses, beards, long hair.
 In numbers: the shape of one person across clips differs by 0.4 to 1.3 mm, of different people
 mostly by 2 to 5 mm (the clips of one person are probably from one shoot). Painting takes 0.1 to 1.5 s in
 the worker. Also between three browsers with a clip as the camera: the photo reached
@@ -138,6 +168,10 @@ Known limits of the photo:
   frame of thin glasses. Faint hair stains can stay under the hairline.
 - A yellow lamp or a window to one side is only partly taken off.
 - The neck, the ears from most sides and the back of the head are plain skin.
+- The hair is a picture on two sheets: right from the front and up to some 40° of turning, flat
+  beyond. Hair cut off by the camera's picture is missing: the set-up asks to move back.
+- The set-up was driven end to end by a 3D head before a fake camera, and by its test: not yet
+  by a real person in front of a real camera.
 - Google's landmarks are not in the desktop and mobile apps, and on the web only with
   `TONGUE_ASSETS=1`: MediaPipe's are used there.
 
@@ -159,4 +193,6 @@ Known limits of the rest:
 real measuring, format and drawing. `tests/e2e/mesh-lookalike.spec.js`: between real
 peers, with a late guest, a new face and a new host, traits and photo.
 `tests/e2e/unit-avatar-photo.spec.js`: heads of a known shape are drawn flat, then
-fitted, painted, sent, worn, and refused when they are not what they should be.
+fitted, painted, drawn over in each style, sent, worn, and refused when they are not what they
+should be; and the set-up: its advice, its steps with the real capture and worker, what is kept
+and what is deleted.

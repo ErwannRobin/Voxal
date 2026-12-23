@@ -570,6 +570,73 @@ var FaceAvatar = (function () {
   var _calm = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   var _trackers = 0;            // running on this page
   var _watching = new Set();    // who wants every frame a tracker of this page makes (watch())
+  // --- Your pictures, taken once (avatar/setup.js) and kept on this device: the 3D
+  // picture of your skin and hair (avatar/photo.js) and the measured traits. Every style
+  // of "looks like me" is made from them. ME_KEY only says that there are some, and
+  // tells the other window.
+  var ME_KEY = 'avatar-me', ME_DB = 'voxal-avatar', ME_STORE = 'me';
+  var _me = null, _meState = '';   // '' | 'reading' | 'read': what _me is worth
+  function meStore(mode, fn) {
+    return new Promise(function (resolve, reject) {
+      var open = indexedDB.open(ME_DB, 1);
+      open.onupgradeneeded = function () { open.result.createObjectStore(ME_STORE); };
+      open.onerror = function () { reject(open.error); };
+      open.onsuccess = function () {
+        var db = open.result, t = db.transaction(ME_STORE, mode), req;
+        try { req = fn(t.objectStore(ME_STORE)); } catch (e) { db.close(); reject(e); return; }
+        t.oncomplete = function () { db.close(); resolve(req.result); };
+        t.onerror = t.onabort = function () { db.close(); reject(t.error || new Error('not stored')); };
+      };
+    });
+  }
+  function hasMe() {
+    if (_me) return true;
+    try { return !!localStorage.getItem(ME_KEY); } catch (e) { return false; }
+  }
+  function validMe(m) {
+    return m && m.photo instanceof Uint8Array && m.photo.length && typeof m.traits === 'string' ? { photo: { id: photoId(m.photo), bytes: m.photo }, traits: m.traits } : null;
+  }
+  // They, null for none, undefined while they are being read.
+  function keptMe() {
+    if (_meState === 'read') return _me;
+    if (_meState !== 'reading') readMe();
+    return undefined;
+  }
+  function readMe() {
+    if (!hasMe()) { _meState = 'read'; _me = null; return Promise.resolve(null); }
+    _meState = 'reading';
+    return meStore('readonly', function (s) { return s.get('me'); }).then(validMe, function () { return null; }).then(function (m) {
+      if (_meState === 'reading') { _me = m; _meState = 'read'; }
+      return _me;
+    });
+  }
+  // me: { photo: Uint8Array, traits: as they travel }. Without a database (a private
+  // window) they last as long as this page.
+  function saveMe(me) {
+    _me = validMe(me); _meState = 'read';
+    return meStore('readwrite', function (s) { return s.put({ photo: me.photo, traits: me.traits }, 'me'); }).then(function () {
+      try { localStorage.setItem(ME_KEY, String(Date.now())); } catch (e) { /* this page only */ }
+      return true;
+    }, function (e) { console.warn('[Avatar] your pictures could not be kept:', e && e.message ? e.message : e); return false; }).then(function (kept) { syncPickers(); return kept; });
+  }
+  // When the database keeps them after all, they are not said to be gone.
+  function forgetMe() {
+    var had = null;
+    _me = null; _meState = 'read';
+    try { had = localStorage.getItem(ME_KEY); localStorage.removeItem(ME_KEY); } catch (e) { /* nothing there */ }
+    syncPickers();
+    return meStore('readwrite', function (s) { return s.delete('me'); }).then(function () { return true; }, function (e) {
+      console.warn('[Avatar] your pictures could not be deleted:', e && e.message ? e.message : e);
+      _meState = '';
+      try { if (had) localStorage.setItem(ME_KEY, had); } catch (err) { /* nor kept */ }
+      syncPickers();
+      return false;
+    });
+  }
+
+  // For the guided set-up: opts.guide({ segment, names, glr }) returns what is fed every
+  // look in place of the usual measuring: { feed(picture, landmarks or null, w, h, q,
+  // shapes, shape), stop() }.
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
     var hz = opts.hz || SEND_HZ;
@@ -580,7 +647,9 @@ var FaceAvatar = (function () {
     var detectAvg = 0, lookMs = 0;   // lookMs: what onLook cost the last time
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
     var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0, traitsSent = null;
-    var openShot = null, shot = null, photo = null, glasses = null;   // the photo of the one who looks like you
+    var openShot = null, shot = null, glasses = null;   // taking the photo of the one who looks like you,
+    var master = null, photo = null, dressed = '';       // that photo, and as it is drawn in the style worn: { id, bytes, like }
+    var guide = null, kept = null;
     var hands = [], handMisses = 0, tongue = 0, tongueReader = null, tongueModel = null, landmarks = null;
     var stats = { traitBytes: 0, handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
 
@@ -607,30 +676,68 @@ var FaceAvatar = (function () {
       if (look) { look.stop(); look = null; }
       if (shot) { shot.stop(); shot = null; }
       if (hair) { hair.close(); hair = null; }
-      openShot = photo = glasses = null;
+      openShot = master = photo = glasses = null;
+      dressed = '';
       traits = _measured = null;
+    }
+
+    // The photo in the style worn. What others are sent is made here: in any style but
+    // the natural one, a drawing.
+    function dress(worn) {
+      if (!master || !traits) { photo = null; dressed = ''; return; }
+      var key = master.id + ' ' + worn.like, from = master, text = traits;
+      if (dressed === key) return;
+      dressed = key;
+      if (worn.like === 'natural') { photo = { id: from.id, bytes: from.bytes, like: worn.like }; traitsSent = null; return; }
+      import(new URL('avatar/make.js', document.baseURI).href).then(function (mod) {
+        return mod.drawPhoto(from, worn.like, mod.decodeTraits(text).glasses[0] > 0.5);
+      }).then(function (bytes) {
+        if (stopped || dressed !== key) return;
+        photo = { id: photoId(bytes), bytes: bytes, like: worn.like };
+        traitsSent = null;
+      }).catch(function (e) { console.warn('[Avatar] no drawing of you:', e && e.message ? e.message : e); });
+    }
+
+    function segmenter(onFail) {
+      var mine = FaceAvatar.createHairSegmenter(runtime);
+      return { close: function () { mine.close(); }, segment: function (canvas) {
+        return mine.segment(canvas).catch(function (e) { onFail(); throw e; });
+      } };
+    }
+    // Google's landmarks: 45 MB, where they are served at all. Never a phone's, nor
+    // against the wish to save data. MediaPipe's do without.
+    function wantsGlr() { return isComputer() && !(navigator.connection && navigator.connection.saveData); }
+
+    function trackGuide(lm, shapes, picture) {
+      if (!guide) { hair = segmenter(function () {}); guide = opts.guide({ segment: hair.segment, names: BLENDSHAPES, glr: wantsGlr() }); }
+      guide.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, shapes, function (n) { return shapes[INDEX[n]]; });
     }
 
     // Measures what the "looks like me" avatar is made of, while it is worn. In
     // the same task as the detection: picture and landmarks are of one moment.
     function trackLook(lm, shapes, picture) {
-      if (!avatarById(readStyle()).own && !_measuring.size) { if (lookState !== 'off') closeLook(); return; }
+      var worn = avatarById(readStyle());
+      if (!worn.own && !_measuring.size) { if (lookState !== 'off' || kept) closeLook(); kept = null; return; }
+      var me = worn.own ? keptMe() : null;
+      if (me === undefined) return;
+      if (me !== kept) { closeLook(); kept = me; }
+      if (kept) {
+        // Set up once: nothing to look at.
+        traits = kept.traits; master = kept.photo;
+        if (wearsPhoto(worn)) dress(worn);
+        if (!_measuring.size) return;
+      }
       if (lookState === 'off') {
         lookState = 'loading';
-        var mine = hair = FaceAvatar.createHairSegmenter(runtime);
-        var segment = function (canvas) {
-          return mine.segment(canvas).catch(function (e) {
-            if (hair === mine) { closeLook(); lookState = 'failed'; }
-            throw e;
-          });
-        };
+        var mine = hair = segmenter(function () { if (hair === mine) { closeLook(); lookState = 'failed'; } });
+        var segment = mine.segment;
         Promise.all(['avatar/traits-capture.js', 'avatar/photo-capture.js'].map(function (f) { return import(new URL(f, document.baseURI).href); })).then(function (mods) {
           if (stopped || hair !== mine) return;
           var mod = mods[0];
           look = mod.createTraitCapture({
             segment: segment,
             onTraits: function (t) {
-              traits = mod.encodeTraits(t);
+              if (!kept) traits = mod.encodeTraits(t);
               _measured = t;
               // Glasses are in the photo: on or off, it is taken again.
               var on = t.glasses[0] > 0.5;
@@ -638,16 +745,15 @@ var FaceAvatar = (function () {
               glasses = on;
               _measuring.forEach(function (fn) { fn(t); });
             },
-            onSomeoneElse: function () { photo = glasses = null; traitsSent = null; if (shot) shot.restart(); }
+            onSomeoneElse: function () { if (kept) return; master = photo = glasses = null; dressed = ''; traitsSent = null; if (shot) shot.restart(); }
           });
           openShot = function () {
             return mods[1].createPhotoCapture({
               segment: segment,
               names: BLENDSHAPES,
-              // 45 MB, where they are served at all: never a phone's, nor against
-              // the wish to save data. MediaPipe's landmarks do without.
-              glr: isComputer() && !(navigator.connection && navigator.connection.saveData),
-              onPhoto: function (bytes) { photo = { id: photoId(bytes), bytes: bytes }; traitsSent = null; }
+              glasses: function () { return glasses; },
+              glr: wantsGlr(),
+              onPhoto: function (bytes) { master = { id: photoId(bytes), bytes: bytes }; }
             });
           };
           lookState = 'on';
@@ -659,9 +765,11 @@ var FaceAvatar = (function () {
       if (!look) return;
       var shape = function (n) { return shapes[INDEX[n]]; };
       look.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, shape);
-      // Only for the avatar that wears it: not for the same person in another
-      // style, nor for who only wants to know what you look like (measure()).
-      if (!wearsPhoto(avatarById(readStyle()))) { if (shot) { shot.stop(); shot = null; } photo = null; return; }
+      if (kept) return;
+      // Only for the avatars that wear it, not for who only wants to know what you
+      // look like (measure()).
+      if (!wearsPhoto(worn)) { if (shot) { shot.stop(); shot = null; } master = photo = null; dressed = ''; return; }
+      dress(worn);
       if (!shot && openShot) shot = openShot();
       if (shot) shot.feed(picture, lm, video.videoWidth, video.videoHeight, pose.q, shapes, shape);
     }
@@ -766,7 +874,7 @@ var FaceAvatar = (function () {
       stats.ticks = tick;
       var shapes = present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length);
       landmarks = present ? res.faceLandmarks[0] : null;
-      trackLook(landmarks, shapes, picture);
+      if (opts.guide) trackGuide(landmarks, shapes, picture); else trackLook(landmarks, shapes, picture);
       var tongueSide = trackTongue(landmarks, shapes);
       if (opts.onLook) {
         var lookAt = performance.now();
@@ -796,7 +904,7 @@ var FaceAvatar = (function () {
         var now = performance.now(), withTraits = made && (made !== traitsSent || now - traitsSentAt >= TRAITS_EVERY_MS) ? made : null;
         if (withTraits) { traitsSentAt = now; traitsSent = made; stats.traitBytes += withTraits.length * 3 / 4; }
         _watching.forEach(function (fn) { try { fn(frame); } catch (e) { /* as below */ } });
-        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide, traits: withTraits, photo: withTraits && wearsPhoto(worn) ? photo : null }); } catch (e) { /* a consumer's bug must not stop tracking */ }
+        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide, traits: withTraits, photo: withTraits && photo && worn.own && photo.like === worn.like ? photo : null }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
       schedule(interval - (performance.now() - t0));
     }
@@ -828,6 +936,7 @@ var FaceAvatar = (function () {
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
         closeHands();
+        if (guide) { guide.stop(); guide = null; }
         closeLook();
         if (tongueModel) { tongueModel.close(); tongueModel = null; }
         try { video.pause(); } catch (e) { /* ignore */ }
@@ -934,15 +1043,15 @@ var FaceAvatar = (function () {
   ];
   // You in another style: worn like an avatar of its own, offered as one choice
   // under 'me' (renderPicker).
-  var LIKE_STYLES = ['natural', 'film', 'anime', 'manga', 'comic', 'paint', 'sketch'];
+  var LIKE_STYLES = ['natural', 'film', 'comic', 'manga', 'anime', 'clear', 'yellow', 'blue', 'paint', 'sketch', 'pop', 'statue'];
   function likeId(style) { return style === 'natural' ? 'me' : 'me-' + style; }
   var AVATAR_BY_ID = { cartoon: { id: FALLBACK_AVATAR } };
   LIKE_STYLES.forEach(function (s) { AVATAR_BY_ID[likeId(s)] = { id: likeId(s), own: true, like: s, head: {} }; });
   AVATARS.forEach(function (a) { AVATAR_BY_ID[a.id] = a; });
   function onTheWire(a) { return !!(a.own || a.custom); }   // it needs more than its id: `p`
-  // Whether it wears a photo of its sender's skin (avatar/photo.js): one is taken and
-  // sent for this avatar alone, not for the same person drawn in another style.
-  function wearsPhoto(a) { return !!a.own && a.like === 'natural'; }
+  // Whether it is made from a photo of its sender (avatar/photo.js): of their skin in the
+  // natural style, a drawing of it in the others. Anime's has no use for one.
+  function wearsPhoto(a) { return !!a.own && a.like !== 'anime'; }
   // Also for text off the wire: anything unknown is the cartoon.
   function avatarById(id) {
     return typeof id === 'string' && Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id) ? AVATAR_BY_ID[id] : AVATAR_BY_ID[FALLBACK_AVATAR];
@@ -1240,6 +1349,8 @@ var FaceAvatar = (function () {
           var skin = photoWorn && wearsPhoto(avatar) ? mod.openPhoto(photoWorn.bytes).catch(function () { return null; }) : Promise.resolve(null);
           return skin.then(function (photo) {
             if (destroyed || gen !== styleGen) { if (photo) photo.picture.close(); return null; }
+            // One drawn for the style before this one: the right one is on its way.
+            if (photo && photo.style !== avatar.like) { photo.picture.close(); photo = null; }
             return mod.createLike(traits, avatar.like, Object.assign(how, { photo: photo }));
           });
         }
@@ -2457,6 +2568,7 @@ var FaceAvatar = (function () {
     window.addEventListener('storage', function (e) {
       if (e.key === STYLE_KEY || e.key === SEED_KEY || e.key === RECIPE_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
       if (e.key === MODE_KEY || e.key === null) { _modeFromUrl = false; syncPickers(); }
+      if (e.key === ME_KEY || e.key === null) { _me = null; _meState = ''; syncPickers(); }
     });
   }
 
@@ -2468,6 +2580,11 @@ var FaceAvatar = (function () {
     if (style === 'comic') return tr('js.avatar_style_comic', 'Comic');
     if (style === 'paint') return tr('js.avatar_style_paint', 'Painted');
     if (style === 'sketch') return tr('js.avatar_style_sketch', 'Sketch');
+    if (style === 'clear') return tr('js.avatar_style_clear', 'Clear line');
+    if (style === 'yellow') return tr('js.avatar_style_yellow', 'Yellow cartoon');
+    if (style === 'blue') return tr('js.avatar_style_blue', 'Blue alien');
+    if (style === 'pop') return tr('js.avatar_style_pop', 'Pop art');
+    if (style === 'statue') return tr('js.avatar_style_statue', 'Marble statue');
     return tr('js.avatar_style_natural', 'Real');
   }
 
@@ -2515,6 +2632,8 @@ var FaceAvatar = (function () {
     function pick(choice) {
       // Nothing made yet: make it first.
       if (choice === 'custom' && !readRecipe()) { openStudio(opts); return; }
+      // No pictures of you yet: they are taken first.
+      if (choice === 'me' && !hasMe()) { openSetup(opts); return; }
       choose(choice);
       if (opts.onPick) opts.onPick(choice);
     }
@@ -2539,7 +2658,20 @@ var FaceAvatar = (function () {
     studio.type = 'button';
     studio.className = 'btn btn-secondary btn-sm avatar-studio-open';
     studio.addEventListener('click', function () { openStudio(opts); });
+    // Your pictures: again, or gone.
+    var again = document.createElement('button'), gone = document.createElement('button');
+    again.type = gone.type = 'button';
+    again.className = 'btn btn-secondary btn-sm avatar-setup-open';
+    gone.className = 'btn btn-ghost btn-sm avatar-setup-forget';
+    again.addEventListener('click', function () { openSetup(opts); });
+    gone.addEventListener('click', function () {
+      // Without them this avatar would take new ones by itself: another is worn.
+      forgetMe();
+      if (avatarById(readStyle()).own) { setStyle(DEFAULT_AVATAR); if (opts.onPick) opts.onPick(readChoice()); }
+    });
     more.appendChild(like);
+    more.appendChild(again);
+    more.appendChild(gone);
     more.appendChild(studio);
     el.insertAdjacentElement('afterend', more);
     // One tab stop. The arrows only move, unlike most radio groups: an arrow
@@ -2569,6 +2701,12 @@ var FaceAvatar = (function () {
         b.classList.toggle('is-active', b.dataset.like === now);
         b.setAttribute('aria-pressed', b.dataset.like === now ? 'true' : 'false');
       });
+      again.classList.toggle('hidden', !(worn && worn.own));
+      gone.classList.toggle('hidden', !hasMe());
+      if (typeof tr === 'function') {
+        again.textContent = hasMe() ? tr('js.avatar_setup_again', 'Take my pictures again') : tr('js.avatar_setup_open', 'Take my pictures');
+        gone.textContent = tr('js.avatar_setup_forget', 'Delete my pictures');
+      }
       if (typeof tr === 'function') studio.textContent = mine ? tr('js.avatar_studio_edit', 'Edit my avatar') : tr('js.avatar_studio_create', 'Create my avatar');
       chips.forEach(function (b, i) {
         var on = b.dataset.avatar === now || (b.dataset.avatar === 'me' && !!worn && !!worn.own);
@@ -2603,6 +2741,19 @@ var FaceAvatar = (function () {
       console.warn('[Avatar] the studio cannot open:', e && e.message ? e.message : e);
     });
     return _studio;
+  }
+
+  // The guided set-up of "looks like me" (avatar/setup.js). opts: as openStudio()'s.
+  var _setup = null;
+  function openSetup(opts) {
+    if (_setup) return _setup;
+    _setup = import(new URL('avatar/setup.js', document.baseURI).href).then(function (mod) {
+      return mod.openSetup(api, { camera: opts && opts.camera, worn: readStyle(), onSave: function (choice) { choose(choice); if (opts && opts.onPick) opts.onPick(choice); }, onClose: function () { _setup = null; } });
+    }).catch(function (e) {
+      _setup = null;
+      console.warn('[Avatar] the set-up cannot open:', e && e.message ? e.message : e);
+    });
+    return _setup;
   }
 
   // Every frame that a tracker of this page makes, as an object. → stop()
@@ -2681,6 +2832,13 @@ var FaceAvatar = (function () {
     needsMore: function (id) { return onTheWire(avatarById(id)); },
     wearsPhoto: function (id) { return wearsPhoto(avatarById(id)); },
     openStudio: openStudio,
+    openSetup: openSetup,
+    ME_KEY: ME_KEY,
+    hasMe: hasMe,
+    readMe: readMe,
+    saveMe: saveMe,
+    forgetMe: forgetMe,
+    photoId: photoId,
     tracking: function () { return _trackers > 0; },
     watch: watch,
     measure: measure,

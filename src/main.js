@@ -107,7 +107,8 @@
  *                  `p`, about once a second, is what that avatar is made from when its id does not
  *                  say it: what the sender looks like, some 90 measured numbers and no picture
  *                  (src/avatar/traits.js), or the avatar they made (src/avatar/recipe.js). `i` beside
- *                  it, only with 'me' and once there is one, names their photo (avatar-photo below).
+ *                  it, only with 'me' and 'me-<style>' and once there is one, names their photo in
+ *                  that style (avatar-photo below).
  *                  `s`, only with the random 3D face ('3d'), is the face the sender rolled (a uint32);
  *                  absent = the one from the peer id. Older builds ignore or drop it.
  *                  `v`, only with `b` and while the sender's phone (or hand) turns that scene, is
@@ -117,9 +118,10 @@
  *                  that peer; at most one every AVATAR_PHOTO_ASK_MS per peer. Older builds never ask, so
  *                  they are never sent one and draw that avatar from `p` alone.
  *   avatar-photo { peerId, i, d }               the answer, peer -> host -> all others, and host -> who
- *                  asked later: the skin of the sender's face as a small JPEG for the 3D head
- *                  (src/avatar/photo.js, about 15 KB, at most AVATAR_PHOTO_BYTES). The host takes only
- *                  what it asked for. Sent only while the avatar that looks like its sender is worn.
+ *                  asked later: the skin and hair of the sender as one JPEG for the 3D head, already
+ *                  drawn over in the style they chose (src/avatar/photo.js, about 90 KB, at most
+ *                  AVATAR_PHOTO_BYTES). The host takes only what it asked for. Sent only while an
+ *                  avatar that looks like its sender is worn.
  *
  * Dev-mode debugging: the host advertises `debugMode` in every peer-list and
  * heartbeat. When on, a device-info "i" button appears next to each roster name.
@@ -18497,7 +18499,7 @@ var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.curren
 var AVATAR_ID_CHARS = 16;              // the avatar worn, `a` (an id of FaceAvatar.AVATARS)
 var AVATAR_TRAITS_CHARS = 256;         // what the avatar is made from, `p` (src/avatar/traits.js, recipe.js)
 var AVATAR_TRAITS_MS = 2000;           // a receiver remakes that head at most this often
-var AVATAR_PHOTO_BYTES = 65536;        // their photo, `d` of avatar-photo (src/avatar/photo.js)
+var AVATAR_PHOTO_BYTES = 131072;        // their photo, `d` of avatar-photo (src/avatar/photo.js)
 var AVATAR_PHOTO_ID_CHARS = 16;
 var AVATAR_PHOTO_ASK_MS = 3000;        // a missing photo is asked for again this long after
 var AVATAR_CHANGE_MS = 500;            // a receiver changes a peer's avatar at most this often
@@ -18613,7 +18615,7 @@ function sendAvatarFrame(encoded, extras) {
   var wearing = FaceAvatar.readStyle();
   msg.a = wearing;
   if (wearing === '3d' && FaceAvatar.readSeed()) msg.s = FaceAvatar.readSeed();
-  // The photo goes with one avatar alone: not with the same person in another style.
+  // The photo goes only with an avatar made of one: not with an invented character.
   if (!FaceAvatar.wearsPhoto(wearing)) _avatarPhotoMine = null;
   if (extras && extras.traits && FaceAvatar.needsMore(wearing)) {
     msg.p = extras.traits;

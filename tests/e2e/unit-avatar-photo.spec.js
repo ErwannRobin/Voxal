@@ -38,19 +38,20 @@ test.describe('wire format', () => {
     const out = await page.evaluate(async () => {
       const { encodePhoto, decodePhoto, jpegSize, MAX_BYTES } = await import('/avatar/photo.js');
       const jpeg = async (w, h, type = 'image/jpeg') => { const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').fillRect(0, 0, w, h); return new Uint8Array(await (await new Promise((r) => c.toBlob(r, type))).arrayBuffer()); };
-      const names = ['a', 'b', 'c'], good = await jpeg(512, 512), identity = Array.from({ length: 32 }, (_, i) => (i - 16) / 5);
-      const make = (j) => encodePhoto({ identity, habit: { a: 0.5, b: -0.25, c: 9 }, jpeg: j }, names), bytes = make(good), back = decodePhoto(bytes, names);
+      const names = ['a', 'b', 'c'], good = await jpeg(1024, 1536), identity = Array.from({ length: 32 }, (_, i) => (i - 16) / 5);
+      const make = (j) => encodePhoto({ identity, habit: { a: 0.5, b: -0.25, c: 9 }, jpeg: j, style: 'comic' }, names), bytes = make(good), back = decodePhoto(bytes, names);
       const other = (f) => { const b = bytes.slice(); f(b); return decodePhoto(b, names); };
       // A few bytes that say they are 60000 x 60000.
       const bomb = make(good), sof = bomb.findIndex((v, i) => v === 0xff && bomb[i + 1] === 0xc0); bomb.set([0xea, 0x60, 0xea, 0x60], sof + 5);
-      return { off: Math.max(...identity.map((v, i) => Math.abs(v - back.identity[i]))), habit: back.habit, same: back.jpeg.length === good.length && back.jpeg.every((v, i) => v === good[i]), size: jpegSize(good), limit: [MAX_BYTES, AVATAR_PHOTO_BYTES],
-        bad: [null, 'x', [], new Uint8Array(0), bytes.slice(0, 40), decodePhoto(make(await jpeg(256, 512)), names), decodePhoto(make(await jpeg(512, 512, 'image/png')), names), decodePhoto(bomb, names), other((b) => { b[0] = 9; }), other((b) => { b[1] = 31; }), decodePhoto(make(new Uint8Array(70000)), names)].map((v) => v && v.identity ? 'taken' : decodePhoto(v, names)),
+      return { off: Math.max(...identity.map((v, i) => Math.abs(v - back.identity[i]))), habit: back.habit, same: back.jpeg.length === good.length && back.jpeg.every((v, i) => v === good[i]), size: jpegSize(good), style: [back.style, decodePhoto(encodePhoto({ identity, habit: {}, jpeg: good }, names), names).style], limit: [MAX_BYTES, AVATAR_PHOTO_BYTES],
+        bad: [null, 'x', [], new Uint8Array(0), bytes.slice(0, 40), decodePhoto(make(await jpeg(1024, 1024)), names), decodePhoto(make(await jpeg(1024, 1536, 'image/png')), names), decodePhoto(bomb, names), other((b) => { b[0] = 9; }), other((b) => { b[1] = 31; }), other((b) => { b[3] = 99; }), decodePhoto(make(new Uint8Array(140000)), names)].map((v) => v && v.identity ? 'taken' : decodePhoto(v, names)),
         otherList: decodePhoto(bytes, ['a']).habit };
     });
     expect(out.off).toBeLessThan(0.02);
     expect(out.habit.a).toBeCloseTo(0.5, 1); expect(out.habit.b).toBeCloseTo(-0.25, 1); expect(out.habit.c).toBeCloseTo(1.5, 1);
     expect(out.same).toBe(true);
-    expect(out.size).toEqual([512, 512]);
+    expect(out.size).toEqual([1024, 1536]);
+    expect(out.style).toEqual(['comic', 'natural']);
     expect(out.limit[0]).toBe(out.limit[1]);
     expect(out.bad.every((v) => v === null)).toBe(true);
     expect(out.otherList).toEqual({});
@@ -144,10 +145,45 @@ test.describe('the fitted head', () => {
     [[205, 150, 125], [120, 80, 60]].forEach((skin, i) => skin.forEach((v, j) => expect(Math.abs(out.skins[i][j] - v)).toBeLessThan(28)));
   });
 
+  test('every style draws the skin over, keeps where the hair is, and the worker sends a photo that says its style', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { baker, codec, head } = sitter, { drawOver, DRAWN } = await import('/avatar/photo-style.js'), { LOOKS } = await import('/avatar/photo-look.js'), { drawPhoto } = await import('/avatar/photo-styler.js');
+      const S = 256, n = 64, map = baker.chart(S), skin = new Uint8ClampedArray(S * S * 4), locks = new Uint8ClampedArray(n * n * 4), said = {};
+      for (let i = 0; i < S * S; i++) skin.set([200 + i % 7, 150 + i % 5, 125, 255], 4 * i);
+      for (let i = 0; i < n * n; i++) locks.set([60, 40, 30, i % n < n / 2 ? 255 : 0], 4 * i);
+      for (const style of DRAWN) {
+        const { skin: a, hair: h } = drawOver(style, skin, S, { pixels: locks, size: n }, map.at, map.lip, false);
+        let far = 0, seen = 0, solid = true, same = true;
+        for (let i = 0; i < S * S; i++) if (map.at[3 * i + 1] > 0) { seen++; far += Math.abs(a[4 * i] - skin[4 * i]) + Math.abs(a[4 * i + 1] - skin[4 * i + 1]) + Math.abs(a[4 * i + 2] - skin[4 * i + 2]); solid = solid && a[4 * i + 3] === 255; }
+        for (let i = 3; i < h.length; i += 4) same = same && h[i] === locks[i];
+        said[style] = [far / seen > 3, solid, same];
+      }
+      const c = document.createElement('canvas'); c.width = 1024; c.height = 1536;
+      const g = c.getContext('2d'); g.fillStyle = 'rgb(200,150,125)'; g.fillRect(0, 0, 1024, 1024); g.fillStyle = '#000'; g.fillRect(0, 1024, 1024, 512);
+      const names = codec.restingShapes(head), jpeg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg'))).arrayBuffer()), bytes = codec.encodePhoto({ identity: sitter.who(2), habit: {}, jpeg }, names);
+      const made = await drawPhoto({ id: 'x', bytes }, 'yellow'), back = codec.decodePhoto(made, names), again = await drawPhoto({ id: 'x', bytes }, 'yellow');
+      return { said, lists: [['natural', ...DRAWN].sort(), Object.keys(LOOKS).sort(), codec.PHOTO_STYLES.slice().sort()].map((l) => l.join()), style: back.style, who: back.identity.join() === codec.decodePhoto(bytes, names).identity.join(), kept: again === made };
+    });
+    for (const [style, ok] of Object.entries(out.said)) expect([style, ...ok]).toEqual([style, true, true, true]);
+    expect(new Set(out.lists).size).toBe(1);
+    expect([out.style, out.who, out.kept]).toEqual(['yellow', true, true]);
+  });
+
+  test('long hair closes behind the neck, and hair on the shoulders does not', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { behindOf } = await import('/avatar/photo-hair.js'), S = 420, mask = new Uint8Array(S * S), put = (x0, x1, y0, y1) => { for (let y = y0; y < y1; y++) mask.fill(255, y * S + x0, y * S + x1); };
+      put(120, 300, 60, 110); put(120, 150, 110, 300); put(270, 300, 110, 300);      // a cap, and a lock down each side
+      put(20, 60, 300, 360); put(360, 400, 300, 360);                                // then out over the shoulders
+      const all = behindOf(mask, S), at = (x, y) => all[y * S + x];
+      return [at(210, 80), at(210, 200), at(210, 295), at(210, 330), at(40, 330), at(80, 200)];
+    });
+    expect(out).toEqual([255, 255, 255, 0, 255, 0]);
+  });
+
   test('a head wears it, takes it off, and does without one it cannot read', async ({ page }) => {
     const out = await page.evaluate(async () => {
-      const { codec, head } = sitter, c = document.createElement('canvas'); c.width = c.height = 512;
-      const g = c.getContext('2d'); g.fillStyle = '#2060d0'; g.fillRect(0, 0, 512, 512);
+      const { codec, head } = sitter, c = document.createElement('canvas'); c.width = 1024; c.height = 1536;
+      const g = c.getContext('2d'); g.fillStyle = '#2060d0'; g.fillRect(0, 0, 1024, 1024);   // and under the skin: no hair
       const jpeg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg'))).arrayBuffer()), bytes = codec.encodePhoto({ identity: sitter.who(1), habit: {}, jpeg }, codec.restingShapes(head));
       const broken = bytes.slice(0, 400);
       const r = FaceAvatar.createRenderer({ seed: 'p', style: 'me', width: 320, height: 240 });
@@ -159,10 +195,12 @@ test.describe('the fitted head', () => {
       took.push(r.setPhoto({ id: 'y', bytes: broken })); const bad = await look();
       r.setPhoto({ id: 'x', bytes }); const again = await look();
       r.setStyle('blue'); r.setStyle('me'); const back = await look();
+      // The same person in another style: this picture is not that style's.
+      r.setStyle('me-comic'); const other = await look(); r.setPhoto({ id: 'z', bytes: codec.encodePhoto({ identity: sitter.who(1), habit: {}, jpeg, style: 'comic' }, codec.restingShapes(head)) }); const comic = await look();
       r.destroy();
-      return { took, on, off, bad, again, back };
+      return { took, on, off, bad, again, back, other, comic };
     });
-    expect(out).toEqual({ took: [true, false, true, true], on: [true, true], off: [true, false], bad: [true, false], again: [true, true], back: [true, true] });
+    expect(out).toEqual({ took: [true, false, true, true], on: [true, true], off: [true, false], bad: [true, false], again: [true, true], back: [true, true], other: [true, false], comic: [true, true] });
   });
 });
 
@@ -223,17 +261,108 @@ test.describe('in the room', () => {
       const wearing = take(), own = _avatarSend.renderer.photo();
       _avatarPhotoServed.clear(); FaceAvatar.choose('blue'); need(); go(3, { id: 'mine', bytes }); need();
       const blue = take();
-      _avatarPhotoServed.clear(); FaceAvatar.choose('me-film'); go(5, { id: 'mine', bytes }); need();   // you, drawn: measured, but no picture
-      const film = [take(), _avatarPhotoMine, FaceAvatar.wearsPhoto('me-film'), FaceAvatar.wearsPhoto('me')];
+      _avatarPhotoServed.clear(); FaceAvatar.choose('me-anime'); go(5, { id: 'mine', bytes }); need();   // you in the one style drawn from the traits alone: no picture
+      const anime = [take(), _avatarPhotoMine, ...['me-anime', 'me-film', 'me-comic', 'me', 'film1'].map((id) => FaceAvatar.wearsPhoto(id))];
       FaceAvatar.choose('me'); go(6, { id: 'mine', bytes }); stopAvatarSend(); take(); need();
-      return { asked, worn, gone, wearing, own, blue, film, off: take() };
+      return { asked, worn, gone, wearing, own, blue, anime, off: take() };
     }, frame);
-    expect(out).toEqual({ asked: ['photo-need p2 abc 0'], worn: 'abc', gone: ['', 0], wearing: ['frame self  0', 'frame self mine 0', 'photo self mine 300'], own: 'mine', blue: ['frame self  0'], film: [['frame self  0'], null, false, true], off: [] });
+    expect(out).toEqual({ asked: ['photo-need p2 abc 0'], worn: 'abc', gone: ['', 0], wearing: ['frame self  0', 'frame self mine 0', 'photo self mine 300'], own: 'mine', blue: ['frame self  0'], anime: [['frame self  0'], null, false, true, true, true, false], off: [] });
   });
 
   test('what it sends is said where it is picked', async ({ page }) => {
     const said = await page.evaluate(() => { const p = document.getElementById('avatar-hint-me'); return [p.textContent, p.classList.contains('hidden')]; });
-    expect(said[0]).toMatch(/still pictures of your face and sends everyone in the call/);
+    expect(said[0]).toMatch(/pictures of your face.*stay on this device.*kept here until you delete it.*everyone receives it in the style you choose/);
     expect(said[1]).toBe(false);
+  });
+});
+
+test.describe('the guided set-up', () => {
+  test('says what is wrong, one thing at a time', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { tipFor } = await import('/avatar/setup.js'), ok = { face: true, height: 0.45, top: 0.1, light: 130, yaw: 0, pitch: 0.1, moved: 0, open: 0, shut: 0 }, at = [0, 0.1];
+      const say = (name, over) => tipFor(name, { ...ok, ...over }, at);
+      return { front: [{}, { face: false }, { height: 0.1 }, { top: -0.05 }, { light: 20 }, { open: 0.4 }, { shut: 0.9 }, { moved: 0.05 }].map((o) => say('front', o)),
+        left: [{}, { yaw: 0.2 }, { yaw: 0.4 }, { yaw: 0.9 }, { yaw: -0.4 }].map((o) => say('left', o)), right: [{ yaw: -0.4 }, { yaw: 0.4 }].map((o) => say('right', o)),
+        up: [{ pitch: -0.05 }, { pitch: -0.2 }].map((o) => say('up', o)), down: [{ pitch: 0.25 }, { pitch: 0.35 }].map((o) => say('down', o)) };
+    });
+    expect(out).toEqual({ front: ['', 'face', 'far', 'cut', 'dark', 'mouth', 'mouth', 'still'], left: ['', 'more', '', 'less', ''], right: ['', ''], up: ['more', ''], down: ['more', ''] });
+  });
+
+  test('is asked for once; what it made is kept on this device, worn in any style, and deleted', async ({ page }) => {
+    await page.evaluate(() => { FaceAvatar.renderPicker(document.getElementById('avatar-picker'), {}); });
+    const pick = () => page.evaluate(() => { document.querySelector('#avatar-picker [data-avatar="me"]').click(); });
+    await pick();
+    await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'intro');
+    expect(await page.evaluate(() => FaceAvatar.readChoice())).toBe('off');       // nothing yet
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.avatar-setup')).toHaveCount(0);
+    await page.evaluate(() => FaceAvatar.saveMe({ photo: new Uint8Array([1, 2, 3]), traits: lookalike.text({}) }));
+    await page.reload();
+    const kept = await page.evaluate(async () => { const m = await FaceAvatar.readMe(); return [FaceAvatar.hasMe(), Array.from(m.photo.bytes), typeof m.traits]; });
+    expect(kept).toEqual([true, [1, 2, 3], 'string']);
+    await pick();
+    expect(await page.evaluate(() => [FaceAvatar.readChoice(), !!document.querySelector('.avatar-setup')])).toEqual(['me', false]);
+    await page.evaluate(() => { document.querySelector('#avatar-picker + .avatar-more [data-like="me-comic"]').click(); });
+    expect(await page.evaluate(() => FaceAvatar.readChoice())).toBe('me-comic');
+    await page.evaluate(() => { document.querySelector('#avatar-picker + .avatar-more .avatar-setup-forget').click(); });
+    expect(await page.evaluate(async () => [FaceAvatar.hasMe(), await FaceAvatar.readMe(), FaceAvatar.readChoice()])).toEqual([false, null, '3d']);
+    await page.reload();
+    expect(await page.evaluate(async () => [FaceAvatar.hasMe(), await FaceAvatar.readMe()])).toEqual([false, null]);
+  });
+
+  test('pictures the browser could not delete are not said to be gone', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      await FaceAvatar.saveMe({ photo: new Uint8Array([1, 2, 3]), traits: lookalike.text({}) });
+      const real = IDBObjectStore.prototype.delete; IDBObjectStore.prototype.delete = () => { throw new Error('no'); };
+      const failed = [await FaceAvatar.forgetMe(), FaceAvatar.hasMe(), !!await FaceAvatar.readMe()];
+      IDBObjectStore.prototype.delete = real;
+      return [failed, await FaceAvatar.forgetMe(), FaceAvatar.hasMe(), await FaceAvatar.readMe()];
+    });
+    expect(out).toEqual([[false, true, true], true, false, null]);
+  });
+
+  test('step by step to a choice of styles, with the real capture and worker', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.evaluate(sitterHelpers);
+    await page.evaluate(async () => {
+      const { head, photo, fit, baker, who, quat, points } = sitter, model = fit.fitModel(head, photo, 'mediapipe'), cam = document.createElement('canvas'), g = cam.getContext('2d', { willReadFrequently: true });
+      cam.width = 640; cam.height = 480;
+      const shoot = (yaw) => {
+        const { points: p, at } = points(model, who(1), yaw), t = baker.tris;
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, 640, 480); g.fillStyle = g.strokeStyle = 'rgb(205,150,125)'; g.beginPath();
+        for (let i = 0; i < t.length; i += 3) if (at.face[t[i]] > 0) { g.moveTo(at.x[t[i]], at.y[t[i]]); g.lineTo(at.x[t[i + 1]], at.y[t[i + 1]]); g.lineTo(at.x[t[i + 2]], at.y[t[i + 2]]); }
+        g.fill(); g.stroke();
+        g.fillStyle = '#181008';
+        [[468, 33, 133], [473, 362, 263]].forEach(([i, a, b]) => { for (const k of [0, 1]) p[2 * i + k] = (p[2 * a + k] + p[2 * b + k]) / 2; g.beginPath(); g.arc(p[2 * i], p[2 * i + 1], 7, 0, 7); g.fill(); });
+        return Array.from({ length: 478 }, (_, i) => ({ x: p[2 * i] / 640, y: p[2 * i + 1] / 480, z: 0 }));
+      };
+      window._stopped = [];
+      navigator.mediaDevices.getUserMedia = async () => { const s = cam.captureStream(5); s.getTracks().forEach((t) => { const stop = t.stop.bind(t); t.stop = () => { _stopped.push('camera'); stop(); }; }); return s; };
+      let turned = 0;
+      FaceAvatar.startTracker = (stream, onFrame, opts) => {
+        const guide = opts.guide({ segment: async (c) => new Float32Array(c.width * c.height), names: FaceAvatar.BLENDSHAPES, glr: false }), still = new Float32Array(52);
+        const timer = setInterval(() => {
+          const want = { left: 0.5, right: -0.5 }[_dialog && _dialog.step()] || 0;
+          turned += Math.max(-0.12, Math.min(0.12, want - turned));
+          guide.feed(cam, shoot(turned), 640, 480, quat(turned), still, () => 0);
+        }, 45);
+        return { ready: Promise.resolve(true), stop() { clearInterval(timer); guide.stop(); _stopped.push('tracker'); } };
+      };
+      window._dialog = null; window._picked = [];
+      window._dialog = await FaceAvatar.openSetup({ onPick: (c) => _picked.push(c) });
+    });
+    await page.click('.avatar-setup .btn-primary');
+    const step = (name) => page.waitForFunction((n) => _dialog.step() === n, name, { timeout: 25_000 });
+    for (const name of ['front', 'left', 'right', 'up']) await step(name);
+    const skip = () => page.evaluate(() => { document.querySelector('.avatar-setup .btn-secondary').click(); });
+    await skip(); await step('down'); await skip();
+    await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'styles', { timeout: 30_000 });
+    expect(await page.locator('.avatar-setup-card').evaluateAll((l) => l.map((b) => b.dataset.style))).toEqual(await page.evaluate(() => FaceAvatar.LIKE_STYLES));
+    await page.click('.avatar-setup-card[data-style="manga"]');
+    await expect(page.locator('.avatar-setup-card[data-style="manga"]')).toHaveAttribute('aria-checked', 'true');
+    await page.click('.avatar-setup-actions .btn-primary');
+    await expect(page.locator('.avatar-setup')).toHaveCount(0);
+    const out = await page.evaluate(async () => { const m = await FaceAvatar.readMe(), { openPhoto } = await import('/avatar/gnm-head.js'); return { worn: FaceAvatar.readStyle(), picked: _picked, has: FaceAvatar.hasMe(), style: (await openPhoto(m.photo.bytes)).style, stopped: _stopped }; });
+    expect(out).toEqual({ worn: 'me-manga', picked: ['me-manga'], has: true, style: 'natural', stopped: ['tracker', 'camera'] });
   });
 });

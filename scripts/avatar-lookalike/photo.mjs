@@ -68,7 +68,7 @@ try {
       if (!photo) return { state: JSON.stringify(capture.info()) };
       const T = 420, sheet = document.createElement('canvas'), x = sheet.getContext('2d'), face = await mod.openPhoto(photo);
       sheet.width = T * 6; sheet.height = T;
-      x.drawImage(front.cv, 0, 0); x.drawImage(face.picture, T, 0, T, T);
+      x.drawImage(front.cv, 0, 0); x.drawImage(face.picture, 0, 0, face.picture.width, face.picture.width, T, 0, T, T);
       const t0 = performance.now(), head = await mod.createHead({ seed: 1, traits, shapeNames: names, photo: face }), headMs = Math.round(performance.now() - t0), by = (a) => [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
       [[front.shapes, front.q], [new Float32Array(52), by(0)], [new Float32Array(52), by(0.6)], [new Float32Array(52), by(-0.6)]].forEach(([shapes, q], i) => {
         const cv = document.createElement('canvas'); cv.width = 760; cv.height = 570; const c = cv.getContext('2d'); c.fillStyle = '#46505c'; c.fillRect(0, 0, 760, 570);
