@@ -678,7 +678,8 @@ void main() {
     if (aG.x > 0.5 && aG.x < 2.5) {
       // steam stands upright, turned to face you
       vec3 rt = normalize(vec3(toC.z, 0.0, -toC.x));
-      if (aG.x < 1.5) wp.xyz += rt * (uv.x * 2.0 - 1.0) * aG.y + vec3(0.0, uv.y * 0.34, 0.0);
+      if (aG.x > 1.7 && aG.x < 1.9) wp.xyz += rt * (uv.x * 2.0 - 1.0) * aG.y + vec3(0.0, (uv.y - 1.0) * 1.5, 0.0);
+      else if (aG.x < 1.5) wp.xyz += rt * (uv.x * 2.0 - 1.0) * aG.y + vec3(0.0, uv.y * 0.34, 0.0);
       else wp.xyz += (rt * (uv.x * 2.0 - 1.0) + vec3(0.0, uv.y * 2.0 - 0.6, 0.0)) * aG.y;
     } else {
       vec3 rt = normalize(cross(vec3(0.0, 1.0, 0.0), toC));
@@ -717,6 +718,12 @@ void main() {
     float env = exp(-sq(x / (0.009 + 0.07 * h))) * smoothstep(0.0, 0.03, h) * (1.0 - smoothstep(0.1, 0.32, h));
     a = wisp * env * 0.2;
     c = uSteamC;
+  } else if (vG.x < 1.9) {
+    // a cone of lit air under a pendant: brightest at the shade, soft at its sides
+    float h = (1.0 - vQ.y) * 1.5, x = abs(q.x) * vG.y;
+    float w = 0.13 + 0.72 * h;
+    a = sq(1.0 - sstep(0.0, 1.0, x / w)) * exp(-h * 1.7) * sstep(0.0, 0.05, h) * sstep(1.5, 1.0, h) * (0.13 / w + 0.25);
+    c = uGC[int(vG.w + 0.5)] * uEmis * 1.1;
   } else if (vG.x < 2.5) {
     // the machine lets off steam now and then: a puff that swells and fades
     float life = mod(uTime + vG.z, 40.0);
@@ -1232,6 +1239,7 @@ export default {
     fov: 50, near: 0.08, far: 300
   },
   nearness: [4.2, 20],
+  post: { ao: { radius: 0.5, strength: 1, sun: 0.6, far: 16 }, bloom: { strength: 0.4, threshold: 0.9, knee: 0.5, veil: 0.02 } },
 
   build(k) {
     const st = {};
@@ -1329,6 +1337,8 @@ export default {
         for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { P.push(p.x, p.y, p.z); UV.push(u, v); G.push(kind, rad, ph, ci); L.push(0, 0); }
       };
       PEND.forEach((p) => quad(new THREE.Vector3(p.x, p.y + 0.02, p.z), 0, 0.3, 0, G_BULB));
+      // the light each pendant throws, seen in the café's air
+      PEND.forEach((p) => quad(new THREE.Vector3(p.x, p.y - 0.02, p.z), 1.8, 1.15, 0, G_BULB));
       bulbs.forEach((p) => quad(new THREE.Vector3(p.x, p.y - 0.02, p.z + 0.03), 0, 0.075, 0, G_FEST));
       quad(new THREE.Vector3(LAMP.x, LAMP.y + 0.08, LAMP.z + 0.05), 0, 0.5, 0, G_LAMP);
       screens.forEach((p, i) => quad(p.clone().add(new THREE.Vector3(0.03, 0, 0.05)), 0, 0.26, 0, i === 1 ? 7 : 6));
@@ -1374,7 +1384,7 @@ export default {
       st.envAt = q;
       const day = 1 - q;
       const comp = 2.6 * q + (1 - q);
-      const pend = mulA(linA(0xffb36b), 3.2 * (0.2 * day + comp * q));
+      const pend = mulA(linA(0xffb36b), 3.2 * (0.8 * day + comp * q));
       const tex = envPicture({
         outside: mixA(mulA(shows(0xb8a888).toArray(), 1), mulA(shows(0x1c2436, 0.25).toArray(), 1), q),
         door: mixA(shows(0xf4f0e8, 1, 1.3).toArray(), shows(0x101622, 0.25).toArray(), q),
@@ -1414,31 +1424,32 @@ export default {
     const U = st.U, G = st.glowU, tmp = st.tmp;
     const on = sstep(0.1, 0.75, n);
     // the window: the street in shade by day, deep blue at night
-    U.uWinRad.value.setRGB(0.86, 0.92, 1.0).multiplyScalar(3.0 * day).add(tmp.setRGB(0.22, 0.26, 0.42).multiplyScalar(0.5 * comp * n));
+    U.uWinRad.value.setRGB(0.86, 0.92, 1.0).multiplyScalar(2.7 * day).add(tmp.setRGB(0.22, 0.26, 0.42).multiplyScalar(0.5 * comp * n));
     // the door behind you: the low sun on the square, as directional as your light
-    U.uDoorRad.value.setRGB(1.0, 0.94, 0.86).multiplyScalar((4.4 + 3.6 * hard) * day);
-    // the pendants: a fifth by day, full at night
-    const pend = 0.2 * day + comp * n;
-    st.spots.forEach((s) => { s.intensity = 7.0 * pend; });
-    U.uGlowC.value[G_BULB].setRGB(1.0, 0.82, 0.58).multiplyScalar(6.0 * (0.25 + 0.75 * on));
-    U.uGlowC.value[G_SHADE].setRGB(1.0, 0.78, 0.5).multiplyScalar(1.4 * (0.25 + 0.75 * on));
-    U.uGlowC.value[G_FEST].setRGB(1.0, 0.7, 0.4).multiplyScalar(3.0 * (0.35 + 0.65 * on));
-    U.uGlowC.value[G_LED].setRGB(1.0, 0.72, 0.42).multiplyScalar(2.0 * on);
+    U.uDoorRad.value.setRGB(1.0, 0.88, 0.74).multiplyScalar((1.5 + 1.7 * hard) * day);
+    // the pendants: on by day too, full at night
+    const pend = 0.95 * day + comp * n;
+    st.spots.forEach((s) => { s.intensity = 10.5 * pend; });
+    U.uGlowC.value[G_BULB].setRGB(1.0, 0.82, 0.58).multiplyScalar(7.0 * (0.7 + 0.3 * on));
+    U.uGlowC.value[G_SHADE].setRGB(1.0, 0.78, 0.5).multiplyScalar(1.5 * (0.75 + 0.25 * on));
+    U.uGlowC.value[G_FEST].setRGB(1.0, 0.7, 0.4).multiplyScalar(4.5 * (0.8 + 0.2 * on));
+    U.uGlowC.value[G_LED].setRGB(1.0, 0.72, 0.42).multiplyScalar(0.8 * day + 2.0 * on);
     U.uGlowC.value[G_LAMP].setRGB(1.0, 0.76, 0.46).multiplyScalar(0.3 + 4.0 * on);
     U.uGlowC.value[G_HEAD].setRGB(1.0, 0.92, 0.75).multiplyScalar(2.0 + 2.0 * on);
-    U.uFestL.value.setRGB(1.0, 0.68, 0.38).multiplyScalar(0.12 * (0.3 * day + comp * n));
-    U.uLed.value.set(1.0 * comp * on, 0.7 * comp * on, 0.4 * comp * on, on);
+    U.uFestL.value.setRGB(1.0, 0.68, 0.38).multiplyScalar(0.17 * (0.9 * day + comp * n));
+    const led = 0.9 * day + comp * on;
+    U.uLed.value.set(1.0 * led, 0.62 * led, 0.32 * led, 1);
     // the neon: 60% by day, full at night, breathing a little
-    const neon = (0.6 + 0.4 * on) * (1 + 0.05 * Math.sin(t * Math.PI / 2));
+    const neon = (0.95 + 0.15 * on) * (1 + 0.05 * Math.sin(t * Math.PI / 2));
     G.uNeon.value.w = neon;
-    U.uNeonL.value.setRGB(1.0, 0.3, 0.6).multiplyScalar(0.1 * (0.5 * day + comp * n));
+    U.uNeonL.value.setRGB(1.0, 0.22, 0.55).multiplyScalar(0.21 * (0.85 * day + comp * n));
     // the screens
-    U.uCrt.value.set(1.6 * (0.7 + 0.3 * on), t);
-    U.uCrtG.value.setRGB(0.36, 1.0, 0.55).multiplyScalar(0.05 * (0.4 * day + comp * n));
-    U.uCrtA.value.setRGB(1.0, 0.56, 0.12).multiplyScalar(0.05 * (0.4 * day + comp * n));
+    U.uCrt.value.set(2.4 * (0.9 + 0.1 * on), t);
+    U.uCrtG.value.setRGB(0.36, 1.0, 0.55).multiplyScalar(0.12 * (0.8 * day + comp * n));
+    U.uCrtA.value.setRGB(1.0, 0.56, 0.12).multiplyScalar(0.12 * (0.8 * day + comp * n));
     // the bounce
     if (st.bakeEnv(n)) k.renderer.resetState();
-    k.scene.environmentIntensity = (0.68 - 0.22 * hard) * day + 1.0 * comp * n;
+    k.scene.environmentIntensity = (0.50 - 0.12 * hard) * day + 1.0 * comp * n;
     U.uIbl.value.set(1.0, 1.0, 1.0, 0);
     // the street
     U.uSunO.value.setRGB(1.0, 0.72, 0.42).multiplyScalar(9.0 * day);

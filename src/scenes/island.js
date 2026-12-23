@@ -17,9 +17,11 @@
 // Three's shadow depth):
 //   * sky — kit.sky with this file's own fragment: a three-stop sunset, a sheet
 //     of fair-weather cloud kept to the upper corners, and trade cumulus at the
-//     sides, analytic (no geometry), drifting a few pixels back and forth;
-//   * water — kit.mirrorMaterial with a custom blend (`reflect`): depth-tinted
-//     body colour (sand spit, lagoon, coral heads, the drop-off past the reef),
+//     sides (volumetric, baked once: clouds.js), drifting a few pixels back and
+//     forth;
+//   * water — kit.mirrorMaterial with a custom blend (`reflect`): the view ray
+//     bent down to a real bottom (sand dunes, sea grass, coral heads, bars, the
+//     drop-off past the reef) under caustics, dimmed by the water it crosses,
 //     a slow swell and footprint-faded ripples (calmed behind the face), the
 //     reef's surf filtered to the pixel, and sparse sun glitter on the key side;
 //   * objects — one k.std with vertex colours and a per-vertex pattern code
@@ -30,6 +32,7 @@
 
 import { THREE } from './engine.js';
 import * as K from './kit.js';
+import { cumulusAtlas } from './clouds.js';
 
 const SEED = 0x15a7d;
 
@@ -87,19 +90,14 @@ vec3 islandGrad(vec3 dir) {
   return c;
 }
 vec3 horizonCol() { return mix(uHorizon, uHorizonN, uNight); }
-// One cumulus: a heap of rounded turrets on a flat base, in its own frame
-// (x across in half-widths, y up in heights).
-vec4 cumulus(vec2 l, vec4 A, vec4 B) {
-  vec2 q = vec2(l.x * A.z / A.w, l.y);
-  float fq = footprint(q.x * 3.0) + footprint(q.y * 3.0);
-  int oct = fq > 0.5 ? 2 : fq > 0.15 ? 3 : 4;
-  float n = fbm2(q * 4.0 + B.x, oct);
-  float top = pow(max(1.0 - l.x * l.x, 0.0), 0.6) * (0.8 + 0.2 * cos(l.x * 6.0 + B.x * 3.0));
-  float f = top - l.y + 0.55 * (n - 0.5) + B.y * l.x * 0.15;
-  float den = smoothstep(-0.06, 0.3 + fq * 0.5, f) * smoothstep(-0.04, 0.2, l.y) * 0.95;
-  float n2 = fbm2(q * 4.0 + B.x + vec2(0.07, 0.05), oct);
-  float lit = clamp(0.15 + 0.6 * sqrt(max(l.y, 0.0)) + 0.18 * l.x + (n - n2) * 3.0 + 0.25 * f, 0.0, 1.0);
-  return vec4(mix(mix(uCumShade, uCumShadeN, uNight), mix(uCumLit, uCumLitN, uNight), lit) * B.w, den);
+// One cumulus, read from the baked atlas (clouds.js): sun on it, sky on it,
+// and by night the sunset's own light from low on the key side.
+vec4 cumulus(int i, vec2 l, vec4 B, float px) {
+  vec4 s = cumulusAt(i, l, px);
+  float sun = mix(s.r, s.b, uNight);
+  vec3 lit = mix(uCumLit, uCumLitN, uNight), sh = mix(uCumShade, uCumShadeN, uNight);
+  vec3 c = sh * (0.35 + 0.65 * s.g) + max(lit - sh * 0.55, vec3(0.0)) * sun * 1.12;
+  return vec4(c * B.w, s.a);
 }
 `;
 const SKY_FRAG = `
@@ -108,6 +106,7 @@ const SKY_FRAG = `
   float az = atan(dir.x, -dir.z);
   float el = asin(clamp(dir.y, -1.0, 1.0));
   float side = abs(dir.x) / max(abs(dir.z), 0.05);
+  float pxA = length(fwidth(dir)) * uBufH / max(uDetail, 1.0);
   // fair-weather cloud, only toward the upper corners
   if (uCloud.x > 0.0 && dir.y > 0.05) {
     vec2 p = dir.xz / dir.y * uCloud.z;
@@ -128,9 +127,9 @@ const SKY_FRAG = `
     vec4 A = uCumA[i];
     float a0 = A.x + 0.012 * sin(uTime * 0.04 + float(i) * 1.9);
     vec2 l = vec2((az - a0) / A.z, (el - A.y) / A.w);
-    if (l.y < -0.05 || l.y > 1.2 || abs(l.x) > 1.05) continue;
-    vec4 cu = cumulus(l, A, uCumB[i]);
-    vec3 cc = mix(cu.rgb, horizonCol(), 0.35 * (1.0 - sstep(0.0, 0.12, el)));
+    if (l.y < -0.16 || l.y > 1.2 || abs(l.x) > 1.3) continue;
+    vec4 cu = cumulus(i, l, uCumB[i], pxA / A.w);
+    vec3 cc = mix(cu.rgb, horizonCol(), 0.42 * (1.0 - sstep(0.0, 0.14, el)));
     c = mix(c, cc, cu.a);
   }
   gl_FragColor = vec4(c, 0.0);
@@ -155,13 +154,15 @@ vec2 islRipple(vec2 x) {
   g += 0.5 * vec2(vnoise(b + e.xy) - vnoise(b - e.xy), vnoise(b + e.yx) - vnoise(b - e.yx)) * fb;
   return g;
 }
-uniform vec3 uWShallow; uniform vec3 uWLagoon; uniform vec3 uWDeep; uniform vec3 uWCoral;
+uniform vec3 uWSand; uniform vec3 uWAbsorb; uniform vec3 uWLagoon; uniform vec3 uWDeep; uniform vec3 uWCoral;
 uniform vec4 uSpit; uniform vec3 uFoamLit; uniform vec3 uGlint; uniform vec3 uGlintDir;
 float reefZ(float x) { return ${REEF_Z.toFixed(1)} + 16.0 * (vnoise(vec2(x * 0.006, 3.1)) - 0.5) - 0.0006 * x * x; }
 // metres of water over the bottom
 float seaDepth(vec2 xz) {
   float z = -xz.y;
-  float d = 2.6 + 1.4 * sstep(25.0, 90.0, z) + 0.8 * (vnoise(xz * 0.03) - 0.5);
+  float bars = vnoise(xz * vec2(0.028, 0.055) + 4.0) + 0.4 * vnoise(xz * vec2(0.09, 0.14) + 9.0);
+  float d = 1.5 + 2.6 * sstep(6.0, 80.0, z) + 3.4 * (bars - 0.62) * sstep(3.0, 26.0, z);
+  d = max(d, 0.55);
   vec2 s = (xz - uSpit.xy) / uSpit.zw;
   d -= 3.2 * exp(-dot(s, s) * 0.9);
   float rz = reefZ(xz.x);
@@ -191,6 +192,17 @@ vec2 swellGrad(vec2 xz) {
   vec2 g = d1 * cos(6.2832 * (p1 - uTime / 7.0)) * 0.016 * v1;
   g += d2 * cos(6.2832 * (p2 - uTime / 5.8) + 1.7) * 0.010 * v2;
   return g;
+}
+// The net of light the ripples throw on the sand: two fields of bright creases
+// drifting through each other, gone where they are finer than the pixel.
+float caustics(vec2 p, float fw) {
+  float k = 1.0 - sstep(0.12, 0.45, fw * 1.5);
+  if (k <= 0.0) return 0.0;
+  vec2 w = 0.45 * vec2(vnoise(p * 0.8 + uTime * 0.05), vnoise(p * 0.8 + 7.0 - uTime * 0.04));
+  float a = 1.0 - abs(2.0 * vnoise(p * 1.35 + w * 2.0 + uTime * 0.09) - 1.0);
+  float b = 1.0 - abs(2.0 * vnoise(p.yx * 1.6 - w * 2.0 - uTime * 0.07 + 13.0) - 1.0);
+  float c = max(pow(a, 7.0), pow(b, 7.0)) + 0.5 * pow(a * b, 3.0);
+  return (c * 0.95 - 0.26) * k;
 }
 float waterCalm() { return 1.0 - 0.7 * subjectMask(gl_FragCoord.xy / uRes); }
 // The surf on the reef: a band filtered to the pixel's footprint (so a line
@@ -241,22 +253,36 @@ vec3 glitter(vec2 xz, vec3 V, vec2 uv) {
 
 const WATER_COLOR = `
 float WD = seaDepth(vWorld.xz);
-float WREEF = sstep(4.0, 25.0, WD);
+float WREEF = sstep(4.0, 25.0, WD - 3.0);
+vec2 WSLOPE = (islRipple(vWorld.xz) * uRipple.x * 0.55 + islRipple(vWorld.zx * 2.9 + 40.0).yx * 0.35 + swellGrad(vWorld.xz)) * waterCalm();
 {
-  vec3 wc = mix(uWShallow, uWLagoon, 1.0 - exp(-WD * 0.55));
+  // The bottom is seen where the ray, bent at the surface, meets it: the sand
+  // shifts and swims under the ripples.
+  vec3 V = normalize(vWorld - cameraPosition);
+  vec3 R = refract(V, normalize(vec3(-WSLOPE.x, 1.0, -WSLOPE.y)), 0.75);
+  float dd = min(WD, 6.0);
+  vec2 bed = vWorld.xz + R.xz / max(-R.y, 0.35) * dd;
+  float fw = bfw(bed.x) + bfw(bed.y);
+  float dune = mix(vnoise(bed * vec2(0.7, 2.6)), 0.5, sstep(0.25, 0.8, fw * 2.6));
+  vec3 sand = uWSand * (0.86 + 0.28 * dune);
+  // sea grass and coral, dark on the sand
+  float weed = fbm2(bed * vec2(0.045, 0.085) + 21.0, 4) + 0.10 * (mix(vnoise(bed * 0.9), 0.5, sstep(0.25, 0.8, fw * 0.9)) - 0.5);
+  float grown = sstep(0.50, 0.60, weed) * sstep(9.0, 24.0, -vWorld.z) * (1.0 - sstep(110.0, 150.0, -vWorld.z));
+  grown = max(grown * 0.8, coralHeads(bed));
+  sand = mix(sand, uWCoral, grown);
+  sand *= 1.0 + caustics(bed, fw) * exp(-dd * 0.22) * (1.0 - 0.7 * grown) * waterCalm();
+  // what the water takes on the way down and back, and what it scatters
+  float path = dd * 1.7;
+  vec3 wc = sand * exp(-uWAbsorb * path) + uWLagoon * (1.0 - exp(-0.30 * path));
   wc = mix(wc, uWDeep, WREEF);
-  wc = mix(wc, uWCoral, coralHeads(vWorld.xz) * 0.6);
   diffuseColor.rgb = wc;
 }
 `;
 const WATER_NORMAL = `
-{
-  vec2 g = swellGrad(vWorld.xz) * waterCalm();
-  normal = normalize((viewMatrix * vec4(-g.x, 1.0, -g.y, 0.0)).xyz);
-}
+normal = normalize((viewMatrix * vec4(-WSLOPE.x, 1.0, -WSLOPE.y, 0.0)).xyz);
 `;
 const WATER_REFLECT = `
-  vec2 rg = (islRipple(vWorld.xz) * uRipple.x + swellGrad(vWorld.xz) * 1.2) * waterCalm();
+  vec2 rg = WSLOPE * 1.6;
   vec4 mr = mirrorSample(vWorld, rg * uRipple.w * 10.0, uMirBlur + roughnessFactor * 5.0);
   vec3 Vv = normalize(vViewPosition);
   float NdV = clamp(dot(normalize(normal), Vv), 0.0, 1.0);
@@ -266,7 +292,7 @@ const WATER_REFLECT = `
   // the ocean's own slopes show more of the sky overhead (deeper blue); far
   // out it is all reflection, into the haze.
   float wdist = length(vWorld - cameraPosition);
-  F *= mix(mix(0.45, 0.75, WREEF), 1.0, sstep(1500.0, 7000.0, wdist));
+  F *= mix(mix(0.40, 0.75, WREEF), 1.0, sstep(1500.0, 7000.0, wdist));
   F *= uMirStrength * mr.a;
   float sideK = mix(0.45, 1.0, sstep(0.08, 0.3, abs(gl_FragCoord.x / uRes.x - 0.5)));
   vec3 refl = mr.rgb * mix(vec3(1.0), vec3(0.5, 0.66, 0.92), WREEF * sideK);
@@ -613,6 +639,7 @@ export default {
   id: 'island',
   camera: { pos: [0, 2.35, 0], target: [0, 2.35 + Math.tan(THREE.MathUtils.degToRad(1)) * 100, -100], fov: 50, near: 0.3, far: 25000 },
   nearness: [1.5, 30],
+  post: { ao: { radius: 0.5, grow: 0.02, strength: 1, sun: 0.6, far: 200 }, bloom: { strength: 0.25, threshold: 1.0, knee: 0.4, veil: 0.02 } },
 
   build(k) {
     const r = k.rng(SEED);
@@ -630,21 +657,24 @@ export default {
 
     // --- sky and light ------------------------------------------------------------------------
     const skyO = {
-      zenith: shows(0x3479cc), horizon: shows(0xbfdff0), ground: lin(0x94c2b4, 0.95),
+      zenith: shows(0x1f63bd), horizon: shows(0xb4daf0), ground: lin(0x94c2b4, 0.95),
       zenithNight: shows(0x262a5c, 0.25), horizonNight: shows(0xd27c66, 0.25), groundNight: lin(0x3a3858, 0.7),
       sunDir: SUN_DAY.toArray(), sunColor: 0xfff0d8, sunIntensity: 0.5, disc: 0, haze: 0.34,
       cloud: { coverage: 0.42, scale: 0.0016, height: 1600, wind: 1.5,
         lit: shows(0xfbfcff), shade: shows(0xb4c4d8), litNight: shows(0xf2b296, 0.25), shadeNight: shows(0x6a5274, 0.25) },
       fragmentHead: SKY_HEAD, fragment: SKY_FRAG
     };
-    const sky = K.sky(k, skyO);
     const D = THREE.MathUtils.degToRad;
-    // trade cumulus: azimuth, base elevation, half-width, height (radians); seed, lean, -, brightness
+    // trade cumulus: azimuth, base elevation, half-width, height (degrees);
+    // seed, lean, -, brightness
     const cum = [
-      [-27, 0.35, 6.5, 4.2, 0.95], [-36.5, 0.25, 3.5, 2.6, 0.9], [-19.5, 17.5, 4, 4.5, 0.92],
-      [26.5, 0.3, 4.8, 3.0, 0.9], [36, 0.2, 4.2, 2.2, 0.88], [19.5, 20, 4.2, 5, 0.95], [33, 21, 5, 4.5, 0.9]
+      [-27, 0.35, 8.5, 6.2, 0.95], [-38, 0.25, 5.5, 4.6, 0.9], [-16.5, 15.5, 6.2, 5.0, 1.0],
+      [26.5, 0.3, 7.2, 6.4, 0.95], [37, 0.2, 5.6, 4.4, 0.9], [15.5, 16.5, 6.0, 5.2, 1.0], [-6, 0.2, 5.0, 2.2, 0.86]
     ];
-    Object.assign(sky.mesh.material.uniforms, {
+    const cu = cumulusAtlas(k, { sun: SUN_DAY, sunN: LIGHT_SET, clouds: cum.map((c, i) => ({ seed: i * 3.7 + 0.5, aspect: c[2] / c[3], az: D(c[0]) })) });
+    skyO.fragmentHead = cu.glsl + SKY_HEAD;
+    const sky = K.sky(k, skyO);
+    Object.assign(sky.mesh.material.uniforms, cu.uniforms, {
       uMidN: { value: shows(0x9a4c74, 0.25) },
       uCumA: { value: cum.map((c) => new THREE.Vector4(D(c[0]), D(c[1]), D(c[2]), D(c[3]))) },
       uCumB: { value: cum.map((c, i) => new THREE.Vector4(i * 3.7 + 0.5, r.range(-1, 1), 0, c[4])) },
@@ -799,7 +829,7 @@ export default {
       h += 260 * (nz.ridged(x / 700, z / 700, 6) - 0.45) * Math.min(1, h / 250);
       return h - 30;
     };
-    const jungle = new THREE.Color(0x2f5a2e), jungle2 = new THREE.Color(0x3f6a34), basalt = new THREE.Color(0x5b5a55);
+    const jungle = new THREE.Color(0x2c5f2c), jungle2 = new THREE.Color(0x4f7a34), basalt = new THREE.Color(0x5b5a55);
     const volc = K.heightfield({ x0: VOLC.x - 5200, x1: VOLC.x + 4200, z0: VOLC.z - 3500, z1: VOLC.z + 3200, nx: 120, nz: 80, height: volcH,
       color: (x, z, y, n) => {
         const c = jungle.clone().lerp(jungle2, nz(x / 300, z / 300)).lerp(basalt, sstep(0.72, 0.5, n.y) * 0.9 + sstep(900, 1150, y) * 0.3);
@@ -835,8 +865,9 @@ export default {
     const water = new THREE.Mesh(seaGeo(), null);
     water.receiveShadow = true;
     const waterU = {
-      uWShallow: { value: lin(0x9ee6cf, 0.55) }, uWLagoon: { value: lin(0x10b4a0, 0.5) }, uWDeep: { value: lin(0x1d5f8c, 0.3) },
-      uWCoral: { value: lin(0x4a5a3a, 0.2) },
+      uWSand: { value: lin(0xf0dcb4, 0.36) }, uWAbsorb: { value: new THREE.Color().setRGB(0.62, 0.05, 0.075) },
+      uWLagoon: { value: lin(0x00a6b4, 0.42) }, uWDeep: { value: lin(0x0a3f86, 0.26) },
+      uWCoral: { value: lin(0x2c4a44, 0.12) },
       uSpit: { value: new THREE.Vector4(...SPIT) },
       uFoamLit: { value: new THREE.Color(1, 1, 1) }, uGlint: { value: new THREE.Color(0, 0, 0) }, uGlintDir: { value: GLINT_DAY.clone() }
     };
@@ -844,7 +875,9 @@ export default {
       key: 'isl', normal: new THREE.Vector3(0, 1, 0), ripple: 1, rippleScale: 0.35, rippleSpeed: 0.07, rippleDistort: 0.0035, blur: 1.2, strength: 1,
       material: { color: 0xffffff, roughness: 0.05, metalness: 0, receiver: 0.12 },
       uniforms: waterU, fragmentHead: WATER_HEAD, reflect: WATER_REFLECT,
-      fragment: { color_fragment: WATER_COLOR, normal_fragment_maps: WATER_NORMAL, opaque_fragment: WATER_AFTER }
+      fragment: { color_fragment: WATER_COLOR, normal_fragment_maps: WATER_NORMAL,
+        // the sun's own mirror image is glitter()'s: a smooth lobe of it was one white blot
+        lights_fragment_end: 'reflectedLight.directSpecular *= 0.1;', opaque_fragment: WATER_AFTER }
     });
     k.scene.add(water);
     st.waterU = waterU;
@@ -883,7 +916,7 @@ export default {
     k.scene.environmentIntensity = (0.34 + 0.45 * (1 - key)) * (1 - n) + 0.2 * n;
     // fog = the horizon, so the sea meets the sky without a line
     const hz = new THREE.Color().copy(st.sky.uniforms.uHorizon.value).lerp(st.sky.uniforms.uHorizonN.value, n);
-    k.fog({ density: 7.5e-5, falloff: 1 / 1100, base: 0, max: 1, color: hz,
+    k.fog({ density: 4.6e-5, falloff: 1 / 1100, base: 0, max: 1, color: hz,
       sun: st.sky.uniforms.uSkySunCol.value.clone().multiplyScalar(0.3), sunDir: st.skyDir });
     // lamps
     const on = sstep(0.35, 0.9, n);

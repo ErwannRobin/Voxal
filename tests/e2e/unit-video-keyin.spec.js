@@ -950,6 +950,10 @@ test.describe('through VP8', () => {
   test('the edge band, scored on colour against the sender\'s composite', async ({ page }) => {
     test.setTimeout(180_000);
     const seen = await page.evaluate(async () => {
+      // The scene's own grain and vignette are laid on purpose, and grow with
+      // how bright a scene is at its edges: with them on, "outside" scored the
+      // office's window and not the keying.
+      window.__voxalSceneFilmOff = true;
       const W = 640, H = 360, PICK = [20, 30, 40];
       const p = await window.__receiver(W, H);
       const person = window.__person(W, H, 45, { keep: PICK });
@@ -1004,7 +1008,7 @@ test.describe('through VP8', () => {
     // a measurement of the formula, which the bound above already is.
     expect(seen.vp8.bandP95).toBeLessThanOrEqual(38);
     expect(seen.vp8.insideP99).toBeLessThanOrEqual(40);
-    expect(seen.vp8.outsideP99).toBeLessThanOrEqual(16);
+    expect(seen.vp8.outsideP99).toBeLessThanOrEqual(4);
   });
 
   test('the markers survive a starved encoder at 320x180 and 160x90', async ({ page }) => {

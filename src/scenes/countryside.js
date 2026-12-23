@@ -17,10 +17,10 @@
 // on the left). Metres; the valley floor is around y = 0, the camera looks down
 // -z, pitched 1 degree down.
 //
-// Layers and what draws them (five programs: sky, world, cards, glow and the
-// shadow map's depth):
+// Layers and what draws them (six programs: sky, world, cards, leaves, glow and
+// the shadow map's depth):
 //   * sky — kit.sky with this file's fragment: a warm gradient, fair-weather
-//     cumulus heaped in the upper corners (analytic, lit from the key side),
+//     cumulus heaped in the upper corners (volumetric, baked once: clouds.js),
 //     and at dusk an orange band low over the key side;
 //   * world — ONE k.std with vertex colours and a code per vertex (aMat):
 //       - terrain: one polar grid round the camera (rings that grow with
@@ -36,8 +36,9 @@
 //       - trees: cypresses as smooth lathed flames (no facets: their normals
 //         come from the surface itself), the umbrella pine's crown and the
 //         olives' as heaps of smooth clumps whose normals lean toward the
-//         crown's, with tufts drawn in the shader and faded by footprint;
+//         crown's: the dark inside of a crown, under the leaves;
 //       - the casale, barn, bales, far farms and hill towns;
+//   * leaves — alpha-cut sprays on those crowns, lit through from behind;
 //   * cards — the long grass, poppies and chamomile in the bottom corners,
 //     stirring a centimetre or so (more when the subject moves). A blade
 //     faces the camera and is never thinner than the redraw's pixel; one that
@@ -50,6 +51,7 @@
 
 import { THREE } from './engine.js';
 import * as K from './kit.js';
+import { cumulusAtlas } from './clouds.js';
 
 const SEED = 0x7c0a1d;
 const EYE = 1.5;
@@ -334,6 +336,40 @@ function clumpGeo(cx, cy, cz, rx, ry, rz, detail, Nn, seed, crownC, crownR, lean
     nr.setXYZ(i, v.x, v.y, v.z);
   }
   return g;
+}
+
+// The cards on one clump of a crown (LEAF_PATCH): `n` of them over the side the
+// eye sees and a little round its edge.
+function leafCards(out, rng, c, r, n, size, rgbA, rgbB, kind, crownC, crownR, lean) {
+  const eye = new THREE.Vector3(0, CAM_Y, 0);
+  const N = new THREE.Vector3(), V = new THREE.Vector3(), w = new THREE.Vector3(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Q = new THREE.Vector3();
+  for (let i = 0, tries = 0; i < n && tries < n * 4; tries++) {
+    const y = rng.range(-1, 1), a = rng() * Math.PI * 2, s = Math.sqrt(1 - y * y);
+    N.set(Math.cos(a) * s, y, Math.sin(a) * s);
+    const P = new THREE.Vector3(c[0] + N.x * r[0], c[1] + N.y * r[1], c[2] + N.z * r[2]);
+    V.copy(eye).sub(P).normalize();
+    if (N.dot(V) < -0.25) continue;
+    i++;
+    P.addScaledVector(V, size * 0.35);
+    w.set((P.x - crownC[0]) / sq(crownR[0]), (P.y - crownC[1]) / sq(crownR[1]), (P.z - crownC[2]) / sq(crownR[2])).normalize();
+    N.multiplyScalar(1 - lean).addScaledVector(w, lean);
+    N.x += rng.range(-0.35, 0.35); N.y += rng.range(-0.25, 0.35); N.z += rng.range(-0.35, 0.35);
+    N.normalize();
+    const roll = rng.range(-1, 1) * (kind ? 1.6 : 3.14), hs = size * rng.range(0.36, 0.62);
+    X.set(0, 1, 0).cross(V).normalize(); Y.crossVectors(V, X);
+    const cx = X.clone().multiplyScalar(Math.cos(roll)).addScaledVector(Y, Math.sin(roll)), cy = Y.clone().multiplyScalar(Math.cos(roll)).addScaledVector(X, -Math.sin(roll));
+    // darker underneath and within, lighter on the crown's outside
+    const top = sstep(-1.0, 0.9, (P.y - crownC[1]) / crownR[1]);
+    const k = rng.range(0.72, 1.22) * (0.5 + 0.5 * top);
+    const sd = rng(), rgb = mixA(rgbA, rgbB, rng());
+    const base = out.P.length / 3;
+    for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      Q.copy(P).addScaledVector(cx, u * hs).addScaledVector(cy, v * hs);
+      out.P.push(Q.x, Q.y, Q.z); out.N.push(N.x, N.y, N.z);
+      out.C.push(rgb[0] * k, rgb[1] * k, rgb[2] * k); out.A.push(u, v, kind, sd);
+    }
+    out.I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
 }
 
 // A tapered, bent tube from a to b (limbs, trunks), smooth.
@@ -720,6 +756,60 @@ uniform vec3 uGroundCol;
   }
 };
 
+// The crowns' leaves: small cards standing on the clumps of a tree's crown,
+// each a burst of pine needles or a spray of olive leaves cut out in the
+// shader, so a crown ends in foliage and not in the edge of a lump. They face
+// the eye (it only turns, never moves) but are lit as the crown they are on.
+const LEAF_PATCH = {
+  key: 'ctrLeaf',
+  vertexHead: 'attribute vec4 aLeaf;\nvarying vec4 vLeaf;\nvarying vec3 vNrmW;\n',
+  vertex: { begin_vertex: 'vLeaf = aLeaf;\nvNrmW = normalize(objectNormal);' },
+  fragmentHead: `
+varying vec4 vLeaf;
+varying vec3 vNrmW;
+uniform vec3 uSunCol;
+float leafA(vec2 q, float kind, float seed) {
+  float r = length(q);
+  float px = max(fwidth(q.x) + fwidth(q.y), 1e-4);
+  if (kind < 0.5) {
+    // needles, in tufts of different lengths
+    float a = atan(q.y, q.x);
+    float n = 0.5 + 0.5 * cos(a * 6.0 + seed * 6.28 + 1.4 * sin(a * 2.0 + seed * 20.0));
+    float m = 0.75 + 0.25 * sin(a * 3.0 + seed * 40.0);
+    float edge = mix(0.58 + 0.38 * n * m, 0.74, sstep(0.14, 0.4, px));
+    return 1.0 - smoothstep(edge - 0.10, edge + 0.10, r);
+  }
+  // a spray: narrow leaves in pairs off a stem that runs up the card
+  float A = 0.0;
+  for (int i = 0; i < 7; i++) {
+    float fi = float(i), sd = i % 2 == 0 ? 1.0 : -1.0;
+    float h = hash12(vec2(fi, seed * 91.0));
+    vec2 c = vec2(sd * (0.30 + 0.10 * h), -0.72 + 0.23 * fi);
+    float an = sd * (0.75 + 0.5 * h);
+    vec2 d = q - c;
+    d = vec2(d.x * cos(an) - d.y * sin(an), d.x * sin(an) + d.y * cos(an));
+    A = max(A, 1.0 - smoothstep(0.75, 1.25, length(d / vec2(0.17 + px * 0.2, 0.44))));
+  }
+  return mix(A, 1.0 - smoothstep(0.5, 0.8, r), sstep(0.4, 0.9, px));
+}
+`,
+  fragment: {
+    color_fragment: `
+diffuseColor.a = leafA(vLeaf.xy, vLeaf.z, vLeaf.w);
+diffuseColor.rgb *= 0.62 + 0.5 * sstep(0.1, 0.9, length(vLeaf.xy)) + 0.16 * vLeaf.y;
+`
+  },
+  fragmentBefore: {
+    opaque_fragment: `{
+  float NdL = dot(normalize(vNrmW), uSunDir);
+  float wrap = max((NdL + 0.6) / 1.6, 0.0) - max(NdL, 0.0);
+  vec3 V = normalize(vWorld - cameraPosition);
+  float through = pow(max(dot(V, uSunDir), 0.0), 3.0);
+  outgoingLight += diffuseColor.rgb * uSunCol * (wrap * 0.42 + through * 0.5);
+}`
+  }
+};
+
 const GLOW_DECL = `
 uniform vec3 uWarm; uniform vec3 uTown; uniform vec3 uFire;
 uniform vec2 uOn;          // lights, fireflies
@@ -772,37 +862,14 @@ vec3 ctrGrad(vec3 dir) {
   c += uSkySunCol * (pow(s, 6.0) * 0.3 + pow(s, 60.0) * 0.8);
   return c;
 }
-// One cumulus in its own frame (x across in half-widths, y up in heights):
-// a heap of turrets on a flat base (their tops joined smoothly), lit from the
-// key side: brighter where the cloud thins toward the light.
-float smaxf(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return max(a, b) + h * h * k * 0.25; }
-float cuTop(float x, vec4 B) {
-  float top = 0.0;
-  for (int j = 0; j < 5; j++) {
-    float fj = float(j);
-    float cx = -0.8 + 0.4 * fj + 0.16 * (hash11(B.x * 3.1 + fj) - 0.5);
-    float w = 0.3 + 0.16 * hash11(B.x * 1.7 + fj * 2.3);
-    float hh = (0.45 + 0.55 * hash11(B.x * 2.3 + fj * 5.1)) * (1.0 - 0.6 * abs(cx)) * (1.0 + B.y * cx * 0.4);
-    float u = (x - cx) / w;
-    top = smaxf(top, hh * sqrt(max(1.0 - u * u, 0.0)), 0.14);
-  }
-  return top * sstep(1.32, 1.02, abs(x));
-}
-vec4 cumulus(vec2 l, vec4 A, vec4 B, float pxA) {
-  float fq = pxA * 5.0 / A.z + pxA * 5.0 / A.w;
-  int oct = fq > 0.5 ? 2 : fq > 0.15 ? 3 : 4;
-  vec2 o = vec2(0.07, 0.055);
-  float n = fbm2(l * vec2(5.0, 6.0) + B.x * 7.0, oct);
-  float n2 = fbm2((l + o) * vec2(5.0, 6.0) + B.x * 7.0, oct);
-  float f = cuTop(l.x, B) - l.y + 0.3 * (n - 0.5);
-  float f2 = cuTop(l.x + o.x, B) - (l.y + o.y) + 0.3 * (n2 - 0.5);
-  float base = smoothstep(-0.02, 0.06, l.y + 0.06 * (n - 0.5));
-  float den = smoothstep(-0.03, 0.06 + fq * 0.5, f) * base;
-  float lit = clamp(0.4 + 3.2 * (f - f2), 0.0, 1.0);
-  lit *= 0.55 + 0.45 * sstep(0.0, 0.3, l.y);
-  float rim = (1.0 - smoothstep(0.0, 0.1, f)) * B.w;
+// One cumulus, read from the baked atlas (clouds.js): the low sun on it, the
+// sky on it, and what the afterglow still lights in the evening.
+vec4 cumulus(int i, vec2 l, vec4 B, float px) {
+  vec4 s = cumulusAt(i, l, px);
+  float sun = mix(s.r, s.b, uNight);
   vec3 lc = mix(uCuLit, uCuLitN, uNight), sc = mix(uCuShade, uCuShadeN, uNight);
-  return vec4((mix(sc, lc, lit) + lc * rim * 0.5) * B.z, den);
+  vec3 c = sc * (0.45 + 0.55 * s.g) + max(lc - sc * 0.6, vec3(0.0)) * sun * 1.15;
+  return vec4(c * B.z, s.a);
 }
 `;
 const SKY_FRAG = `
@@ -820,8 +887,8 @@ const SKY_FRAG = `
     vec4 A = uCuA[i];
     float a0 = A.x + 0.006 * sin(uTime * 0.03 + float(i) * 1.9);
     vec2 l = vec2((az - a0) / A.z, (el - A.y) / A.w);
-    if (l.y < -0.08 || l.y > 1.3 || abs(l.x) > 1.45) continue;
-    vec4 cu = cumulus(l, A, uCuB[i], pxA);
+    if (l.y < -0.16 || l.y > 1.2 || abs(l.x) > 1.3) continue;
+    vec4 cu = cumulus(i, l, uCuB[i], pxA / A.w);
     // low clouds are seen through the haze
     vec3 cc = mix(cu.rgb, mix(uHorizon, uHorizonN, uNight), 0.5 * (1.0 - sstep(0.0, 0.14, el)));
     c = mix(c, cc, cu.a);
@@ -835,6 +902,8 @@ export default {
   id: 'countryside',
   camera: { pos: [0, CAM_Y, 0], target: [0, CAM_Y - Math.tan(PITCH) * 1000, -1000], fov: 50, near: 0.8, far: 30000 },
   nearness: [3, 30],
+  // no `ao`: over thin grass it could hardly be seen and cost 40 kb/s of 254
+  post: { bloom: { strength: 0.25, threshold: 1.0, knee: 0.4, veil: 0.02 } },
 
   build(k) {
     const st = {};
@@ -843,25 +912,28 @@ export default {
 
     // --- sky and light ------------------------------------------------------------------------
     const skyO = {
-      zenith: shows(0x6f9fd6), horizon: shows(0xebdcc3), ground: lin(0x8a7a52, 0.5),
+      zenith: shows(0x4a86cc), horizon: shows(0xf8dca2), ground: lin(0x8a7a52, 0.5),
       zenithNight: shows(0x6a6aa8, 0.25), horizonNight: shows(0xe8a25c, 0.25), groundNight: lin(0x3a3048, 0.6),
       sunDir: SUN.toArray(), sunColor: 0xffd9a0, sunIntensity: 0.5, disc: 0, haze: 0.5,
       fragmentHead: SKY_HEAD, fragment: SKY_FRAG
     };
-    const sky = K.sky(k, skyO);
     const D = (deg) => deg * D2R;
     // azimuth, base elevation, half-width, height (degrees); brightness
     const cum = [
-      [-25, 17.5, 8.5, 6.5, 0.97], [-35, 23.5, 5.5, 4.0, 0.95], [27, 13.0, 10.5, 9.5, 1.0],
-      [37, 22.5, 6.5, 5.5, 0.96], [-36, 2.6, 6.0, 2.6, 0.92], [33, 2.8, 7.0, 3.0, 0.92], [16, 30, 6, 5, 0.97], [-19, 36, 7, 5.5, 0.97]
+      [-26, 14.5, 9.5, 7.5, 0.97], [-38, 24, 6.5, 5.0, 0.95], [24, 12.0, 11.5, 9.5, 1.0],
+      [38, 20.5, 7.5, 6.5, 0.98], [-33, 2.2, 9.0, 4.6, 0.92], [34, 2.4, 9.0, 5.0, 0.94], [7, 21, 7, 3.6, 0.97], [-9, 2.0, 8, 2.6, 0.9]
     ];
-    Object.assign(sky.mesh.material.uniforms, {
+    const cu = cumulusAtlas(k, { seed: 0x77a1, sun: SUN, sunN: new THREE.Vector3(0.9, 0.05, -0.42).normalize(),
+      clouds: cum.map((c, i) => ({ seed: i * 2.9 + 1.5, aspect: c[2] / c[3], az: D(c[0]) })) });
+    skyO.fragmentHead = cu.glsl + SKY_HEAD;
+    const sky = K.sky(k, skyO);
+    Object.assign(sky.mesh.material.uniforms, cu.uniforms, {
       uDusk: { value: new THREE.Color(0, 0, 0) },
       uMidN: { value: shows(0xc48a8a, 0.25) },
-      uMid: { value: shows(0xb9d0e6) },
+      uMid: { value: shows(0xb2d4e8) },
       uCuA: { value: cum.map((c) => new THREE.Vector4(D(c[0]), D(c[1]), D(c[2]), D(c[3]))) },
       uCuB: { value: cum.map((c, i) => new THREE.Vector4(i * 3.7 + 0.5, rng.range(-1, 1), c[4], sstep(-20, 40, c[0]) * 0.8)) },
-      uCuLit: { value: shows(0xf5e9d6) }, uCuShade: { value: shows(0x98a2b8) },
+      uCuLit: { value: shows(0xfff2d2) }, uCuShade: { value: shows(0x93a4c0) },
       uCuLitN: { value: shows(0xeaa688, 0.25) }, uCuShadeN: { value: shows(0x7c6a92, 0.25) }
     });
     st.sky = sky;
@@ -969,6 +1041,8 @@ export default {
       cypressAt(far, x + rng.range(5, 9), z + rng.range(-4, 4), rng.range(12, 17), 0.1);
     }
 
+    const leaf = { P: [], N: [], C: [], A: [], I: [] };
+    const LK = Math.max(0.5, k.quality.particles);
     // the umbrella pine: a leaning trunk forking under a broad flat crown
     rng = k.rng(SEED + 3);
     {
@@ -991,11 +1065,13 @@ export default {
           const x = cc[0] + Math.cos(a) * q * cr[0], z = cc[2] + Math.sin(a) * q * cr[2];
           const y = cc[1] + 0.85 * (1 - q * q) * cr[1] - 0.6 - 0.5 * sstep(0.7, 0.95, q) + rng.range(-0.3, 0.3);
           const s2 = sz * rng.range(0.88, 1.12);
-          clumps.push(clumpGeo(x, y, z, s2, s2 * rng.range(0.42, 0.52), s2 * rng.range(0.9, 1.1), 5, W.N2, rng() * 40, cc, cr, 0.42, 0.34));
+          const ry = s2 * rng.range(0.42, 0.52), rz = s2 * rng.range(0.9, 1.1);
+          clumps.push(clumpGeo(x, y, z, s2 * 0.9, ry * 0.9, rz * 0.9, 3, W.N2, rng() * 40, cc, cr, 0.42, 0.34));
+          leafCards(leaf, rng, [x, y, z], [s2, ry, rz], Math.round(120 * LK), 0.95, linA(0x4c6a34, 1.0), linA(0x6a7f40, 1.0), 0, cc, cr, 0.45);
         }
       }
       for (const g of clumps) {
-        near.push(foliage(g, PINEC, 0.42, (P) => sstep(-1.8, 1.0, P[1] - cc[1]) * 0.8 + 0.2 * sstep(0.4, 0.95, Math.hypot((P[0] - cc[0]) / cr[0], (P[2] - cc[2]) / cr[2]))));
+        near.push(foliage(g, mulA(PINEC, 0.5), 0.42, (P) => sstep(-1.8, 1.0, P[1] - cc[1]) * 0.8 + 0.2 * sstep(0.4, 0.95, Math.hypot((P[0] - cc[0]) / cr[0], (P[2] - cc[2]) / cr[2]))));
       }
     }
     // three olives on the knoll's flank: a short twisted trunk, three or four
@@ -1017,8 +1093,9 @@ export default {
           const x = mc[0] + Math.cos(b) * q * mr, z = mc[2] + Math.sin(b) * q * mr;
           const y = mc[1] + rng.range(-0.35, 0.45) * mr * (1 - 0.5 * q);
           const s2 = rng.range(0.38, 0.6) * sc;
-          const g = clumpGeo(x, y, z, s2, s2 * 0.72, s2, 3, W.N3, rng() * 40, mc, [mr, mr * 0.7, mr], 0.5, 0.45);
-          near.push(foliage(g, OLV, 0.16, (P) => 0.35 + 0.65 * sstep(0.2, 0.95, Math.hypot((P[0] - mc[0]) / mr, (P[1] - mc[1]) / (mr * 0.7), (P[2] - mc[2]) / mr)), 0.25));
+          const g = clumpGeo(x, y, z, s2 * 0.8, s2 * 0.58, s2 * 0.8, 2, W.N3, rng() * 40, mc, [mr, mr * 0.7, mr], 0.5, 0.45);
+          leafCards(leaf, rng, [x, y, z], [s2 * 1.1, s2 * 0.85, s2 * 1.1], Math.round(34 * LK), 0.5 * sc, linA(0x72804f, 0.66), linA(0x9aa584, 0.74), 1, mc, [mr * 1.1, mr * 0.8, mr * 1.1], 0.5);
+          near.push(foliage(g, mulA(OLV, 0.42), 0.16, (P) => 0.35 + 0.65 * sstep(0.2, 0.95, Math.hypot((P[0] - mc[0]) / mr, (P[1] - mc[1]) / (mr * 0.7), (P[2] - mc[2]) / mr)), 0.25));
         }
       }
     }
@@ -1118,6 +1195,18 @@ export default {
     const nearMesh = new THREE.Mesh(K.merge(near), worldMat);
     nearMesh.castShadow = true; nearMesh.receiveShadow = true;
     k.scene.add(nearMesh);
+    {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(leaf.P, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(leaf.N, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(leaf.C, 3));
+      g.setAttribute('aLeaf', new THREE.Float32BufferAttribute(leaf.A, 4));
+      g.setIndex(leaf.I);
+      g.computeBoundingSphere();
+      const m = new THREE.Mesh(g, k.std({ vertexColors: true, roughness: 0.85, metalness: 0, alphaTest: 0.5, alphaToCoverage: k.quality.samples > 0, receiver: 0.4,
+        patch: Object.assign({}, LEAF_PATCH, { uniforms: { uSunCol: worldU.uSunCol } }) }));
+      k.scene.add(m);
+    }
     const farMesh = new THREE.Mesh(K.merge(far), worldMat);
     farMesh.receiveShadow = true;
     k.scene.add(farMesh);
@@ -1179,17 +1268,16 @@ export default {
       // A blade is its centre line (position) and a half-width per vertex
       // (aCard.w, signed by side): the vertex shader turns it to face the
       // camera and never lets it be thinner than the redraw's pixel.
-      const blade = (bx, by, bz, h, w, lean, dirA, ph, col) => {
+      const blade = (bx, by, bz, h, w, lean, dirA, ph, col, segs = 3, nh = 0.3) => {
         const dx = Math.cos(dirA), dz = Math.sin(dirA);
         const pts = [];
-        const segs = 3;
         for (let s = 0; s <= segs; s++) {
           const t = s / segs;
           const off = lean * t * t * h;
           const ww = w * (1 - 0.72 * Math.pow(t, 1.3)) * 0.5;
           pts.push([[bx + dx * off, by + h * t * (1 - 0.18 * lean * t), bz + dz * off], ww, t, h * t]);
         }
-        const nrm = [dx * 0.3, 0.85, dz * 0.3];
+        const nrm = [dx * nh, 0.85, dz * nh];
         for (let s = 0; s < segs; s++) {
           const [a, wa, t0, h0] = pts[s], [b, wb, t1, h1] = pts[s + 1];
           const c0 = mixA(col, GT, t0 * 0.55), c1 = mixA(col, GT, t1 * 0.55);
@@ -1212,14 +1300,28 @@ export default {
       }
       // poppy heads: shallow red cups; chamomile: white discs with a yellow eye
       const cup = (x, y, z, rad, col, ph) => {
-        const g = new THREE.CylinderGeometry(rad, rad * 0.5, rad * 0.85, 10, 1, true);
-        g.translate(x, y, z);
-        const p = g.toNonIndexed();
-        const pp = p.getAttribute('position');
-        for (let i = 0; i < pp.count; i++) {
-          const ox = pp.getX(i) - x, oz = pp.getZ(i) - z, l = Math.hypot(ox, oz) || 1;
-          push([pp.getX(i), pp.getY(i), pp.getZ(i)], [ox / l * 0.55, 0.75, oz / l * 0.55], col, [1, y - W.H(x, z), ph, 0]);
+        // four crumpled petals, two inside two, round a dark heart
+        const tx = rng.range(-0.45, 0.45), tz = rng.range(-0.1, 0.6), hh = y - W.H(x, z), a0 = rng() * 6.28;
+        const dark = mulA(col, 0.12);
+        for (let q = 0; q < 4; q++) {
+          const am = a0 + q * Math.PI / 2, open = (q % 2 ? 1.0 : 0.82) * rad, wd = 0.95;
+          const at = (u, v) => {
+            const an = am + (u - 0.5) * 2 * wd, crimp = 1 + 0.10 * Math.sin(u * 17 + q * 3 + ph * 5) * v;
+            const rr = open * 1.25 * Math.sin(v * 1.45) * crimp * (1 - 0.18 * sq(2 * u - 1) * v), up = rad * (0.95 * v * v + 0.06 * Math.sin(u * 12 + q)) * (q % 2 ? 0.8 : 1);
+            const px = Math.cos(an) * rr, pz = Math.sin(an) * rr;
+            return [x + px + up * tx, y + up - px * tx - pz * tz, z + pz + up * tz];
+          };
+          const nU = 4, nV = 3;
+          const nrm = (u) => { const an = am + (u - 0.5) * 2 * wd; return [Math.cos(an) * 0.5 + tx, 0.75, Math.sin(an) * 0.5 + tz]; };
+          const cc = (v) => mixA(dark, col, sstep(0.12, 0.45, v));
+          for (let i = 0; i < nU; i++) for (let j = 0; j < nV; j++) {
+            const u0 = i / nU, u1 = (i + 1) / nU, v0 = j / nV, v1 = (j + 1) / nV;
+            const quad = [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]];
+            for (const [u, v] of quad) push(at(u, v), nrm(u), cc(v), [1, hh, ph, 0]);
+          }
         }
+        // its stem
+        blade(x, W.H(x, z) - 0.02, z, hh + 0.02, 0.007, 0, 0, ph, mulA(GR, 0.72));
       };
       const disc = (x, y, z, rad, col, eye, ph) => {
         for (let s = 0; s < 6; s++) {
@@ -1231,11 +1333,12 @@ export default {
         }
       };
       const POP = linA(0xd2332a, 0.75), CHA = linA(0xf2efe2, 0.8), EYEC = linA(0xe8c23a, 0.7);
-      for (let i = 0; i < 46; i++) {
+      const nP = Math.round(150 * Math.max(0.5, k.quality.particles));
+      for (let i = 0; i < nP; i++) {
         const side = i % 2 ? 1 : -1;
-        const th = side * rng.range(0.38, 0.8), r = 2.6 + 7 * Math.pow(rng(), 1.4);
+        const th = side * rng.range(0.3, 0.82), r = 2.5 + 15 * Math.pow(rng(), 1.7);
         const x = r * Math.sin(th), z = -r * Math.cos(th);
-        cup(x, W.H(x, z) + rng.range(0.3, 0.58), z, rng.range(0.032, 0.045), mulA(POP, rng.range(0.85, 1.1)), rng() * 6.28);
+        cup(x, W.H(x, z) + rng.range(0.28, 0.56), z, rng.range(0.034, 0.05), mulA(POP, rng.range(0.85, 1.15)), rng() * 6.28);
       }
       for (let i = 0; i < 34; i++) {
         const side = i % 2 ? 1 : -1;
@@ -1284,7 +1387,7 @@ export default {
     U.uDusk.value.copy(D.dusk).sub(U.uHorizonN.value).multiplyScalar(n * 0.6);
     // aerial perspective: the warm haze, lavender at dusk
     const fc = D.fog.clone().lerp(D.fogN, n);
-    k.fog({ density: 1.35e-4, falloff: 1 / 900, base: 0, max: 0.88, color: fc, sun: new THREE.Color(0.55, 0.36, 0.14).multiplyScalar(1 - n), sunDir: SUN });
+    k.fog({ density: 5.2e-4, falloff: 1 / 95, base: 0, max: 0.9, color: fc, sun: new THREE.Color(1.3, 0.74, 0.26).multiplyScalar(1 - n), sunDir: SUN });
     st.worldU.uCloudSh.value.z = 0.45 * (1 - n);
     st.cardU.uSway.value.set(0.008 + 0.03 * look.motion, look.motion * 0.02, 0.5);
     st.glowU.uOn.value.set(sstep(0.3, 0.85, n), sstep(0.6, 0.95, n));

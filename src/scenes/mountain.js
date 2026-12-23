@@ -1,7 +1,7 @@
-// mountain.js — "Mountain": a Dolomites lake at 07:30, late September.
+// mountain.js — "Mountain": a Dolomites lake at first sun, late September.
 //
-// From a shingle shore, the eye 1.6 m above a glassy emerald lake: pale
-// limestone spires in a V — a low hazy col behind the head, the big summits at
+// From a shingle shore, the eye 1.6 m above a glassy emerald lake: limestone
+// spires turned gold by a sun just up, in a V — a low hazy col behind the head, the big summits at
 // the sides and in the upper corners — golden larches among dark spruce, a
 // weathered boathouse on stilts with its jetty and two rowboats, pale boulders
 // in the clear shallows, and a band of mist lying on the far water. In a dark
@@ -13,10 +13,10 @@
 // on the left). Metres, the lake's surface is y = 0, the camera looks down -z
 // with its pitch at 0.03 rad (the mirror test reads the horizon there).
 //
-// Layers and what draws them (five programs: sky, world, world instanced,
-// water, glow; no shadow map — everything here is far, its light is baked):
+// Layers and what draws them (six programs: sky, world, world instanced,
+// boughs, water, glow; no shadow map — everything here is far, its light is baked):
 //   * sky — kit.sky with this file's fragment: the morning gradient, a warm
-//     band over the key side at dusk, altocumulus kept to the upper corners,
+//     band over the key side at dusk, cirrus combed by the wind and lit rose,
 //     and the mist band's own share of the low sky;
 //   * terrain — ONE polar grid round the camera (azimuth -1.05..1.05 rad, rings
 //     that grow with distance: a few cm at the shore, ~35 m on the summits), so
@@ -29,8 +29,9 @@
 //     snow in a few couloirs and the hollows' shade. In the shader (footprint-
 //     filtered): strata, black water streaks, shingle, planks, underwater tint,
 //     alpenglow, mist. Boulders, the drift log and the boathouse share it;
-//   * trees — stacked-cone spruces and larches (instanced), the far forest as
-//     camera-facing three-tier impostors, all one material;
+//   * trees — spruces and larches (instanced): boughs with alpha-cut twigs up to
+//     250 m, stacked cones past that, the far forest as camera-facing
+//     three-tier impostors;
 //   * water — a transparent mirror over the real lake bed: planar reflection,
 //     depth-tinted emerald body, cat's-paws only in the side thirds;
 //   * glow — the boathouse windows and the hut's light at night.
@@ -43,9 +44,11 @@ const EYE = 1.6;
 const PITCH = 0.03;
 const TH = 1.05;                         // azimuths the terrain covers: -TH..TH
 
-// The sun at 07:30: 18 degrees up, 120 degrees round from the view toward the
-// key side — behind the right shoulder: summits front-lit, no disc in view.
-const SUN = new THREE.Vector3(Math.sin(2.094) * Math.cos(0.314), Math.sin(0.314), -Math.cos(2.094) * Math.cos(0.314));
+// The sun just after it is up: 11 degrees high, 112 degrees round from the view
+// toward the key side — across the picture from the right, a little from behind,
+// so every buttress has a lit side and a shaded one. No disc in view.
+const SUN_AZ = 1.95, SUN_EL = 0.2;
+const SUN = new THREE.Vector3(Math.sin(SUN_AZ) * Math.cos(SUN_EL), Math.sin(SUN_EL), -Math.cos(SUN_AZ) * Math.cos(SUN_EL));
 // The alpenglow at dusk comes from the same side, the sun just under the horizon.
 const GLOW_DIR = new THREE.Vector3(SUN.x, 0.05, SUN.z).normalize();
 
@@ -222,7 +225,11 @@ function ringRadii() {
 }
 
 function terrainGeo(W) {
-  const rings = ringRadii(), nth = 330, NJ = nth + 1, NI = rings.length;
+  // Columns stand closer together where the picture is than at the far sides,
+  // which only a turned phone sees: u in -1..1 -> azimuth TH (0.7 u + 0.3 u^3).
+  const rings = ringRadii(), nth = 460, NJ = nth + 1, NI = rings.length;
+  const thAt = (j) => { const u = 2 * j / nth - 1; return TH * (0.7 * u + 0.3 * u * u * u); };
+  const colAt = (th) => { const v = th / TH; let u = v; for (let q = 0; q < 5; q++) u -= (0.7 * u + 0.3 * u * u * u - v) / (0.7 + 0.9 * u * u); return (u + 1) * 0.5 * nth; };
   const n = NI * NJ;
   const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), mat = new Float32Array(n * 3);
   const zone = new Uint8Array(n), sArr = new Float32Array(n), hm = new Float32Array(n), hl = new Float32Array(n);
@@ -230,7 +237,7 @@ function terrainGeo(W) {
   for (let i = 0; i < NI; i++) {
     const r = rings[i];
     for (let j = 0; j < NJ; j++) {
-      const th = -TH + 2 * TH * j / nth;
+      const th = thAt(j);
       const x = r * Math.sin(th), z = -r * Math.cos(th);
       const y = W.H(x, z);
       const o = i * NJ + j;
@@ -245,7 +252,7 @@ function terrainGeo(W) {
     shingle: linA(0x9d978c, 0.75), bed: linA(0x8f8b7c, 0.7), silt: linA(0x4f584c, 0.6),
     lime: linA(0xdccbb0, 0.44), limeWarm: linA(0xe8c48e, 0.44), limeGrey: linA(0x9c9e9c, 0.32),
     scree: linA(0xa8a399, 0.4), snow: linA(0xf2f4f6, 0.8),
-    forest: linA(0x23402f, 0.5), larch: linA(0xb98a34, 0.45), meadow: linA(0x3e4a2a, 0.36), bank: linA(0x5e5a4e, 0.38)
+    forest: linA(0x23402f, 0.5), larch: linA(0xb98a34, 0.45), meadow: linA(0x6a6a38, 0.62), bank: linA(0x6e675a, 0.5)
   };
   for (let i = 0; i < NI; i++) {
     for (let j = 0; j < NJ; j++) {
@@ -320,11 +327,41 @@ function terrainGeo(W) {
       idx.push(a, b, d, a, d, c);
     }
   }
+  // The shadows the summits lay on each other: from each vertex of the range,
+  // along the light over the grid itself (bilinear), how close it comes to being
+  // stopped. A ray that leaves the grid is free.
+  const shade = new Float32Array(n);
+  {
+    const lr = new Float32Array(NI);
+    for (let i = 0; i < NI; i++) lr[i] = rings[i];
+    const ringAt = (r) => { let lo = 0, hi = NI - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (lr[m] <= r) lo = m; else hi = m; } return lo + (r - lr[lo]) / (lr[hi] - lr[lo]); };
+    const flat = Math.hypot(SUN.x, SUN.z), ux = SUN.x / flat, uz = SUN.z / flat, up = SUN.y / flat;
+    for (let i = 0; i < NI; i++) {
+      if (rings[i] < 900) continue;
+      for (let j = 0; j < NJ; j++) {
+        const o = i * NJ + j;
+        if (hidden[o]) continue;
+        const x = pos[o * 3], y = pos[o * 3 + 1], z = pos[o * 3 + 2];
+        let open = 1;
+        for (let d = 45; d < 2600 && open > 0; d *= 1.22) {
+          const px = x + ux * d, pz = z + uz * d, r = Math.hypot(px, pz), th = Math.atan2(px, -pz);
+          const fj = colAt(th);
+          if (fj < 0 || fj >= nth || r < 900 || r > rings[NI - 1]) break;
+          const fi = Math.min(NI - 2, ringAt(r)), i0 = Math.floor(fi), j0 = Math.floor(fj), a = fi - i0, b = fj - j0;
+          const q = (i0 * NJ + j0) * 3 + 1, w = NJ * 3;
+          const hh = (pos[q] * (1 - b) + pos[q + 3] * b) * (1 - a) + (pos[q + w] * (1 - b) + pos[q + w + 3] * b) * a;
+          open = Math.min(open, 0.5 + (y + 6 + up * d - hh) / (0.05 * d + 10));
+        }
+        shade[o] = 1 - Math.max(0, open);
+      }
+    }
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('aMat', new THREE.BufferAttribute(mat, 3));
+  g.setAttribute('aSun', new THREE.BufferAttribute(shade, 1));
   g.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
   g.computeBoundingSphere();
   return g;
@@ -429,6 +466,64 @@ function coneTree(rng, o) {
   return g;
 }
 
+// A conifer close enough to see its boughs, height 1 (instanced, scaled): a
+// trunk, and whorls of boughs, each a strip folded along its middle that leaves
+// the trunk, sags and lifts its tip. The needles are cut out of the strip in the
+// shader (TREE_PATCH) from aBr: along the bough 0..1, across it -1..1, how many
+// side twigs it carries, a number of its own.
+function boughTree(rng, o) {
+  const P = [], N = [], C = [], B = [];
+  const vert = (p, n, c, b) => { P.push(p[0], p[1], p[2]); N.push(n[0], n[1], n[2]); C.push(c, c, c); B.push(b[0], b[1], b[2], b[3]); };
+  const ts = 6;
+  for (let s = 0; s < ts; s++) {
+    const a = [s, s + 1].map((i) => [Math.cos(i / ts * 6.2832), Math.sin(i / ts * 6.2832)]);
+    const q = (i, y, r) => [[a[i][0] * r, y, a[i][1] * r], [a[i][0], 0, a[i][1]], 0.2, [0, 0, 0, 0]];
+    for (const v of [q(0, -0.05, o.trunk), q(1, 0.97, o.trunk * 0.15), q(1, -0.05, o.trunk), q(0, -0.05, o.trunk), q(0, 0.97, o.trunk * 0.15), q(1, 0.97, o.trunk * 0.15)]) vert(...v);
+  }
+  const segs = o.segs || 3;
+  for (let w = 0; w < o.whorls; w++) {
+    const f = w / (o.whorls - 1);
+    const y0 = o.base + (0.975 - o.base) * Math.pow(f, 0.94);
+    const R = o.width * Math.pow(1 - f, 0.82) * (1 - 0.35 * sstep(0.16, 0, f)) + 0.016;
+    const per = Math.max(4, Math.round(o.per * (0.55 + 0.45 * (1 - f))));
+    const a0 = rng() * 6.2832;
+    for (let b = 0; b < per; b++) {
+      const az = a0 + (b + (rng() - 0.5) * 0.7) / per * 6.2832;
+      const L = R * (1 - o.irreg * rng());
+      const y1 = y0 + (rng() - 0.5) * 0.6 / o.whorls;
+      const dx = Math.cos(az), dz = Math.sin(az), sx = -dz, sz = dx;
+      const sag = o.sag * (1.1 - 0.9 * f) * (0.75 + 0.5 * rng()), lift = o.lift * (0.6 + 0.8 * rng());
+      const half = Math.min(L * o.fan, 0.055 + 0.3 * L), id = rng();
+      const at = (u) => y1 - L * (sag * u - lift * u * u * u);
+      const tone = (u) => (0.3 + 0.7 * u) * (0.68 + 0.32 * f) * (0.85 + 0.3 * id);
+      const row = (u) => {
+        const y = at(u), wd = half * (0.35 + 0.65 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.86)));
+        const slope = -(at(u + 0.05) - y) / (0.05 * L);
+        const up = [dx * slope * 0.7 + dx * 0.35, 1, dz * slope * 0.7 + dz * 0.35];
+        const nl = (k) => { const v = [up[0] + sx * k, up[1], up[2] + sz * k], m = Math.hypot(...v); return v.map((c) => c / m); };
+        const p = (k, drop) => [dx * L * u + sx * wd * k, y - drop, dz * L * u + sz * wd * k];
+        return [
+          [p(-1, wd * 0.55), nl(-0.9), tone(u) * 0.92, [u, -1, o.twigs * L, id]],
+          [p(0, 0), nl(0), tone(u), [u, 0, o.twigs * L, id]],
+          [p(1, wd * 0.55), nl(0.9), tone(u) * 0.92, [u, 1, o.twigs * L, id]]];
+      };
+      let r0 = row(0.03);
+      for (let s = 1; s <= segs; s++) {
+        const r1 = row(s / segs);
+        for (let q = 0; q < 2; q++) for (const v of [r0[q], r1[q], r1[q + 1], r0[q], r1[q + 1], r0[q + 1]]) vert(...v);
+        r0 = r1;
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  g.setAttribute('aBr', new THREE.Float32BufferAttribute(B, 4));
+  g.computeBoundingSphere();
+  return g;
+}
+
 // A far tree: three stacked triangles facing +z (turned to the camera per
 // instance), normals bent outward so it is lit like a cone.
 function impostorGeo() {
@@ -478,44 +573,119 @@ vec3 applyMist(vec3 col, vec3 wp) {
 }
 `;
 
+// The valley at sunrise is still in the shadow of the range behind the camera,
+// on the sun's side. That range is not modelled, only its shadow: a plane that
+// comes down along the light, its edge the range's crest. The summits stand in
+// the sun, the lake in blue shade; one pass in the crest lets the light through
+// to the woods on both shores. A function of position alone, so everything
+// that shares the material agrees about where the sun is.
+const SHADE_GLSL = `
+float sunReach(vec3 P) {
+  float s = dot(P.xz, vec2(${Math.sin(SUN_AZ).toFixed(4)}, ${(-Math.cos(SUN_AZ)).toFixed(4)}));
+  float c = dot(P.xz, vec2(${(-Math.cos(SUN_AZ)).toFixed(4)}, ${(-Math.sin(SUN_AZ)).toFixed(4)}));
+  float pass = exp(-sq((c - 128.0) / 62.0));
+  float crest = 235.0 - 262.0 * pass + 90.0 * (vnoise(vec2(c / 330.0, 2.0)) - 0.5) + 12.0 * (vnoise(vec2(c / 24.0, 7.0)) - 0.5);
+  float y = crest + ${Math.tan(SUN_EL).toFixed(4)} * s;
+  float soft = 3.0 + 26.0 * (1.0 - pass);
+  return sstep(y - soft, y + soft, P.y);
+}
+`;
+
 const WORLD_PATCH = {
   key: 'mtnWorld',
-  vertexHead: 'attribute vec3 aMat;\nvarying vec3 vMat;\nvarying vec3 vNrmW;\n',
-  vertex: { begin_vertex: 'vMat = aMat;\nvNrmW = normalize(mat3(modelMatrix) * objectNormal);' },
-  fragmentHead: MIST_GLSL + `
+  vertexHead: 'attribute vec3 aMat;\nattribute float aSun;\nvarying vec3 vMat;\nvarying vec3 vNrmW;\nvarying float vSun;\n',
+  vertex: { begin_vertex: 'vMat = aMat;\nvSun = 1.0 - aSun;\nvNrmW = normalize(mat3(modelMatrix) * objectNormal);' },
+  fragmentHead: MIST_GLSL + SHADE_GLSL + `
 varying vec3 vMat;
 varying vec3 vNrmW;
+varying float vSun;      // how much of the sun the land between lets past (baked)
+vec3 gBump = vec3(0.0);  // what the detail below adds to the surface's normal (world)
+float gWet = 0.0;
+// The relief of a limestone wall, in metres: x along the wall, y up. Cracks and
+// chimneys run down it, beds across it; an octave a pixel cannot hold is left
+// out (fw = metres a pixel covers).
+float wallRelief(vec2 p, float fw) {
+  vec2 q = p + 30.0 * vec2(vnoise(p / 160.0 + 3.0), vnoise(p / 210.0 + 11.0));
+  float h = 0.0;
+  // each octave a face cut by cracks: flat-topped, its edges sharp
+  float a = abs(2.0 * vnoise(q * vec2(1.0 / 92.0, 1.0 / 360.0)) - 1.0);
+  float b = abs(2.0 * vnoise(q * vec2(1.0 / 43.0, 1.0 / 150.0) + 5.0) - 1.0);
+  float c = abs(2.0 * vnoise(q * vec2(1.0 / 21.0, 1.0 / 58.0) + 9.0) - 1.0);
+  float d = abs(2.0 * vnoise(q * vec2(1.0 / 10.5, 1.0 / 23.0) + 2.0) - 1.0);
+  h += 58.0 * min(a, 0.42) * sstep(60.0, 20.0, fw);
+  h += 34.0 * min(b, 0.38) * sstep(26.0, 9.0, fw);
+  h += 19.0 * min(c, 0.36) * sstep(13.0, 5.0, fw);
+  h += 9.0 * min(d, 0.4) * sstep(6.5, 2.6, fw);
+  // beds: a step every so often, never the same height, thinner ones between
+  float y = q.y / 34.0 + 1.6 * vnoise(p / vec2(520.0, 900.0));
+  float s0 = fract(y), s1 = fract(y * 2.7 + 0.3);
+  h += 9.0 * hash11(floor(y)) * sstep(0.0, 0.16, s0) * sstep(1.0, 0.7, s0) * sstep(12.0, 5.0, fw);
+  h += 4.0 * hash11(floor(y * 2.7 + 0.3) + 40.0) * sstep(0.0, 0.25, s1) * sstep(5.0, 2.4, fw);
+  return h;
+}
+float lump(vec3 p) { return (vnoise(p.xy) + vnoise(p.yz + 17.0) + vnoise(p.zx + 31.0)) / 3.0; }
+float stoneRelief(vec3 p) { return lump(p * 6.0) * 0.09 + lump(p * 17.0) * 0.032 + lump(p * 43.0) * 0.011; }
 uniform vec3 uAlpen;     // alpenglow on the summits at dusk
 uniform vec3 uGlowDir;
 uniform vec3 uAbsorb;    // what a metre of lake water takes from each channel
-// A shingle of rounded stones: (distance to the gap, the stone's tone).
-vec2 pebbles(vec2 p) {
+// A shingle of rounded stones: the way to this stone's middle, the distance to
+// the gap, the stone's tone.
+vec4 pebbles(vec2 p) {
   vec2 i = floor(p), f = fract(p);
-  float d1 = 8.0, d2 = 8.0; vec2 id = vec2(0.0);
+  float d1 = 8.0, d2 = 8.0; vec2 id = vec2(0.0), way = vec2(0.0);
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
     vec2 o = vec2(float(x), float(y));
     vec2 c = o + 0.15 + 0.7 * hash22(i + o) - f;
     float d = dot(c, c);
-    if (d < d1) { d2 = d1; d1 = d; id = i + o; } else if (d < d2) { d2 = d; }
+    if (d < d1) { d2 = d1; d1 = d; id = i + o; way = c; } else if (d < d2) { d2 = d; }
   }
-  return vec2(sqrt(d2) - sqrt(d1), hash12(id * 1.37 + 0.5));
+  return vec4(way, sqrt(d2) - sqrt(d1), hash12(id * 1.37 + 0.5));
 }
 `,
   fragment: {
     color_fragment: `{
   float calmK = 1.0 - 0.5 * subjectMask(gl_FragCoord.xy / uRes);
-  if (vMat.x > 0.0) {
-    // limestone: thin seams and broader beds that follow the height
+  float far = length(vWorld - cameraPosition);
+  if (vMat.x > 0.0 && far > 150.0) {
+    // limestone: its relief as a normal and as the shade in its cracks, thin
+    // seams that follow the beds, ochre where it is dry and black where it is wet
+    float wallK = sstep(0.2, 0.6, 1.0 - abs(vNrmW.y));
+    float r = length(vWorld.xz);
+    vec2 wp = vec2(atan(vWorld.x, -vWorld.z) * r, vWorld.y);
+    float fw = max(1.7 * max(footprint(wp.x), footprint(wp.y)), 0.5);
+    float e = max(fw * 0.8, 1.6);
+    float h0 = wallRelief(wp, fw), hx = wallRelief(wp + vec2(e, 0.0), fw), hy = wallRelief(wp + vec2(0.0, e), fw);
+    vec3 along = vec3(-vWorld.z, 0.0, vWorld.x) / max(r, 1.0);
+    vec2 g = clamp(vec2(hx - h0, hy - h0) / e, -1.6, 1.6);
+    gBump = -(along * g.x + vec3(0.0, g.y * 0.8, 0.0)) * (0.4 + 0.75 * wallK) * vMat.x * calmK;
+    float crack = sstep(8.0, 34.0, h0);
     float sy = vWorld.y / 27.0 + 1.1 * vnoise(vWorld.xz * 0.0035);
-    float seam = pulse(sy, 0.0, 0.16, max(footprint(sy), 1e-3));
-    float wallK = sstep(0.25, 0.65, 1.0 - abs(vNrmW.y));
     float bed = mix(vnoise(vec2(sy * 0.27, 1.7)), 0.5, sstep(0.25, 0.9, footprint(sy * 0.27)));
-    // black water streaks down the walls
-    float ax = atan(vWorld.x, -vWorld.z) * length(vWorld.xz) / 9.0;
-    float st = mix(sstep(0.6, 0.85, vnoise(vec2(ax, vWorld.y / 170.0))), 0.1, sstep(0.25, 0.9, footprint(ax)));
-    float patchy = sstep(0.35, 0.7, vnoise(vWorld.xz * 0.006 + 3.0));
-    float sh = (1.0 - 0.3 * seam * wallK * patchy) * (0.8 + 0.4 * bed) * (1.0 - 0.38 * st * wallK);
-    diffuseColor.rgb *= mix(1.0, sh, vMat.x * calmK);
+    float ax = wp.x / 13.0;
+    float st = mix(sstep(0.62, 0.9, vnoise(vec2(ax, vWorld.y / 170.0))), 0.1, sstep(0.25, 0.9, footprint(ax)));
+    float ochre = sstep(0.45, 0.75, vnoise(wp / vec2(70.0, 150.0) + 21.0));
+    float sh = mix(0.55, 1.1, crack) * (0.86 + 0.28 * bed) * (1.0 - 0.42 * st * wallK);
+    diffuseColor.rgb *= mix(vec3(1.0), sh * mix(vec3(1.0), vec3(1.12, 0.93, 0.72), ochre * wallK * 0.8), vMat.x * calmK);
+  } else if (vMat.x > 0.0) {
+    // a boulder at your feet
+    float e = 0.012 + 0.0012 * far;
+    float h0 = stoneRelief(vWorld);
+    vec3 g = vec3(stoneRelief(vWorld + vec3(e, 0.0, 0.0)), stoneRelief(vWorld + vec3(0.0, e, 0.0)), stoneRelief(vWorld + vec3(0.0, 0.0, e))) - h0;
+    gBump = -g / e * 0.9 * sstep(30.0, 8.0, far);
+    diffuseColor.rgb *= 0.72 + 4.2 * h0;
+    gWet = sstep(0.07, 0.01, vWorld.y);
+  }
+  if (vMat.x <= 0.5 && vMat.y <= 0.0 && far < 420.0 && vWorld.y > 0.02) {
+    // the banks: autumn grass in tussocks, needle litter, bare earth
+    vec2 q = vWorld.xz;
+    // (by the redraw's own pixel: finer than that, each redraw saw other grass)
+    float fw = fwidth(q.x) + fwidth(q.y);
+    float big = fbm2(q * 0.16 + 7.0, 3);
+    float tuft = mix(vnoise(q * 1.9), 0.5, sstep(0.15, 0.5, fw * 1.9));
+    float blade = mix(vnoise(q * vec2(9.0, 7.0)), 0.5, sstep(0.15, 0.5, fw * 9.0));
+    vec3 grass = mix(vec3(0.42, 0.5, 0.2), vec3(1.0, 0.74, 0.32), sstep(0.35, 0.65, big + 0.25 * (tuft - 0.5)));
+    float k = (1.0 - vMat.z) * sstep(420.0, 250.0, far);
+    diffuseColor.rgb *= mix(vec3(1.0), grass * (0.55 + 0.9 * tuft) * (0.7 + 0.6 * blade) * 1.9, k * 0.85);
   }
   if (vMat.y > 0.0) {
     // weathered boards: vertical on walls, along x on decks
@@ -527,20 +697,30 @@ vec2 pebbles(vec2 p) {
     diffuseColor.rgb *= mix(1.0, (1.0 - 0.45 * seam) * (0.82 + 0.36 * tone), vMat.y);
   }
   if (vMat.z > 0.0) {
-    vec2 pp = vWorld.xz / 0.075;
-    float pf = footprint(pp.x) + footprint(pp.y);
-    float k = sstep(0.9, 0.35, pf) * vMat.z * calmK;
+    // (one size of cell, stones of many sizes in it: two sizes of cell met in a
+    // seam of crushed stones, which read as paving and flickered)
+    vec2 pp = (vWorld.xz + 0.05 * vnoise(vWorld.xz * 5.0)) / 0.095;
+    float pf = mix(footprint(pp.x) + footprint(pp.y), fwidth(pp.x) + fwidth(pp.y), sstep(7.0, 16.0, far));
+    float k = sstep(0.7, 0.2, pf) * vMat.z * calmK;
     if (k > 0.0) {
-      vec2 pb = pebbles(pp);
-      float gap = 1.0 - sstep(0.02, 0.14 + pf * 0.2, pb.x);
-      float sh = (0.7 + 0.6 * pb.y) * (1.0 - 0.55 * gap);
-      diffuseColor.rgb *= mix(1.0, sh / 0.93, k);
+      vec4 pb = pebbles(pp);
+      // rounded stones of every size, dark wet grit between them
+      float rd = length(pb.xy) * (0.85 + 0.75 * fract(pb.w * 13.7));
+      float gap = max(1.0 - sstep(0.02, 0.24 + pf * 0.6, pb.z), sstep(0.38 - pf * 0.3, 0.62 + pf * 0.3, rd));
+      float sh = (0.55 + 0.75 * pb.w * pb.w) * (1.0 - 0.6 * gap);
+      diffuseColor.rgb *= mix(vec3(1.0), sh / 0.86 * mix(vec3(1.08, 1.0, 0.9), vec3(0.9, 0.98, 1.08), fract(pb.w * 7.3)), k);
+      gBump = vec3(-pb.x, 0.0, -pb.y) * 1.9 * k * (1.0 - gap);
+      gWet = max(gWet, sstep(0.09, 0.02, vWorld.y) * vMat.z * sstep(24.0, 9.0, far));
     }
   }
+  diffuseColor.rgb *= 1.0 - 0.45 * gWet;
   // under the lake the water takes the red first (down and back up)
   float uw = max(-vWorld.y, 0.0);
   diffuseColor.rgb *= exp(-uAbsorb * uw * 2.2) * (1.0 - 0.35 * sstep(0.0, 0.05, uw));
 }`,
+    roughnessmap_fragment: 'roughnessFactor = mix(roughnessFactor, 0.3, gWet);',
+    normal_fragment_maps: 'normal = normalize(normal + (viewMatrix * vec4(gBump, 0.0)).xyz);',
+    lights_fragment_begin: 'float SUNK = sunReach(vWorld) * vSun;\nreflectedLight.directDiffuse *= SUNK;\nreflectedLight.directSpecular *= SUNK;',
     premultiplied_alpha_fragment: 'gl_FragColor.rgb = applyMist(gl_FragColor.rgb, vWorld);'
   },
   fragmentBefore: {
@@ -552,9 +732,52 @@ vec2 pebbles(vec2 p) {
   }
 };
 
+// The near trees: the world's light and mist, on boughs cut out of strips.
+const TREE_PATCH = {
+  key: 'mtnTree',
+  vertexHead: 'attribute vec4 aBr;\nvarying vec4 vBr;\n',
+  vertex: { begin_vertex: 'vBr = aBr;' },
+  fragmentHead: MIST_GLSL + SHADE_GLSL + 'varying vec4 vBr;\nuniform vec3 uSunDirW;\n',
+  fragment: {
+    color_fragment: `{
+  if (vBr.z > 0.0) {
+    // twigs slant forward from the bough on both sides, needles thin at their tips
+    float v = abs(vBr.y), n = vBr.x * vBr.z - v * 0.9 + vBr.w * 7.0;
+    float fw = fwidth(vBr.x * vBr.z) + fwidth(v) * 0.9;
+    float id = hash12(vec2(floor(n), vBr.w * 91.0 + sign(vBr.y)));
+    float reach = (0.62 + 0.38 * id) * (1.0 - 0.75 * vBr.x * vBr.x);
+    float t = abs(fract(n) - 0.5) * 2.0;
+    float twig = 0.92 - 0.62 * v / max(reach, 0.05) - t;
+    // where a pixel spans a twig, its share of the bough
+    float solid = 0.62 - 0.75 * v / max(reach, 0.05);
+    float a = mix(twig, solid, sstep(0.07, 0.22, fw));
+    a = max(a, 0.10 - v);
+    // (multisampled, three turns the field's edge into a share of the samples)
+    #ifdef ALPHA_TO_COVERAGE
+    diffuseColor.a = 0.5 + a;
+    #else
+    diffuseColor.a = step(0.0, a);
+    #endif
+    diffuseColor.rgb *= mix(1.0, 0.6 + 0.7 * sstep(0.7, 0.0, t), sstep(0.22, 0.07, fw)) * (1.0 + (0.3 * id - 0.15) * sstep(0.4, 0.12, fw));
+  }
+}`,
+    lights_fragment_begin: `{
+  float SUNK = sunReach(vWorld);
+  // needles let some of the light through toward you
+  vec3 Vd = normalize(cameraPosition - vWorld);
+  float thru = pow(max(dot(-Vd, uSunDirW), 0.0), 2.0) * 0.6 + 0.12;
+  reflectedLight.directDiffuse += diffuseColor.rgb * directionalLights[0].color * thru * 0.3183 * step(0.001, vBr.z);
+  reflectedLight.directDiffuse *= SUNK;
+  reflectedLight.directSpecular *= 0.0;
+}`,
+    premultiplied_alpha_fragment: 'gl_FragColor.rgb = applyMist(gl_FragColor.rgb, vWorld);'
+  }
+};
+
 const SKY_HEAD = MIST_GLSL + `
+uniform vec3 uVenus;       // the rose band over the shadow of the earth, opposite the sun
 uniform vec3 uDusk;        // the warm band low over the key side at dusk
-uniform vec4 uAlto;        // altocumulus: coverage, scale (1/m), height (m), wind (m/s)
+uniform vec4 uAlto;        // cirrus: coverage, scale (1/m), height (m), wind (m/s)
 uniform vec3 uAltoLit; uniform vec3 uAltoShade;
 `;
 const SKY_FRAG = `
@@ -563,21 +786,24 @@ const SKY_FRAG = `
   float hz = exp(-max(dir.y, 0.0) * 6.0);
   float keyS = sstep(-0.35, 0.8, dir.x / max(length(dir.xz), 1e-3));
   c += uDusk * hz * keyS;
-  // altocumulus: patches of small cells, high, kept to the upper corners
-  if (dir.y > 0.04) {
-    vec2 p = dir.xz / dir.y * uAlto.z + vec2(uTime * uAlto.w, uTime * uAlto.w * 0.35);
-    vec2 q = p * uAlto.y;
+  c += uVenus * exp(-sq((dir.y - 0.115) / 0.085));
+  // cirrus: long fibres combed by the wind aloft, and small cells where it is
+  // thicker, catching the first light from the sun's side; thin behind the head
+  if (dir.y > 0.03) {
+    vec2 p = dir.xz / (dir.y + 0.06) * uAlto.z + vec2(uTime * uAlto.w, uTime * uAlto.w * 0.35);
+    vec2 q = mat2(0.86, 0.5, -0.5, 0.86) * p * uAlto.y;
+    q += 0.55 * vec2(vnoise(q * 0.8 + 3.0), vnoise(q * 0.8 + 19.0));
     float fw = footprint(q.x) + footprint(q.y);
-    int oct = fw > 0.5 ? 2 : fw > 0.15 ? 3 : 4;
-    float d = fbm2(q, oct);
-    float cellF = sstep(0.2, 0.8, footprint(q.x * 3.0) + footprint(q.y * 3.0));
-    float cells = mix(vnoise(q * 3.0 + 7.0), 0.5, cellF);
-    float where = sstep(0.1, 0.42, dir.y) * (0.3 + 0.7 * sstep(0.12, 0.5, abs(dir.x) / max(length(dir.xz), 1e-3)));
-    float cov = smoothstep(1.0 - uAlto.x, 1.0 - uAlto.x + 0.2, d) * (0.55 + 0.9 * cells) * where;
-    float d2 = fbm2(q + normalize(uSkySun.xz + 1e-4) * 0.25, oct);
-    float lit = clamp(0.6 + (d - d2) * 2.5, 0.0, 1.0);
-    vec3 cl = mix(uAltoShade, uAltoLit, lit);
-    c = mix(c, cl, clamp(cov, 0.0, 0.85));
+    int oct = fw > 0.5 ? 2 : fw > 0.15 ? 3 : 5;
+    float body = fbm2(q * vec2(0.32, 1.0) + 1.7, oct);
+    float fibre = mix(vnoise(q * vec2(1.1, 9.0) + 5.0), 0.5, sstep(0.25, 0.8, fw * 9.0));
+    float cells = mix(vnoise(q * 5.0 + 7.0), 0.5, sstep(0.25, 0.8, fw * 5.0));
+    float az = abs(dir.x) / max(length(dir.xz), 1e-3);
+    float where = sstep(0.05, 0.3, dir.y) * (0.45 + 0.55 * sstep(0.05, 0.5, az));
+    float d = body + 0.2 * (fibre - 0.5) + 0.1 * (cells - 0.5);
+    float cov = smoothstep(1.0 - uAlto.x, 1.0 - uAlto.x + 0.34, d) * where;
+    float lit = clamp(0.35 + 1.1 * (d - (1.0 - uAlto.x)) + 0.35 * fibre, 0.0, 1.0);
+    c = mix(c, mix(uAltoShade, uAltoLit, lit), clamp(cov * 0.9, 0.0, 0.7));
   }
   // the mist's share of the low sky: the whole ray through the layer
   {
@@ -658,6 +884,7 @@ export default {
   id: 'mountain',
   camera: { pos: [0, EYE, 0], target: [0, EYE + Math.tan(PITCH) * 1000, -1000], fov: 50, near: 0.8, far: 14000 },
   nearness: [3, 25],
+  post: { ao: { radius: 0.4, grow: 0.05, strength: 1, sun: 0.5, far: 9000 }, bloom: { strength: 0.25, threshold: 1.0, knee: 0.4, veil: 0.02 } },
 
   build(k) {
     const st = {};
@@ -666,9 +893,9 @@ export default {
     st.W = W;
 
     // --- sky and light ------------------------------------------------------------------------
-    const mistU = { uMist: { value: new THREE.Vector4(0.0009, 1 / 16, 650, 0.75) }, uMistCol: { value: shows(0xccd7e0) } };
+    const mistU = { uMist: { value: new THREE.Vector4(0.00055, 1 / 24, 480, 0.62) }, uMistCol: { value: shows(0xb9c8d8) } };
     const skyO = {
-      zenith: shows(0x3e6fa8), horizon: shows(0xb2cde4), ground: lin(0x55645a, 0.6),
+      zenith: shows(0x2f62a4), horizon: shows(0xa9c3dc), ground: lin(0x55645a, 0.6),
       zenithNight: shows(0x24375e, 0.25), horizonNight: shows(0x56658a, 0.25), groundNight: lin(0x262c3c, 0.5),
       sunDir: SUN.toArray(), sunColor: 0xfff0d8, sunIntensity: 0.3, disc: 0, haze: 0.42,
       cloud: { coverage: 0.3, lit: shows(0xf4f2ee), shade: shows(0xb7c0cc), litNight: shows(0xc89a9a, 0.25), shadeNight: shows(0x4a4e6a, 0.25) },
@@ -676,8 +903,8 @@ export default {
     };
     const sky = K.sky(k, skyO);
     Object.assign(sky.mesh.material.uniforms, mistU, {
-      uDusk: { value: new THREE.Color(0, 0, 0) },
-      uAlto: { value: new THREE.Vector4(0.3, 0.00055, 4200, 2.5) },
+      uDusk: { value: new THREE.Color(0, 0, 0) }, uVenus: { value: new THREE.Color(0, 0, 0) },
+      uAlto: { value: new THREE.Vector4(0.44, 0.00042, 4200, 2.5) },
       uAltoLit: { value: shows(0xf6f3ee) }, uAltoShade: { value: shows(0xb9c3d0) }
     });
     st.sky = sky;
@@ -702,8 +929,8 @@ export default {
 
     // --- boulders in the shallows, the drift log ---------------------------------------------------
     const rocks = [];
-    const ico = THREE.mergeVertices(new THREE.IcosahedronGeometry(1, 1).deleteAttribute('normal').deleteAttribute('uv'));
-    for (let n = 0, tries = 0; n < 36 && tries < 400; tries++) {
+    const ico = THREE.mergeVertices(new THREE.IcosahedronGeometry(1, 6).deleteAttribute('normal').deleteAttribute('uv'));
+    for (let n = 0, tries = 0; n < 40 && tries < 500; tries++) {
       const side = rng() < 0.5 ? -1 : 1;
       const th = side * rng.range(0.3, 1.0), r = rng.range(3.4, 12);
       const x = r * Math.sin(th), z = -r * Math.cos(th);
@@ -712,14 +939,18 @@ export default {
       const s = rng.range(0.12, 0.45) * (r < 6 ? 0.6 : 1.0);
       const g = ico.clone();
       const p = g.getAttribute('position'), o = rng() * 100;
+      // broken, then worn: a lump cut by a few planes, its corners rounded
+      const cuts = [];
+      for (let q = 0; q < 9; q++) { const a = rng() * 6.2832, e = rng.range(-0.5, 1.2); cuts.push([Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e), rng.range(0.62, 0.92)]); }
       for (let i = 0; i < p.count; i++) {
         const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
-        const f = 1 + 0.28 * (W.N3.fbm(vx * 1.3 + o, vz * 1.3 + vy * 0.7, 3) - 0.5);
-        p.setXYZ(i, vx * f * s * 1.2, vy * f * s * 0.55, vz * f * s);
+        let f = 1 + 0.3 * (W.N3.fbm(vx * 1.3 + o, vz * 1.3 + vy * 0.7, 3) - 0.5);
+        for (const c of cuts) { const d = vx * c[0] + vy * c[1] + vz * c[2]; if (d > 0.05) { const lim = c[3] / d; if (f > lim) f = lim + 0.18 * (f - lim); } }
+        p.setXYZ(i, vx * f * s * 1.25, vy * f * s * 0.72, vz * f * s);
       }
       g.rotateY(rng() * 6.28);
       g.translate(x, y0 + s * 0.05, z);
-      const gf = g.toNonIndexed();
+      const gf = g;
       gf.computeVertexNormals();
       const tone = rng.range(0.85, 1.1);
       const pg = paint(gf, linA(0xb8b0a2, 0.42 * tone), [0.15, 0, 0]);
@@ -746,10 +977,18 @@ export default {
     st.windows = bh.windows;
 
     // --- trees ---------------------------------------------------------------------------------------
-    const treeMat = k.std({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide, receiver: 0.2, patch });
+    const treeMat = k.std({ color: 0xa8a8a8, vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide, receiver: 0.2, patch });
+    const boughMat = k.std({
+      vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide, receiver: 0.2, alphaTest: 0.5, alphaToCoverage: k.quality.samples > 0,
+      patch: Object.assign({}, TREE_PATCH, { uniforms: Object.assign({ uSunDirW: { value: SUN.clone() } }, mistU) })
+    });
+    const nearSpruceG = [0, 1].map(() => boughTree(rng, { whorls: 24, per: 8, width: 0.2, base: 0.05, irreg: 0.35, sag: 0.62, lift: 0.34, fan: 0.56, twigs: 64, trunk: 0.013 }));
+    const nearLarchG = [0, 1].map(() => boughTree(rng, { whorls: 22, per: 7, width: 0.19, base: 0.1, irreg: 0.55, sag: 0.3, lift: 0.3, fan: 0.54, twigs: 52, trunk: 0.012 }));
+    const midSpruceG = boughTree(rng, { whorls: 14, per: 6, width: 0.2, base: 0.05, irreg: 0.35, sag: 0.62, lift: 0.34, fan: 0.6, twigs: 60, trunk: 0.013, segs: 2 });
+    const midLarchG = boughTree(rng, { whorls: 13, per: 6, width: 0.19, base: 0.1, irreg: 0.5, sag: 0.3, lift: 0.3, fan: 0.55, twigs: 50, trunk: 0.012, segs: 2 });
     const spruceG = coneTree(rng, { tiers: 12, segs: 11, width: 0.24, tierH: 0.24, base: 0.06, jag: 0.8, droop: 0.35, trunk: 0.02, irreg: 0.25 });
     const larchG = coneTree(rng, { tiers: 16, segs: 7, width: 0.2, tierH: 0.19, base: 0.14, jag: 1.4, droop: 0.1, trunk: 0.018, irreg: 0.7 });
-    const SPR = linA(0x2a4634, 0.8), LAR = linA(0xd9a441, 0.38);
+    const SPR = linA(0x35563c, 1.15), LAR = linA(0xe0a033, 0.95);
     const spruces = [], larches = [];
     const tint = (base, v) => new THREE.Color(base[0] * v, base[1] * v * rng.range(0.92, 1.08), base[2] * v);
     const plant = (list, th, r, h, base, wscale = 1) => {
@@ -770,6 +1009,18 @@ export default {
     for (let n = 0, i = 0; n < 3 && i < 200; i++) if (plant(larches, rng.range(0.6, 0.82), rng.range(22, 34), rng.range(6, 8.5), LAR)) n++;
     for (let n = 0, i = 0; n < 5 && i < 200; i++) if (plant(larches, rng.range(0.5, 0.64), rng.range(40, 95), rng.range(7, 10), LAR)) n++;
     for (let n = 0, i = 0; n < 10 && i < 300; i++) if (plant(spruces, rng.range(0.36, 0.58), rng.range(105, 230), rng.range(13, 22), SPR)) n++;
+    // dwarf pine and bilberry along the water, where the banks would be bare
+    const shrubs = [];
+    for (let n = 0, i = 0; n < 130 && i < 2500; i++) {
+      const side = rng() < 0.5 ? -1 : 1, th = side * rng.range(0.34, 1.0);
+      const r = W.shoreR(th) + Math.pow(rng(), 1.6) * 34 + 0.8;
+      const x = r * Math.sin(th), z = -r * Math.cos(th), y = W.H(x, z);
+      if (W.info.zone !== 2 || y < 0.25 || Math.hypot(x - bh.cx, z - bh.cz) < 8) continue;
+      const h = rng.range(0.5, 1.5), w = h * rng.range(2.6, 4.2);
+      const base = rng() < 0.34 ? linA(0xb4552c, 0.8) : rng() < 0.5 ? linA(0x9a8436, 0.8) : SPR;
+      shrubs.push({ p: [x, y - 0.12 * h, z], r: [0, rng() * 6.28, 0], s: [w, h, w], c: tint(base, rng.range(0.8, 1.25)) });
+      n++;
+    }
     // the mid-distance woods along both shores
     for (let n = 0, i = 0; n < 320 && i < 6000; i++) {
       const th = rng.range(-1.0, 1.0), r = Math.exp(rng.range(Math.log(140), Math.log(650)));
@@ -778,13 +1029,22 @@ export default {
       const lk = W.larchMask(x, z) > 0.58 && rng() < 0.6;
       if (plant(lk ? larches : spruces, th, r, rng.range(14, 26), lk ? LAR : SPR)) n++;
     }
-    const addInst = (geo, list) => {
+    const addInst = (geo, list, mat = treeMat) => {
       if (!list.length) return;
-      const m = K.instances(k, geo, treeMat, list, { receiveShadow: false });
+      const m = K.instances(k, geo, mat, list, { receiveShadow: false });
       k.scene.add(m);
     };
-    addInst(spruceG, spruces);
-    addInst(larchG, larches);
+    // boughs you can count close by, fewer further out, cones past that
+    const split = (list, near, mid, cone) => {
+      const R = (it) => Math.hypot(it.p[0], it.p[2]);
+      const nr = list.filter((it) => R(it) < 105);
+      near.forEach((g, i) => addInst(g, nr.filter((_, q) => q % near.length === i), boughMat));
+      addInst(mid, list.filter((it) => R(it) >= 105 && R(it) < 250), boughMat);
+      addInst(cone, list.filter((it) => R(it) >= 250));
+    };
+    split(spruces, nearSpruceG, midSpruceG, spruceG);
+    split(larches, nearLarchG, midLarchG, larchG);
+    addInst(boughTree(rng, { whorls: 7, per: 9, width: 0.27, base: 0.02, irreg: 0.45, sag: -0.1, lift: 0.25, fan: 0.55, twigs: 60, trunk: 0.01, segs: 2 }), shrubs, boughMat);
     // the far forest: impostors turned to the camera
     const far = [];
     const nFar = Math.round(4200 * Math.max(0.5, k.quality.particles));
@@ -844,9 +1104,9 @@ export default {
     st.waterU = waterU;
     st.mistU = mistU;
     st.day = {
-      shallow: shows(0x2f7f78), deep: shows(0x15394a), skyRefl: shows(0x9cb8d0), mist: shows(0xccd7e0),
+      shallow: shows(0x2f7f78), deep: shows(0x15394a), skyRefl: shows(0x9cb8d0), mist: shows(0xb9c8d8),
       shallowN: shows(0x1d4a52, 0.25), deepN: shows(0x13253a, 0.25), skyReflN: shows(0x3a4a6c, 0.25), mistN: shows(0x6a7590, 0.25),
-      dusk: shows(0xc89078, 0.25), alpen: lin(0xf2a38a), altoLit: shows(0xf6f3ee), altoShade: shows(0xb9c3d0),
+      dusk: shows(0xc89078, 0.25), alpen: lin(0xf2a38a), altoLit: shows(0xfff0dc), altoShade: shows(0xb9c2d8),
       altoLitN: shows(0xc49aa0, 0.25), altoShadeN: shows(0x404866, 0.25)
     };
     return st;
@@ -858,12 +1118,13 @@ export default {
     const lift = 1 + (comp - 1) * n;
     const D = st.day;
     // the sun is down at the blue hour; what is left is the sky
-    st.sun.color.setRGB(1.0, 0.86, 0.7);
-    st.sun.intensity = 7.5 * (0.72 + 0.28 * key) * (1 - n);
+    st.sun.color.setRGB(1.0, 0.56, 0.27);
+    st.sun.intensity = 17.5 * (0.72 + 0.28 * key) * (1 - n);
     if (st.env(n)) k.renderer.resetState();
-    k.scene.environmentIntensity = (0.45 + 0.2 * (1 - key)) * (1 - n) + 1.0 * n;
+    k.scene.environmentIntensity = (0.68 + 0.2 * (1 - key)) * (1 - n) + 1.0 * n;
     const U = st.sky.mesh.material.uniforms;
     U.uSkySunCol.value.setRGB(1.0, 0.94, 0.82).multiplyScalar(0.3 * (1 - n));
+    U.uVenus.value.setRGB(0.20, 0.07, 0.05).multiplyScalar(1 - n);
     U.uDusk.value.copy(D.dusk).sub(U.uHorizonN.value).multiplyScalar(n);
     U.uAltoLit.value.copy(D.altoLit).lerp(D.altoLitN, n);
     U.uAltoShade.value.copy(D.altoShade).lerp(D.altoShadeN, n);
