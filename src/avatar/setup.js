@@ -5,10 +5,10 @@
 // FaceAvatar.saveMe(); FaceAvatar.openSetup() loads this file.
 // docs/avatar-lookalike.md
 import { createTraitCapture, encodeTraits } from './traits-capture.js';
-import { createPhotoCapture, AIMS, yawOf, pitchOf } from './photo-capture.js';
+import { createPhotoCapture, AIMS, SHUT, yawOf, pitchOf } from './photo-capture.js';
 import { createLike, drawPhoto, openPhoto, decodeTraits, PHOTO_STYLES } from './make.js';
 
-const STEPS = ['front', 'left', 'right', 'up', 'down'];
+const STEPS = ['front', 'left', 'right', 'up', 'down', 'top'];
 const PAUSE_MS = 700;                    // after a picture, to read that it is taken
 const PATIENT_MS = 3500, EASIER_MS = 7000;   // then less and less is asked
 const SKIP_MS = 6000;                    // then a step may be left out
@@ -26,6 +26,7 @@ const asks = {
   right: () => tr('js.setup_right', 'Turn your head slowly to your right'),
   up: () => tr('js.setup_up', 'Lift your chin'),
   down: () => tr('js.setup_down', 'Lower your chin'),
+  top: () => tr('js.setup_top', 'Now show the top of your head: bow slowly until you hear a sound'),
 };
 const tips = {
   face: () => tr('js.setup_no_face', 'I cannot see your face'),
@@ -42,6 +43,8 @@ const tips = {
 // s: { face, height: of the face, top: where the hair would end, both in shares of the
 // picture's height, light, yaw, pitch, moved, open: the mouth, shut: the eyes }
 export function tipFor(name, s, at) {
+  // It looks at the floor: there is nobody to read more than what was asked before.
+  if (name === 'top') return s.face && s.height < NEAR && AIMS.top.of(s.yaw, s.pitch, at) < 0.3 ? 'far' : '';
   if (!s.face) return 'face';
   if (s.height < NEAR) return 'far';
   if (name === 'front' && s.top < 0) return 'cut';
@@ -52,11 +55,11 @@ export function tipFor(name, s, at) {
     if (!by.max(s.yaw, s.pitch) && k > 1) return 'less';
     if (k < 1) return k > 0.35 ? 'more' : '';
   }
-  if (s.open > 0.12 || s.shut > 0.5) return 'mouth';
+  if (s.open > (name === 'front' ? SHUT : 0.12) || s.shut > 0.5) return 'mouth';
   return s.moved > 0.012 ? 'still' : '';
 }
 
-const ARC = { up: 'M 45 32 A 96 96 0 0 1 155 32', right: 'M 168 45 A 96 96 0 0 1 168 155', down: 'M 155 168 A 96 96 0 0 1 45 168', left: 'M 32 155 A 96 96 0 0 1 32 45' };
+const ARC = { up: 'M 45 32 A 96 96 0 0 1 155 32', right: 'M 168 45 A 96 96 0 0 1 168 155', down: 'M 155 168 A 96 96 0 0 1 45 168', top: 'M 160.5 176 A 105.6 105.6 0 0 1 39.5 176', left: 'M 32 155 A 96 96 0 0 1 32 45' };
 function ring() {
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), arcs = {};
   svg.setAttribute('viewBox', '0 0 200 200'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('class', 'avatar-setup-ring');
@@ -166,7 +169,7 @@ export function openSetup(FaceAvatar, opts = {}) {
   }
   // One picture is taken: a moment to see it, then the next.
   function taken(name, where) {
-    if (phase !== 'capture' || name !== STEPS[step] || hold) return;
+    if (phase !== 'capture' || name !== STEPS[step] || performance.now() < hold) return;
     if (name === 'front') at = where;
     ui.r.done(name);
     ui.tip.textContent = tr('js.setup_good', 'Good!');
@@ -225,7 +228,7 @@ export function openSetup(FaceAvatar, opts = {}) {
   function tell(now) {
     if (phase !== 'capture' || step >= STEPS.length || now < hold) return;
     const name = STEPS[step];
-    if (name !== 'front') ui.r.fill(name, seen.face ? clamp(AIMS[name].of(seen.yaw, seen.pitch, at), 0, 1) : 0);
+    if (name !== 'front' && (seen.face || name !== 'top')) ui.r.fill(name, seen.face ? clamp(AIMS[name].of(seen.yaw, seen.pitch, at), 0, 1) : 0);
     ui.skip.classList.toggle('hidden', name === 'front' || now - stepAt < SKIP_MS);
     const tip = tipFor(name, seen, at);
     // Words that flicker are not read.

@@ -80,11 +80,16 @@ export function whiteGain(px) {
 // head: radians, and against the way it looks at the camera when it looks straight.
 export const AIMS = {
   front: { of: () => 1 },
-  left: { of: (yaw, pitch, at) => (yaw - at[0]) / 0.36, max: (yaw, pitch) => Math.abs(yaw) < 0.70 && Math.abs(pitch) < NOD },
-  right: { of: (yaw, pitch, at) => (at[0] - yaw) / 0.36, max: (yaw, pitch) => Math.abs(yaw) < 0.70 && Math.abs(pitch) < NOD },
+  left: { of: (yaw, pitch, at) => (yaw - at[0]) / 0.46, max: (yaw, pitch) => Math.abs(yaw) < 0.80 && Math.abs(pitch) < NOD },
+  right: { of: (yaw, pitch, at) => (at[0] - yaw) / 0.46, max: (yaw, pitch) => Math.abs(yaw) < 0.80 && Math.abs(pitch) < NOD },
   up: { of: (yaw, pitch, at) => (at[1] - pitch) / 0.22, max: (yaw, pitch) => pitch > -0.55 && Math.abs(yaw) < 0.4 },
   down: { of: (yaw, pitch, at) => (pitch - at[1]) / 0.22, max: (yaw, pitch) => pitch < 0.55 && Math.abs(yaw) < 0.4 },
+  // The top of the hair. The tracker says 0.45 of a head bowed by 0.7, and loses the face
+  // soon after: every step on the way there is taken, and the last one counts.
+  top: { of: (yaw, pitch, at) => (pitch - at[1]) / 0.42, max: (yaw) => Math.abs(yaw) < 0.45, from: 0.62 },
 };
+export const SHUT = 0.07;                // jawOpen: what the front view's lips are painted from is a closed mouth
+const DEEPER = 0.12, BACK = 0.25, LOST_MS = 500;   // of AIMS.top.of(): worth another picture; the head comes up again
 
 // opts: { segment(canvas) → Promise of the hair (Float32Array, canvas-sized), names: the
 // tracker's blendshapes, glr: may Google's landmarks be used, onPhoto(bytes, info),
@@ -99,6 +104,7 @@ export function createPhotoCapture(opts) {
   const g = canvas.getContext('2d', { willReadFrequently: true }), lg = large.getContext('2d', { willReadFrequently: true }), sg = small.getContext('2d', { willReadFrequently: true });
   let held = !!opts.aim, worker = null, state = 'off', person = 0, busy = false, fresh = false, painting = false, best = new Map();
   let paints = 0, paintedAt = 0, startedAt = 0, nextAt = 0, before = null, beforeAt = 0, last = null, timer = null;
+  let bow = { k: 0, at: null };          // the deepest one taken of a bowed head
 
   function close(next) {
     if (worker) worker.terminate();
@@ -143,7 +149,8 @@ export function createPhotoCapture(opts) {
     worker.postMessage({ type: 'paint', id: person });
   }
 
-  async function take(source, lm, w, h, q, shapes, key, score) {
+  // quiet: onView() is not told yet, a better one of these may follow.
+  async function take(source, lm, w, h, q, shapes, key, score, quiet) {
     busy = true;
     const mine = person, crop = cropOf(lm, w, h), side = Math.round(Math.min(LARGEST, Math.max(SIZE, crop.side)));
     try {
@@ -161,38 +168,51 @@ export function createPhotoCapture(opts) {
       sg.drawImage(source, 0, 0, 64, 48);
       const px = g.getImageData(0, 0, SIZE, SIZE).data;
       const on = (n) => (i) => [(lm[i].x * w - crop.x) * n / crop.side, (lm[i].y * h - crop.y) * n / crop.side];
-      if (!eyesThere(px, SIZE, on(SIZE))) return;
+      const top = key === 'top';             // looks down: no eyes to be seen
+      if (!top && !eyesThere(px, SIZE, on(SIZE))) return;
       const crisp = crispness(lg.getImageData(0, 0, side, side).data, side, on(side));
       const white = whiteGain(sg.getImageData(0, 0, 64, 48).data), weights = {};
       opts.names.forEach((n, i) => (ARKIT_TO_GNM[n] || []).forEach(([t, by]) => { weights[t] = (weights[t] || 0) + shapes[i] * by; }));
       const marks = Float32Array.from({ length: 936 }, (_, i) => i % 2 ? lm[i >> 1].y * h : lm[i >> 1].x * w);
-      const got = [createImageBitmap(large), opts.segment(canvas)];
-      let wide = null;
-      if (key === 'front') {
-        // And once more for the hair, which reaches further.
-        const sq = wideOf(crop), n = Math.round(Math.min(LARGEST, Math.max(HAIR_SIZE, sq.side))), all = document.createElement('canvas');
-        all.width = all.height = n;
-        draw(all.getContext('2d'), n, sq);
-        draw(hairs.getContext('2d', { willReadFrequently: true }), HAIR_SIZE, sq);
-        wide = { crop: sq, hairSize: HAIR_SIZE };
-        got.push(createImageBitmap(all), got[1].then(() => opts.segment(hairs)));
-      }
-      const [picture, hair, whole, around] = await Promise.all(got);
-      if (mine !== person || !worker) { picture.close(); if (whole) whole.close(); return; }
-      if (wide) Object.assign(wide, { picture: whole, hair: around });
+      // And once more for the hair, which reaches further.
+      const sq = wideOf(crop), n = Math.round(Math.min(LARGEST, Math.max(HAIR_SIZE, sq.side))), all = document.createElement('canvas');
+      all.width = all.height = n;
+      draw(all.getContext('2d'), n, sq);
+      draw(hairs.getContext('2d', { willReadFrequently: true }), HAIR_SIZE, sq);
+      const near = opts.segment(canvas), [picture, hair, whole, around] = await Promise.all([createImageBitmap(large), near, createImageBitmap(all), near.then(() => opts.segment(hairs))]);
+      if (mine !== person || !worker) { picture.close(); whole.close(); return; }
+      const wide = { crop: sq, hairSize: HAIR_SIZE, picture: whole, hair: around };
       best.set(key, score);
-      worker.postMessage({ type: 'view', key, picture, w, h, crop, q: Array.from(q), weights, marks, hair, white, crisp, glasses: !!(opts.glasses && opts.glasses()), wide }, whole ? [picture, whole] : [picture]);
+      worker.postMessage({ type: 'view', key, picture, w, h, crop, q: Array.from(q), weights, marks, hair, white, crisp, glasses: !!(opts.glasses && opts.glasses()), wide, top }, [picture, whole]);
       fresh = true;
-      if (opts.onView) opts.onView(key, [yawOf(q), pitchOf(q)]);
+      if (opts.onView && !quiet) opts.onView(key, [yawOf(q), pitchOf(q)]);
       paint();
     } catch (e) { giveUp(e); } finally { busy = false; }
   }
+
+  // A head that bows, to show the top of its hair. It cannot see what is asked of it
+  // then, and the tracker loses its face sooner or later: so each deeper picture is
+  // taken, and it is over once deep enough, or once the head has come up again or is lost.
+  function bowed(a, source, lm, w, h, q, shapes, moved, facePx, now) {
+    const by = AIMS.top, yaw = yawOf(q), pitch = pitchOf(q), k = by.of(yaw, pitch, a.at);
+    if (busy) return;
+    if (bow.k && k < bow.k - BACK) { bowEnds(); return; }
+    if (!worker || now < nextAt || facePx < 60 || k < Math.max(by.from, bow.k + DEEPER) || !by.max(yaw, pitch) || moved > 0.018 + 0.03 * a.late) return;
+    nextAt = now + EVERY_MS / 2;
+    bow = { k, at: [yaw, pitch] };
+    take(source, lm, w, h, q, shapes, 'top', 0, k < 1);
+  }
+  function bowEnds() { const { at } = bow; bow = { k: 0, at: null }; if (opts.onView) opts.onView('top', at); }
 
   return {
     // As createTraitCapture()'s: once per tracked frame, in the detection's own task.
     feed(source, lm, w, h, q, shapes, shape, now = performance.now()) {
       if (state === 'stopped' || state === 'failed' || state === 'done') return;
-      if (!lm) { before = null; return; }
+      if (!lm) {
+        if (bow.k && !busy && now - beforeAt > LOST_MS) { const a = opts.aim(); if (a && a.name === 'top') bowEnds(); }
+        before = null;
+        return;
+      }
       if (state === 'off') open();
       if (!startedAt) startedAt = now;
       if (!opts.aim && paints && !painting && now - startedAt > ENOUGH_MS) { close('done'); return; }
@@ -203,9 +223,12 @@ export function createPhotoCapture(opts) {
       const shown = FACE.every((i) => lm[i].x > 0.01 && lm[i].x < 0.99 && lm[i].y > 0.01 && lm[i].y < 0.99);
       if (opts.aim) {
         const a = opts.aim(), yaw = yawOf(q), pitch = pitchOf(q);
+        if (a && a.name === 'top') { bowed(a, source, lm, w, h, q, shapes, moved, facePx, now); return; }
+        bow = { k: 0, at: null };
         if (busy || !a || !worker || now < nextAt || facePx < 60 || !shown) return;
         const by = AIMS[a.name];
         if (a.name === 'front' ? Math.hypot(yaw, pitch) > 0.15 + 0.2 * a.late : by.of(yaw, pitch, a.at) < 1 - 0.35 * a.late || !by.max(yaw, pitch)) return;
+        if (a.name === 'front' && shape('jawOpen') > SHUT + 0.3 * a.late) return;
         if (awkwardness({ q: [0, 0, 0, 1], shape, moved, facePx }) > 0.45 + 1.2 * a.late) return;
         nextAt = now + EVERY_MS;
         take(source, lm, w, h, q, shapes, a.name, 0);

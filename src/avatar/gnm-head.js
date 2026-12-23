@@ -24,7 +24,8 @@ import { traitsOf, recipeFromTraits, recipeFromSeed, fitTo } from './likeness.js
 import { film } from './film.js';
 import { lookOf, drawnStuff, moonShape, ballEyes } from './photo-look.js';
 import { ARKIT_TO_GNM, parse } from './gnm-file.js';
-import { decodePhoto, restingShapes, SIDE, HAIR as WIDE } from './photo.js';
+import { lipsOf, createSeal, shutness } from './lips.js';
+import { decodePhoto, restingShapes, takeOut, thicknessOf, SIDE, HAIR as WIDE } from './photo.js';
 export { ARKIT_TO_GNM, parse };
 export { decodeTraits } from './traits.js';
 
@@ -34,19 +35,13 @@ export async function openPhoto(bytes) {
   if (!p) return null;
   const all = await createImageBitmap(new Blob([p.jpeg], { type: 'image/jpeg' }));
   const c = document.createElement('canvas');
-  c.width = 2 * WIDE; c.height = WIDE;
+  c.width = SIDE; c.height = 2 * WIDE;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.drawImage(all, 0, -SIDE);
-  const px = g.getImageData(0, 0, 2 * WIDE, WIDE).data, hair = new Uint8Array(WIDE * WIDE * 4);
-  let some = 0;
-  for (let y = 0; y < WIDE; y++) for (let x = 0; x < WIDE; x++) {
-    const o = 4 * (y * WIDE + x), i = 4 * (2 * y * WIDE + x), a = px[i + 4 * WIDE];
-    for (let k = 0; k < 3; k++) hair[o + k] = px[i + k];
-    some += hair[o + 3] = a < 10 ? 0 : a;
-  }
+  const [hair, around] = takeOut(g.getImageData(0, 0, SIDE, 2 * WIDE).data);
   const picture = await createImageBitmap(all, 0, 0, SIDE, SIDE);
   all.close();
-  return { identity: p.identity, habit: p.habit, style: p.style, picture, hair: { size: WIDE, pixels: hair, some: some > 0 } };
+  return { identity: p.identity, habit: p.habit, style: p.style, picture, hair: { size: WIDE, pixels: hair.pixels, some: hair.some, cap: around.some ? { pixels: around.pixels, thick: thicknessOf(p.thick), rough: p.rough } : null } };
 }
 
 const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, BROW = 10, CLOTH = 11;
@@ -340,6 +335,8 @@ function build(m, mine, opts, photo, pm) {
     [SCLERA]: col('#f1eeea'), [IRIS]: iris, [PUPIL]: col('#050505'),
   };
   if (photo) flat[SCLERA] = col(manner.white || (drawing ? '#fbf8f4' : '#c9c3bd'));
+  const real = !!photo && !drawing;
+  if (real) { flat[SOCK] = col('#564644'); flat[TEETH] = col('#e6dfd1'); flat[TONGUE] = col('#a5787a'); flat[GUM] = col('#b98684'); }      // nearly grey: the picture's curve takes the grey out of what is dark, and leaves a red lamp
   if (drawing) { flat[SOCK] = col('#3a1218'); flat[GUM] = col('#a8434c'); if (manner.eye === 'dot') { flat[SCLERA] = toneOf(pm, photo.picture); flat[IRIS] = flat[PUPIL] = col('#17121a'); } }
   if (manner && manner.stone) { const s = col(manner.skin); for (const k of [GUM, TEETH, TONGUE, SCLERA]) flat[k] = s.clone().multiplyScalar(0.86); flat[SOCK] = s.clone().multiplyScalar(0.12); flat[IRIS] = s.clone().multiplyScalar(0.62); flat[PUPIL] = s.clone().multiplyScalar(0.30); }
   if (manner && manner.flat === 'manga') for (const k of [GUM, TONGUE]) flat[k] = col('#8a8a8a');
@@ -364,7 +361,7 @@ function build(m, mine, opts, photo, pm) {
   if (r) {
     const reach = own ? fitTo(own) : null;
     outfit = dressGnm(m, base, joints, reach ? Object.assign({}, r, { fit: reach }) : r, {
-      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, drawn: drawing, photoHair: photo && { ...photo.hair, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)) },
+      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, drawn: drawing, photoHair: photo && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)) },
       colours: { hair: tone(hair), tips: own ? tone(hair) : calm(col(r.tips), vivid), wear: tone(shirt), wear2: tone(calm(col(r.wear2), vivid)) },
     });
   }
@@ -376,6 +373,8 @@ function build(m, mine, opts, photo, pm) {
   for (let i = 0; i < n; i++) if (a.cls[i] === TONGUE) tongue.push(i);
   const zs = tongue.map((i) => base[i * 3 + 2]), z0 = Math.min(...zs), z1 = Math.max(...zs);
   const tip = zs.map((z) => (z - z0) / (z1 - z0));
+  // Not in the mouth of somebody's photo, next to real lips.
+  const inMouth = real ? [1, 1.05, 1.05] : [0.75, 1.15, 1.2];
   const makeup = r ? markSkin(r, base, joints, { skin, flush }) : null;
   for (let i = 0; i < n; i++) {
     const k = a.cls[i], ao = a.ao[i] / 255;
@@ -388,9 +387,10 @@ function build(m, mine, opts, photo, pm) {
     if (worn && k === SKIN && worn.beard[i]) c.lerp(brow, worn.beard[i]);
     // Light that reaches a crease has bounced off skin: it goes red before it
     // goes dark.
-    color[i * 3] = 255 * Math.min(1, c.r * ao ** 0.75);
-    color[i * 3 + 1] = 255 * Math.min(1, c.g * ao ** 1.15);
-    color[i * 3 + 2] = 255 * Math.min(1, c.b * ao ** 1.2);
+    const by = k >= SOCK && k <= TONGUE ? inMouth : [0.75, 1.15, 1.2];
+    color[i * 3] = 255 * Math.min(1, c.r * ao ** by[0]);
+    color[i * 3 + 1] = 255 * Math.min(1, c.g * ao ** by[1]);
+    color[i * 3 + 2] = 255 * Math.min(1, c.b * ao ** by[2]);
   }
 
   // --- Geometry: one vertex buffer, one draw per material ---
@@ -514,11 +514,14 @@ function build(m, mine, opts, photo, pm) {
     tongue.forEach((i, j) => {
       const ao = a.ao[i] / 255, k = out * Math.min(1, tip[j] * 1.6);
       c.copy(flat[TONGUE]).lerp(pink, k);
-      [0.75, 1.15, 1.2].forEach((e2, x) => { color[i * 3 + x] = 255 * Math.min(1, [c.r, c.g, c.b][x] * (ao ** e2 * (1 - k) + 0.95 * k)); });
+      inMouth.forEach((e2, x) => { color[i * 3 + x] = 255 * Math.min(1, [c.r, c.g, c.b][x] * (ao ** e2 * (1 - k) + 0.95 * k)); });
     });
     colAttr.needsUpdate = true;
   }
 
+  const seal = photo ? createSeal(lipsOf(m, base, n)) : null;
+  // Its lower teeth stand on the lip like beads: a little further down, behind it.
+  if (photo) { const [, s, k, scale] = m.shapeByName.get('jaw_drop'); for (let i = s; i < s + k; i++) if (a.cls[a.shapeIndex[i]] === TEETH && a.shapeDelta[3 * i + 1] * scale < -0.004) base[3 * a.shapeIndex[i] + 1] -= 0.0018; }
   function deform(st) {
     weights.clear();
     // Some open eyes read as half shut: that much is this person's, not a blink.
@@ -551,6 +554,7 @@ function build(m, mine, opts, photo, pm) {
         pos[p] += a.shapeDelta[d] * g; pos[p + 1] += a.shapeDelta[d + 1] * g; pos[p + 2] += a.shapeDelta[d + 2] * g;
       }
     }
+    if (seal) seal(pos, shutness(st.shape));
     if (out > 0.01) {
       // The baked file sets the tongue back and down so that it does not hide
       // the teeth; coming out it must clear them and the lip, and hangs a little.

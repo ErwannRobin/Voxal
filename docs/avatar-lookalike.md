@@ -24,8 +24,11 @@ The names are of kinds of drawing, not of works or characters: those belong to s
 by itself when *Looks like me* is picked and there are no pictures yet.
 
 1. **Advice**: light on the face, all the hair in the picture, better without glasses.
-2. **Five views**: front, left, right, chin up, chin down. The camera is shown mirrored in a
-   circle whose edge fills as each is done, with an arrow and a dot for where the head points.
+2. **Six views**: front (mouth closed), left, right, chin up, chin down, and the **top of the
+   head**. The camera is shown mirrored in a circle whose edge fills as each is done, with an
+   arrow for where to turn. For the last one the head bows until a sound: nobody can read the
+   screen then, and the tracker loses a face that looks at the floor. So a picture is taken at
+   every step of the way down, and the lowest one counts, also when the face is gone after it.
    `tipFor()` says one thing at a time: no face, too far, hair cut off, too dark, relax, more,
    less, hold still. A view that will not come can be skipped after 6 s.
 3. **Making it**: the capture below with `aim()`: only the view asked for is taken, and nothing
@@ -60,16 +63,26 @@ alone, and people did not look like themselves. Now:
    mean of several is a blur. The landmarks pull the skin onto the exact place.
    The slope of the room's light is taken off. Hair, clothes and the wall are kept out,
    and what nobody saw is filled from the skin around it.
-5. **Hair** (`bakeHair()`, `photo-hair.js`). The front picture's own hair, cut out by the Hair
-   Segmenter, on two sheets shaped around the head: one over the skull, one behind the neck.
+   **The lips** are painted from a closed mouth (`cleanLips()`): teeth, the dark between them and
+   the shade at their edge go, and what is missing is filled from the lips themselves.
+5. **Hair**, cut out of every picture by the Hair Segmenter, in two parts (`photo-hair.js` has the
+   geometry of both):
+   - **All around the head** (`photo-cap.js`): how thick it is, measured on the outline of the head
+     in each picture, and its colours, from the picture that sees each place straightest. The
+     light of the pictures is made equal first. It is laid out on a disc: the crown in the middle,
+     the forehead below, the nape at the edge. The picture of the bowed head gives the top. What
+     nobody saw (the back) is **invented**: pieces of the seen hair are woven on.
+   - **From the front** (`bakeHair()`): that picture strand by strand, on two sheets, one over the
+     skull and one behind the neck, for locks that hang and the exact hairline.
 6. **Style** (`photo-style.js`, drawn by the same worker through `photo-styler.js`). The skin and
    the hair are drawn over: flat steps of light and ink (comic, manga, pop art), a few simple
    shapes (clear line, yellow cartoon), strokes (painted), pencil, stripes (blue), stone. A skin
    keeps its own tone where the style has skin colours. How the head is then lit, outlined and
    shaped (large eyes, pointed ears) is `photo-look.js`'s, at the receiver. *Anime* is the
    exception: the drawn head of `toon-head.js`, from the traits alone, with no picture.
-7. **Out**: one JPEG of 1024 x 1536 px, the skin above the hair and its mask, one byte a number,
-   and the style (`photo.js`): 64 to 86 KB for the clips below, 128 KB at most.
+7. **Out**: one JPEG of 1024 x 2048 px, the skin above the two pictures of hair and their masks,
+   one byte a number, the hair's thickness (40 x 40 bytes) and the style (`photo.js`): 78 to
+   97 KB for the heads below, 128 KB at most.
 
 Without the set-up it is painted again as better pictures come, less and less often (3 s, 6 s,
 12 s…), when glasses come on or off, and from nothing when someone else sits down: the first
@@ -139,10 +152,13 @@ With a photo (`photoSkin()` in `gnm-head.js`) the skin is a mesh of its own with
 on it, part of it shown whatever the light (`glow` of its style in `photo-look.js`), since a
 photo already has a face's small shadows; a drawn style is flat colour with an outline. Its
 brows, beard and glasses are in the picture; the two simple drawings (clear line, yellow
-cartoon) leave the glasses out of it and wear drawn ones. The hair is the picture's too, on its
-two sheets (`photoSheets()` in `gnm-wear.js`). Clothes are those of the other heads. On an Apple M5 a head with a photo took 4.7 ms a frame, one without 6.0 ms, both
+cartoon) leave the glasses out of it and wear drawn ones. The hair is the picture's too
+(`photoLocks()` in `gnm-wear.js`): a surface all around the skull, small locks that stand out of
+it so that its outline is not a helmet's, and the two front sheets. GNM's mouth does not close by
+itself at rest, and its lips can go through each other: `lips.js` closes it whenever the tracker
+says that it is shut. Clothes are those of the other heads. On an Apple M5 a head with a photo took 4.7 ms a frame, one without 6.0 ms, both
 with a read-back that a call does not have (measured before the hair of `hair.js`, which
-costs more, and before the larger picture and its hair).
+costs more, and before the larger picture and its hair, front and all around).
 
 ## Checked on real people
 
@@ -167,11 +183,14 @@ Known limits of the photo:
 - What is in front of the face is painted on it: a headset's microphone, a hand, the
   frame of thin glasses. Faint hair stains can stay under the hairline.
 - A yellow lamp or a window to one side is only partly taken off.
-- The neck, the ears from most sides and the back of the head are plain skin.
-- The hair is a picture on two sheets: right from the front and up to some 40° of turning, flat
-  beyond. Hair cut off by the camera's picture is missing: the set-up asks to move back.
+- The neck and the ears from most sides are plain skin.
+- The back of the hair is invented, and without the set-up its sides and top too: then short hair
+  ends in a straight line at the temple, and a headset's band can leave faint lines.
+- Long hair is short of depth behind the shoulders: from behind there is a gap (a call does not
+  show that side). Hair cut off by the camera's picture is missing: the set-up asks to move back.
 - The set-up was driven end to end by a 3D head before a fake camera, and by its test: not yet
-  by a real person in front of a real camera.
+  by a real person in front of a real camera. The same goes for the bowed head: how much less than
+  the truth the tracker says of it (`bowedOn()`) was measured on 3D heads only.
 - Google's landmarks are not in the desktop and mobile apps, and on the web only with
   `TONGUE_ASSETS=1`: MediaPipe's are used there.
 
@@ -194,5 +213,5 @@ real measuring, format and drawing. `tests/e2e/mesh-lookalike.spec.js`: between 
 peers, with a late guest, a new face and a new host, traits and photo.
 `tests/e2e/unit-avatar-photo.spec.js`: heads of a known shape are drawn flat, then
 fitted, painted, drawn over in each style, sent, worn, and refused when they are not what they
-should be; and the set-up: its advice, its steps with the real capture and worker, what is kept
+should be; hair all around with and without a picture from above; lips that close; and the set-up: its advice, its steps with the real capture and worker, what is kept
 and what is deleted.

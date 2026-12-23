@@ -73,14 +73,15 @@ const vivid = (c, k) => { const g = lum(...c); return c.map((v) => clamp(g + (v 
 export const YELLOW = [255, 214, 46], BLUE = [58, 118, 186];
 const PAPER = [250, 246, 236];
 
-// skin: RGBA, S x S; hair: { pixels: RGBA (alpha: how much is hair), size } or null;
+// skin: RGBA, S x S; hair: { pixels: RGBA (alpha: how much is hair), size, around: the same
+// of the hair all around, or none } or null;
 // rest: where on the plain head each point of the skin is (3 numbers a point, metres;
-// y 0: nowhere); lip: 0-1 a point. → { skin: RGBA, hair: RGBA | null }, new ones.
+// y 0: nowhere); lip: 0-1 a point. → { skin: RGBA, hair, around: RGBA | null }, new ones.
 // glasses: true when the person wears some: a simple drawing has its own, and leaves out
 // what the picture shows of them.
 export function drawOver(style, skin, S, hair, rest, lip, glasses = false) {
   const how = HOW[style];
-  if (!how) return { skin, hair: hair && hair.pixels };
+  if (!how) return { skin, hair: hair && hair.pixels, around: hair && hair.around || null };
   // The skin's own usual colour: the cheeks and the forehead.
   const some = [[], [], []];
   for (let o = 0; o < S * S; o += 7) { const y = rest[3 * o + 1], x = Math.abs(rest[3 * o]); if (y > 0.24 && y < 0.285 && x > 0.022 && x < 0.055) for (let c = 0; c < 3; c++) some[c].push(skin[4 * o + c]); }
@@ -88,19 +89,23 @@ export function drawOver(style, skin, S, hair, rest, lip, glasses = false) {
   const out = new Uint8ClampedArray(skin.length);
   how.skin(skin, S, { tone, light: lum(...tone), rest, lip, out, glasses });
   for (let o = 3; o < out.length; o += 4) out[o] = 255;
-  let locks = null;
+  let locks = null, around = null;
   if (hair) {
     const n = hair.size, sums = [0, 0, 0, 0];
     for (let o = 0; o < n * n; o++) if (hair.pixels[4 * o + 3] > 200) { for (let c = 0; c < 3; c++) sums[c] += hair.pixels[4 * o + c]; sums[3]++; }
     const usual = sums.slice(0, 3).map((v) => v / Math.max(1, sums[3]));
-    locks = new Uint8ClampedArray(hair.pixels.length);
-    // How far inside the hair each point is, from 0 at its edge.
-    const a = new Float32Array(n * n);
-    for (let o = 0; o < n * n; o++) a[o] = hair.pixels[4 * o + 3] / 255;
-    how.hair(hair.pixels, n, { tone: usual, light: lum(...usual), inside: soft(a, n, 2), out: locks });
-    for (let o = 3; o < locks.length; o += 4) locks[o] = hair.pixels[o];
+    const over = (pixels) => {
+      // How far inside the hair each point is, from 0 at its edge.
+      const a = new Float32Array(n * n), to = new Uint8ClampedArray(pixels.length);
+      for (let o = 0; o < n * n; o++) a[o] = pixels[4 * o + 3] / 255;
+      how.hair(pixels, n, { tone: usual, light: lum(...usual), inside: soft(a, n, 2), out: to });
+      for (let o = 3; o < to.length; o += 4) to[o] = pixels[o];
+      return to;
+    };
+    locks = over(hair.pixels);
+    around = hair.around ? over(hair.around) : null;
   }
-  return { skin: out, hair: locks };
+  return { skin: out, hair: locks, around };
 }
 
 // --- The styles -----------------------------------------------------------------------

@@ -2,11 +2,13 @@
 // projected onto the head in the pose it was taken in, what the camera saw straight
 // on counts most, the room's light is taken off, and what no picture shows is filled
 // from the skin around it. docs/avatar-lookalike.md. No DOM.
-import { BOX, LIFT, depthsOf, onSheet } from './photo-hair.js';
+import { BOX, LIFT, depthsOf, onSheet, distance } from './photo-hair.js';
+import { lipsOf } from './lips.js';
 
 const TINY = 1e-9;
 const SHARPEN = 0.9;
 const NECK = 0.205;      // metres: the height of the chin's lower edge
+const BROWS = 0.322;                     // metres: above it there is only forehead
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const smooth = (a, b, x) => { const k = clamp((x - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
 const luma = (r, g, b) => 0.3 * r + 0.59 * g + 0.11 * b;
@@ -131,6 +133,65 @@ export function createBaker(head, photo) {
     return out;
   }
 
+  // The lips' own colour: what a mouth that was open a little showed between them (teeth,
+  // the dark inside) was painted on their edges, and is theirs no more than a shadow is.
+  const EDGE = 5;                        // px
+  const lips = lipsOf(head, rest, n), lipAt = new Map(lips.ids.map((v, j) => [v, j]));
+  function cleanLips(colour, seen, strongest, S) {
+    const place = [], blank = [], put = new Set();
+    for (let i = 0; i < faces.length; i += 3) {
+      const F = [faces[i], faces[i + 1], faces[i + 2]], J = F.map((f) => lipAt.get(corner[f]));
+      if (J.some((j) => j === undefined)) continue;
+      const mix = (f, wa, wb, wc) => f[J[0]] * wa + f[J[1]] * wb + f[J[2]] * wc;
+      scan(uv[2 * F[0]] * S, (1 - uv[2 * F[0] + 1]) * S, uv[2 * F[1]] * S, (1 - uv[2 * F[1] + 1]) * S, uv[2 * F[2]] * S, (1 - uv[2 * F[2] + 1]) * S, S, S, (x, y, wa, wb, wc) => {
+        const o = y * S + x, lip = mix(lips.lip, wa, wb, wc);
+        if (lip < 0.35 || put.has(o)) return;
+        put.add(o);
+        (seen[o] && strongest[o] >= 0.02 ? place : blank).push({ o, lip, low: mix(lips.low, wa, wb, wc) > 0.5, far: mix(lips.far, wa, wb, wc), along: mix(lips.along, wa, wb, wc), c: [colour[3 * o], colour[3 * o + 1], colour[3 * o + 2]] });
+      });
+    }
+    const tone = ({ c }) => { const g = Math.log(c[1] + 6); return [Math.log(luma(...c) + 6), Math.log(c[0] + 6) - g]; };
+    for (const low of [false, true]) {
+      const mine = place.filter((t) => t.low === low), good = mine.filter((t) => t.lip > 0.75 && t.far > 0.0028 && t.far < 0.008);
+      if (good.length < 60) continue;
+      const tones = good.map(tone), usual = [0, 1].map((k) => median(tones.map((t) => t[k])));
+      // Teeth: lighter and less red. The inside: far darker. Both only near the middle.
+      const wrong = mine.map((t) => { const [l, r] = tone(t), dl = l - usual[0], dr = usual[1] - r; return Math.max((1 - smooth(0.0035, 0.006, t.far)) * Math.max(smooth(0.10, 0.28, dl) * smooth(0.04, 0.14, dr), smooth(0.40, 0.75, -dl), smooth(0.14, 0.26, dr)), (1 - smooth(0.0015, 0.0035, t.far)) * smooth(0.04, 0.16, dl)); });
+      // Instead: what the lip is like there, further out. In the corners that is skin
+      // already: each place counts for as much as it is a lip's colour.
+      const N = 24, sum = Array.from({ length: N }, () => [0, 0, 0, 0]);
+      good.forEach((t, i) => { const s = sum[Math.min(N - 1, t.along * N | 0)], w = Math.exp(-(((tones[i][0] - usual[0]) / 0.22) ** 2) - ((Math.min(0, tones[i][1] - usual[1]) / 0.07) ** 2)); for (let k = 0; k < 3; k++) s[k] += t.c[k] * w; s[3] += w; });
+      const mean = [0, 1, 2].map((k) => median(good.map((t) => t.c[k]))), like = (u) => {
+        const s = [0, 0, 0, 0];
+        for (let i = 0; i < N; i++) { const w = Math.exp(-((((i + 0.5) / N - u) / 0.06) ** 2)); for (let k = 0; k < 4; k++) s[k] += sum[i][k] * w; }
+        const w = 4; return [0, 1, 2].map((k) => (s[k] + mean[k] * w) / (s[3] + w));
+      };
+      // Around what is wrong, and where a lip was last seen, is its dark edge.
+      const edge = new Map(), spread = (o, k) => {
+        for (let y = -EDGE; y <= EDGE; y++) for (let x = -EDGE; x <= EDGE; x++) {
+          const q = o + y * S + x, w = k * (1 - smooth(2.5, EDGE + 0.5, Math.hypot(x, y)));
+          if (w > (edge.get(q) || 0)) edge.set(q, w);
+        }
+      };
+      const unseen = blank.filter((t) => t.low === low);
+      mine.forEach((t, i) => { if (wrong[i] > 0.05) spread(t.o, wrong[i]); });
+      unseen.forEach((t) => { if (t.far < 0.006) spread(t.o, 1); });
+      unseen.forEach((t) => {
+        const c = like(t.along), k = 0.80 + 0.10 * smooth(0.5, 1, t.lip), w = smooth(0.35, 0.7, t.lip);
+        for (let j = 0; j < 3; j++) colour[3 * t.o + j] = c[j] * k;
+        strongest[t.o] = Math.max(strongest[t.o], 0.5 * w); seen[t.o] = 1;
+      });
+      mine.forEach((t) => {
+        // Toward where they meet, a lip is in the other one's shade.
+        // In the corners there is little of it but edges: what was seen counts for more.
+        const k = (edge.get(t.o) || 0) * (0.45 + 0.55 * smooth(0, 0.14, Math.min(t.along, 1 - t.along))), fold = 1 - 0.18 * (1 - smooth(0.0005, 0.004, t.far));
+        if (k < 0.01) return;
+        const c = like(t.along);
+        for (let j = 0; j < 3; j++) colour[3 * t.o + j] = t.c[j] * (1 - k) + c[j] * fold * k;
+      });
+    }
+  }
+
   // fit: fitFace()'s; views: the same ones, each with crop: { x, y, side } (px of the
   // picture) and pixels: RGBA, size x size, of that square, hair: Float32Array
   // (hairSize x hairSize, 0-1) or null, white: how much brighter the room should have
@@ -172,6 +233,9 @@ export function createBaker(head, photo) {
       const H = view.hairSize || W, hk = H / W, best = (view.crisp ? view.crisp / crispest : 1) * (vi ? 0.8 : 1);
       const wideHair = (x, y) => { const q = L.hairSize / L.size * lk; return L.hair ? L.hair[clamp((y + ly) * q | 0, 0, L.hairSize - 1) * L.hairSize + clamp((x + lx) * q | 0, 0, L.hairSize - 1)] : 0; };
       const hairAt = (x, y) => y <= y0 && L ? wideHair(x, y) : view.hair ? view.hair[clamp(y * hk | 0, 0, H - 1) * H + clamp(x * hk | 0, 0, H - 1)] : 0;
+
+      const soft = view.hair ? blurOne(view.hair instanceof Float32Array ? view.hair : Float32Array.from(view.hair), H, Math.max(1, Math.round(H * 0.01))) : null;
+      const nearHair = (x, y) => soft && y > y0 ? soft[clamp(y * hk | 0, 0, H - 1) * H + clamp(x * hk | 0, 0, H - 1)] : 0;
 
       // This picture's typical skin: the middle of the face, without hair.
       const some = [[], [], []], sample = [];
@@ -226,7 +290,9 @@ export function createBaker(head, photo) {
           read(x, y);
           // A fringe, the hairline: its first thin hairs stay on the skin, where the
           // picture of the hair (bakeHair) takes over.
-          if (brow) w *= 1 - smooth(0.45, 0.8, hairAt(x, y));
+          // But not the shade under thicker ones: it would be a line on the forehead
+          // of a turned head.
+          if (brow) w *= (1 - smooth(0.45, 0.8, hairAt(x, y))) * (1 - smooth(BROWS, BROWS + 0.008, wa * rest[3 * va + 1] + wb * rest[3 * vb + 1] + wc * rest[3 * vd + 1]) * smooth(0.03, 0.2, nearHair(x, y)) * (1 - isSkin(-0.4)));
           if (outer) w *= (1 - smooth(0.08, 0.3, hairAt(x, y))) * isSkin(-0.65);
           if (view.glasses && view.erase && !outer) w *= 1 - isFrame(wa * rest[3 * va] + wb * rest[3 * vb] + wc * rest[3 * vd], wa * rest[3 * va + 1] + wb * rest[3 * vb + 1] + wc * rest[3 * vd + 1]);
           // Under the jaw there are collars and shadows.
@@ -249,11 +315,20 @@ export function createBaker(head, photo) {
       const wide = Math.round(S / 90), even = blur(colour, seen, S, wide), own = blur(detail, seen, S, wide);
       for (let o = 0; o < S * S; o++) if (seen[o]) for (let j = 0; j < 3; j++) colour[3 * o + j] = clamp(even[3 * o + j] + detail[3 * o + j] - own[3 * o + j], 0, 255);
     }
+    cleanLips(colour, seen, strongest, S);
     // A camera's lens and the way through the texture soften it: that much is put back.
     const near1 = blur(colour, seen, S, Math.max(1, Math.round(S / 512)));
     for (let o = 0; o < S * S; o++) if (seen[o]) {
       const k = SHARPEN * luma(colour[3 * o] - near1[3 * o], colour[3 * o + 1] - near1[3 * o + 1], colour[3 * o + 2] - near1[3 * o + 2]);
       for (let j = 0; j < 3; j++) colour[3 * o + j] = clamp(colour[3 * o + j] + clamp(k, -22, 14), 0, 255);
+    }
+
+    // Where the forehead ends under the hair, its last pixels are the hair's shade.
+    const inner = distance(strongest.map((w, o) => (seen[o] && w > 0.15 ? 1 : 0)), S), was = strongest.slice();
+    for (let i = 0; i < faces.length; i += 3) {
+      const F = [faces[i], faces[i + 1], faces[i + 2]];
+      if (F.some((f) => rest[3 * corner[f] + 1] < BROWS + 0.004)) continue;
+      scan(uv[2 * F[0]] * S, (1 - uv[2 * F[0] + 1]) * S, uv[2 * F[1]] * S, (1 - uv[2 * F[1] + 1]) * S, uv[2 * F[2]] * S, (1 - uv[2 * F[2] + 1]) * S, S, S, (x, y) => { const o = y * S + x; strongest[o] = was[o] * smooth(3, 11, inner[o]); });
     }
 
     // --- What nobody saw --------------------------------------------------------
@@ -267,6 +342,16 @@ export function createBaker(head, photo) {
     for (let i = 0; i < n; i++) {
       if (p.zone[i] === 1) { all++; known += vertexW[i]; }
     }
+    // The inside of the lips is never seen by a closed mouth: it is as the lips are, not
+    // as the skin, and darker further in.
+    const redOf = (low) => { const some = lips.ids.filter((v, j) => v < n && vertexW[v] && lips.lip[j] > 0.8 && (lips.low[j] > 0.5) === low); return some.length > 8 ? [0, 1, 2].map((j) => median(some.map((v) => vertex[3 * v + j]))) : null; }, reds = [redOf(false), redOf(true)];
+    lips.ids.forEach((v, j) => {
+      const red = reds[lips.low[j] > 0.5 ? 1 : 0] || reds[0] || reds[1];
+      if (v >= n || vertexW[v] || !red || (lips.lip[j] < 0.6 && a.cls[v] === 0)) return;
+      vertexW[v] = 1;
+      const k = [0.80, 0.68, 0.70];
+      for (let x = 0; x < 3; x++) vertex[3 * v + x] = red[x] * k[x];
+    });
     // The typical skin as painted, and from it outward: each point starts with the
     // colour of the seen skin nearest to it, more and more the typical one.
     const seenAt = [];
@@ -296,32 +381,39 @@ export function createBaker(head, photo) {
       }
       for (let i = 0; i < n; i++) if (!vertexW[i] && deg[i]) for (let j = 0; j < 3; j++) vertex[3 * i + j] = sum[3 * i + j] / deg[i];
     }
-    const out = new Uint8ClampedArray(S * S * 4);
+    const out = new Uint8ClampedArray(S * S * 4), drawn = new Uint8Array(S * S);
     for (let o = 0; o < S * S; o++) { for (let j = 0; j < 3; j++) out[4 * o + j] = skin[j]; out[4 * o + 3] = 255; }
     for (let i = 0; i < faces.length; i += 3) {
       const A = faces[i], B = faces[i + 1], D = faces[i + 2], va = 3 * corner[A], vb = 3 * corner[B], vd = 3 * corner[D];
       scan(uv[2 * A] * S, (1 - uv[2 * A + 1]) * S, uv[2 * B] * S, (1 - uv[2 * B + 1]) * S, uv[2 * D] * S, (1 - uv[2 * D + 1]) * S, S, S, (tx, ty, wa, wb, wc) => {
         const o = ty * S + tx, k = smooth(0.02, 0.5, strongest[o]);
+        drawn[o] = 1;
         for (let j = 0; j < 3; j++) {
           const fill = wa * vertex[va + j] + wb * vertex[vb + j] + wc * vertex[vd + j];
           out[4 * o + j] = k ? fill + (colour[3 * o + j] - fill) * k : fill;
         }
       });
     }
+    margins(out, drawn, S);
     return { pixels: out, seen: known / Math.max(1, all), skin, balance };
   }
 
-  // The hair as the front picture shows it, laid out as photo-hair.js says. st: that
-  // view's fit; wide: { pixels: RGBA, size x size, hair: Float32Array (hairSize x
+  // This person's head at rest.
+  function shapeOf(identity) {
+    const v = Float32Array.from(rest);
+    for (let k = 0; k < K; k++) { const w = identity[k] * photo.identityScale[k], o = k * n * 3; for (let i = 0; i < n * 3; i++) v[i] += p.identity[o + i] * w; }
+    return v;
+  }
+
+  // The hair as the front picture shows it, laid out as photo-hair.js says. v: shapeOf()'s;
+  // cap: capMesh()'s, the surface it lies on, or null; st: that view's fit; wide: { pixels: RGBA, size x size, hair: Float32Array (hairSize x
   // hairSize, 0-1), crop } of a square larger than the head. gain: what brings its
   // colours to the skin's. → { pixels: RGBA (S x S; alpha: how much is hair), cut: does
   // the picture end before the hair does } or null for a bald head
-  function bakeHair(view, st, identity, wide, S, gain = [1, 1, 1]) {
-    const v = Float32Array.from(rest);
-    for (let k = 0; k < K; k++) { const w = identity[k] * photo.identityScale[k], o = k * n * 3; for (let i = 0; i < n * 3; i++) v[i] += p.identity[o + i] * w; }
-    const { front, solid } = depthsOf(v, tris, 0, tris.length), over = Float32Array.from(solid), R = st.R, C = wide.crop, W = wide.size, H = wide.hairSize, k = W / C.side, hk = H / C.side;
+  function bakeHair(view, st, v, cap, wide, S, gain = [1, 1, 1], sure = null) {
+    const { front, solid } = depthsOf(v, tris, 0, tris.length, cap), over = Float32Array.from(solid), R = st.R, C = wide.crop, W = wide.size, H = wide.hairSize, k = W / C.side, hk = H / C.side;
     const x0 = Math.max(0, C.x), y0 = Math.max(0, C.y), x1 = Math.min(view.w, C.x + C.side), y1 = Math.min(view.h, C.y + C.side), px = wide.pixels;
-    const out = new Uint8ClampedArray(S * S * 4), colour = new Float32Array(S * S * 3), known = new Uint8Array(S * S), mask = new Float32Array(S * S);
+    const out = new Uint8ClampedArray(S * S * 4), colour = new Float32Array(S * S * 3), known = new Uint8Array(S * S), mask = new Float32Array(S * S), deep = new Float32Array(S * S), kept = new Float32Array(S * S);
     let top = 0, topAll = 0, any = 0;
     for (let ty = 0; ty < S; ty++) for (let tx = 0; tx < S; tx++) {
       const x = BOX.x + (tx + 0.5) / S * BOX.side, y = BOX.y - (ty + 0.5) / S * BOX.side, a1 = x - pivot[0], b1 = y - pivot[1], c1 = onSheet(front, x, y) + LIFT - pivot[2], o = ty * S + tx;
@@ -333,9 +425,18 @@ export function createBaker(head, photo) {
       mask[o] = m; any += m;
       if (w < y0 + 4 && Math.abs(x) < 0.06) { topAll++; top += m > 0.5; }
       const sx = clamp((u - C.x) * k - 0.5, 0, W - 1.001), sy = clamp((w - C.y) * k - 0.5, 0, W - 1.001), i = sx | 0, j = sy | 0, a2 = sx - i, b2 = sy - j, q = 4 * (j * W + i);
-      if (m > 0.82) { known[o] = 1; for (let c = 0; c < 3; c++) colour[3 * o + c] = clamp(((px[q + c] * (1 - a2) + px[q + 4 + c] * a2) * (1 - b2) + (px[q + 4 * W + c] * (1 - a2) + px[q + 4 * W + 4 + c] * a2) * b2) * gain[c], 0, 255); }
+      if (m < 0.3) continue;
+      const seen = [0, 1, 2].map((c) => (px[q + c] * (1 - a2) + px[q + 4 + c] * a2) * (1 - b2) + (px[q + 4 * W + c] * (1 - a2) + px[q + 4 * W + 4 + c] * a2) * b2), like = sure ? sure([u, w], seen) : 1;
+      deep[o] = smooth(0.7, 0.9, m); kept[o] = deep[o] * like;
+      if (m > 0.82 && like > 0.5) { known[o] = 1; for (let c = 0; c < 3; c++) colour[3 * o + c] = clamp(seen[c] * gain[c], 0, 255); }
     }
     if (any < S * S * 0.004) return null;
+    // What has not the hair's colour goes. Its edge is mixed with skin or wall anyway: it
+    // stays where what is next to it does, or there would be a line round nothing.
+    if (sure) {
+      const r = Math.max(1, Math.round(S / 100)), all = blurOne(deep, S, r), some = blurOne(kept, S, r);
+      for (let o = 0; o < S * S; o++) if (mask[o] >= 0.3 && all[o] > 0.004) { const beside = smooth(0.25, 0.75, some[o] / all[o]); mask[o] *= 0.3 + 0.7 * (deep[o] ? kept[o] + (1 - deep[o]) * beside : beside); }
+    }
     // The camera's picture may end before the hair does: over the head it goes on round
     // the skull, and what hangs down fades out.
     const cut = topAll > 0 && top / topAll > 0.4, round = blurOne(over, Math.round(Math.sqrt(over.length)), 2);
@@ -344,6 +445,16 @@ export function createBaker(head, photo) {
       if (mask[o] === -1) mask[o] = cut ? smooth(0.05, 0.35, onSheet(round, x, y)) : 0;
       else if (mask[o] === -2) mask[o] = ty ? Math.max(0, mask[o - S] - (1 + 5 * streak(tx * 1.7, 0, S)) / S) : 0;
     }
+    // A flake in the air beside the head is no lock.
+    const part = new Int32Array(S * S), parts = [0];
+    for (let from = 0; from < S * S; from++) {
+      if (part[from] || mask[from] < 0.35) continue;
+      const todo = [from], id = parts.length;
+      parts.push(0); part[from] = id;
+      while (todo.length) { const o = todo.pop(), x = o % S; parts[id]++; for (const q of [x ? o - 1 : o, x < S - 1 ? o + 1 : o, o - S, o + S]) if (q >= 0 && q < S * S && !part[q] && mask[q] >= 0.35) { part[q] = id; todo.push(q); } }
+    }
+    const most = parts.reduce((a, b) => Math.max(a, b), 0);
+    for (let o = 0; o < S * S; o++) if (part[o] ? parts[part[o]] < 0.04 * most : mask[o] < 0.35) mask[o] = 0;
     // Every place has a colour, or the wall behind would show at the hair's edge.
     let have = known, from = colour;
     for (const r of [2, 6, 18, 54, 160]) {
@@ -374,7 +485,7 @@ export function createBaker(head, photo) {
     }
     return { at, lip };
   }
-  return { bake, bakeHair, chart, place, tris };
+  return { bake, bakeHair, shapeOf, chart, place, tris, pivot };
 }
 
 // Skin is between yellow and red in every colour it has: what is further out is the
@@ -384,13 +495,33 @@ export function balanceOf([r, g, b]) {
   return k.map((v) => v * l);
 }
 
-function streak(x, y, S) {
+// Between the pieces of the skin's layout there is nothing, and it bleeds in when the
+// picture is made smaller: a pale line where the lips meet. So each piece goes on a bit.
+const MARGIN = 10;
+function margins(px, drawn, S) {
+  let edge = [];
+  for (let o = 0; o < S * S; o++) if (drawn[o] && (!drawn[o - 1] || !drawn[o + 1] || !drawn[o - S] || !drawn[o + S])) edge.push(o);
+  for (let ring = 0; ring < MARGIN; ring++) {
+    const next = new Map();
+    for (const o of edge) for (const q of [o - 1, o + 1, o - S, o + S]) {
+      if (q < 0 || q >= S * S || drawn[q] || (Math.abs(q - o) === 1 && Math.floor(q / S) !== Math.floor(o / S))) continue;
+      const e = next.get(q) || [0, 0, 0, 0];
+      for (let j = 0; j < 3; j++) e[j] += px[4 * o + j];
+      e[3]++; next.set(q, e);
+    }
+    next.forEach((e, q) => { for (let j = 0; j < 3; j++) px[4 * q + j] = e[j] / e[3]; });
+    edge = [...next.keys()];
+    edge.forEach((q) => { drawn[q] = 1; });
+  }
+}
+
+export function streak(x, y, S) {
   const u = x / S * 180 + 3 * Math.sin(y / S * 9), i = Math.floor(u), f = u - i, r = (k) => { const v = Math.sin(k * 127.1) * 43758.5453; return v - Math.floor(v); };
   return r(i) * (1 - f) + r(i + 1) * f;
 }
 
 // A map of one value, the mean of a square around each place, of a N x N one.
-function blurOne(f, N, r) {
+export function blurOne(f, N, r) {
   const out = new Float32Array(f.length);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     let s = 0, c = 0;

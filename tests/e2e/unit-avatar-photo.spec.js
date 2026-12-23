@@ -34,23 +34,37 @@ async function sitterHelpers() {
 }
 
 test.describe('wire format', () => {
+  test('the skin and the two pictures of hair come back from the one picture; so do the hair\'s thickness and roughness', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { encodePhoto, decodePhoto, layOut, takeOut, thicknessOf, SIDE, HAIR, HIGH } = await import('/avatar/photo.js'), { CELLS, THICK } = await import('/avatar/photo-hair.js');
+      const skin = new Uint8ClampedArray(SIDE * SIDE * 4).fill(200), part = (r, x0) => ({ pixels: Uint8ClampedArray.from({ length: HAIR * HAIR * 4 }, (_, i) => (i % 4 === 0 ? r : i % 4 === 3 ? (((i - 3) / 4) % HAIR >= x0 ? 255 : 0) : 20)) });
+      const all = layOut(skin, part(90, 100), part(150, 400)), [front, cap] = takeOut(all.subarray(4 * SIDE * SIDE)), at = (q, x) => [q.pixels[4 * (50 * HAIR + x)], q.pixels[4 * (50 * HAIR + x) + 3]];
+      const bald = takeOut(layOut(skin, part(90, 0), null).subarray(4 * SIDE * SIDE)).map((q) => q.some);
+      const c = document.createElement('canvas'); c.width = SIDE; c.height = HIGH; c.getContext('2d').fillRect(0, 0, 9, 9);
+      const jpeg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg'))).arrayBuffer()), thick = Uint8Array.from({ length: CELLS * CELLS }, (_, i) => i % 256);
+      const back = decodePhoto(encodePhoto({ identity: new Array(32).fill(0), habit: {}, jpeg, thick, rough: 0.0021 }, ['a']), ['a']), most = Math.max(...thicknessOf(back.thick));
+      return { front: [at(front, 99), at(front, 100)], cap: [at(cap, 399), at(cap, 400)], bald, thick: back.thick.join() === thick.join(), most: Math.abs(most - THICK) < 1e-6, rough: back.rough };
+    });
+    expect(out).toEqual({ front: [[90, 0], [90, 255]], cap: [[150, 0], [150, 255]], bald: [true, false], thick: true, most: true, rough: 0.0021 });
+  });
+
   test('survives the round trip; anything else is null before any picture is decoded', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const { encodePhoto, decodePhoto, jpegSize, MAX_BYTES } = await import('/avatar/photo.js');
       const jpeg = async (w, h, type = 'image/jpeg') => { const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').fillRect(0, 0, w, h); return new Uint8Array(await (await new Promise((r) => c.toBlob(r, type))).arrayBuffer()); };
-      const names = ['a', 'b', 'c'], good = await jpeg(1024, 1536), identity = Array.from({ length: 32 }, (_, i) => (i - 16) / 5);
+      const names = ['a', 'b', 'c'], good = await jpeg(1024, 2048), identity = Array.from({ length: 32 }, (_, i) => (i - 16) / 5);
       const make = (j) => encodePhoto({ identity, habit: { a: 0.5, b: -0.25, c: 9 }, jpeg: j, style: 'comic' }, names), bytes = make(good), back = decodePhoto(bytes, names);
       const other = (f) => { const b = bytes.slice(); f(b); return decodePhoto(b, names); };
       // A few bytes that say they are 60000 x 60000.
       const bomb = make(good), sof = bomb.findIndex((v, i) => v === 0xff && bomb[i + 1] === 0xc0); bomb.set([0xea, 0x60, 0xea, 0x60], sof + 5);
       return { off: Math.max(...identity.map((v, i) => Math.abs(v - back.identity[i]))), habit: back.habit, same: back.jpeg.length === good.length && back.jpeg.every((v, i) => v === good[i]), size: jpegSize(good), style: [back.style, decodePhoto(encodePhoto({ identity, habit: {}, jpeg: good }, names), names).style], limit: [MAX_BYTES, AVATAR_PHOTO_BYTES],
-        bad: [null, 'x', [], new Uint8Array(0), bytes.slice(0, 40), decodePhoto(make(await jpeg(1024, 1024)), names), decodePhoto(make(await jpeg(1024, 1536, 'image/png')), names), decodePhoto(bomb, names), other((b) => { b[0] = 9; }), other((b) => { b[1] = 31; }), other((b) => { b[3] = 99; }), decodePhoto(make(new Uint8Array(140000)), names)].map((v) => v && v.identity ? 'taken' : decodePhoto(v, names)),
+        bad: [null, 'x', [], new Uint8Array(0), bytes.slice(0, 40), decodePhoto(make(await jpeg(1024, 1536)), names), decodePhoto(make(await jpeg(1024, 2048, 'image/png')), names), decodePhoto(bomb, names), other((b) => { b[0] = 9; }), other((b) => { b[1] = 31; }), other((b) => { b[3] = 99; }), decodePhoto(make(new Uint8Array(140000)), names)].map((v) => v && v.identity ? 'taken' : decodePhoto(v, names)),
         otherList: decodePhoto(bytes, ['a']).habit };
     });
     expect(out.off).toBeLessThan(0.02);
     expect(out.habit.a).toBeCloseTo(0.5, 1); expect(out.habit.b).toBeCloseTo(-0.25, 1); expect(out.habit.c).toBeCloseTo(1.5, 1);
     expect(out.same).toBe(true);
-    expect(out.size).toEqual([1024, 1536]);
+    expect(out.size).toEqual([1024, 2048]);
     expect(out.style).toEqual(['comic', 'natural']);
     expect(out.limit[0]).toBe(out.limit[1]);
     expect(out.bad.every((v) => v === null)).toBe(true);
@@ -158,8 +172,8 @@ test.describe('the fitted head', () => {
         for (let i = 3; i < h.length; i += 4) same = same && h[i] === locks[i];
         said[style] = [far / seen > 3, solid, same];
       }
-      const c = document.createElement('canvas'); c.width = 1024; c.height = 1536;
-      const g = c.getContext('2d'); g.fillStyle = 'rgb(200,150,125)'; g.fillRect(0, 0, 1024, 1024); g.fillStyle = '#000'; g.fillRect(0, 1024, 1024, 512);
+      const c = document.createElement('canvas'); c.width = 1024; c.height = 2048;
+      const g = c.getContext('2d'); g.fillStyle = 'rgb(200,150,125)'; g.fillRect(0, 0, 1024, 1024); g.fillStyle = '#000'; g.fillRect(0, 1024, 1024, 1024);
       const names = codec.restingShapes(head), jpeg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg'))).arrayBuffer()), bytes = codec.encodePhoto({ identity: sitter.who(2), habit: {}, jpeg }, names);
       const made = await drawPhoto({ id: 'x', bytes }, 'yellow'), back = codec.decodePhoto(made, names), again = await drawPhoto({ id: 'x', bytes }, 'yellow');
       return { said, lists: [['natural', ...DRAWN].sort(), Object.keys(LOOKS).sort(), codec.PHOTO_STYLES.slice().sort()].map((l) => l.join()), style: back.style, who: back.identity.join() === codec.decodePhoto(bytes, names).identity.join(), kept: again === made };
@@ -167,6 +181,57 @@ test.describe('the fitted head', () => {
     for (const [style, ok] of Object.entries(out.said)) expect([style, ...ok]).toEqual([style, true, true, true]);
     expect(new Set(out.lists).size).toBe(1);
     expect([out.style, out.who, out.kept]).toEqual(['yellow', true, true]);
+  });
+
+  test('the hair goes all round the head, and its top is what the picture of the bowed head shows', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { baker, who, photo } = sitter, { capOf, lensOf } = await import('/avatar/photo-cap.js'), { MID, CELLS, capMesh, locksOn, skullOn, onDisc, toDisc } = await import('/avatar/photo-hair.js'), { thicknessOf } = await import('/avatar/photo.js');
+      const v = baker.shapeOf(who(1)), W = 480, S = 256, GROWN = 0.025;
+      // Hair 2.5 cm thick on the scalp, lighter at the crown: only the picture from above shows it.
+      const view = (pitch, top) => {
+        const c = Math.cos(pitch), s = Math.sin(pitch), R = [1, 0, 0, 0, c, -s, 0, s, c], st = { R, t: [0, 0, -0.75], f: 520 };
+        const w = { w: W, h: W, top, st, wide: { crop: { x: 0, y: 0, side: W }, size: W, hairSize: W, pixels: null, hair: new Float32Array(W * W) } }, lens = lensOf(w, st, baker.pivot);
+        const paint = (draw) => { const e = document.createElement('canvas'); e.width = e.height = W; const g = e.getContext('2d', { willReadFrequently: true }); draw(g); return g.getImageData(0, 0, W, W).data; };
+        const dots = (g, want, r, off) => { for (let i = 0; i < photo.base; i++) { const p = [0, 1, 2].map((k) => v[3 * i + k] - MID[k]), l = Math.hypot(...p); if (!want(v[3 * i + 1], v[3 * i + 2])) continue; const [x, y] = lens.place(...p.map((q, k) => MID[k] + q * (1 + off / l))); g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); } };
+        const scalp = (y, z) => y > 0.335 || (z < 0 && y > 0.27), hair = (g) => dots(g, scalp, 9, GROWN - 0.008), face = (g) => { if (!top) dots(g, (y, z) => y < 0.335 && z > 0.02, 7, 0); };
+        w.wide.pixels = paint((g) => { g.fillStyle = '#d8dce4'; g.fillRect(0, 0, W, W); g.fillStyle = 'rgb(80,52,36)'; hair(g); if (top) { g.fillStyle = 'rgb(118,78,55)'; dots(g, (y) => y > 0.385, 9, GROWN - 0.008); } g.fillStyle = 'rgb(205,150,125)'; face(g); });
+        const mask = paint((g) => { g.fillStyle = '#fff'; hair(g); g.fillStyle = '#000'; face(g); });
+        for (let i = 0; i < W * W; i++) w.wide.hair[i] = mask[4 * i] / 255;
+        return w;
+      };
+      const front = view(0), above = view(0.95, true), tris = baker.tris;
+      const read = (cap) => { const thick = thicknessOf(cap.thick), at = (x, y) => { const o = Math.floor((y + 1) / 2 * S) * S + Math.floor((x + 1) / 2 * S); return [cap.pixels[4 * o], 255 * cap.alpha[o]]; }; return { views: cap.views, crown: at(0, 0), back: at(0, -0.45)[1], forehead: at(...toDisc(0, 0.315 - MID[1], 0.09))[1], high: onDisc(thick, CELLS, 0, 0) }; };
+      const one = capOf(v, tris, baker.pivot, [front], S), both = capOf(v, tris, baker.pivot, [front, above], S), skull = skullOn(v, tris, 0, tris.length), thick = thicknessOf(both.thick), on = (x, y) => onDisc(both.alpha, S, x, y);
+      const mesh = capMesh(skull, thick, on), locks = locksOn(skull, thick, on, 0.004), nobody = { ...front, wide: { ...front.wide, hair: new Float32Array(W * W) } };
+      return { one: read(one), both: read(both), bald: capOf(v, tris, baker.pivot, [nobody], S), mesh: mesh.index.length > 3000 && mesh.pos.every(Number.isFinite), locks: locks.index.length / 9, solid: locks.pos.every(Number.isFinite) };
+    });
+    expect(out.bald).toBe(null);
+    for (const cap of [out.one, out.both]) {
+      expect(cap.crown[1]).toBeGreaterThan(200); expect(cap.back).toBeGreaterThan(200); expect(cap.forehead).toBeLessThan(60);
+      expect(cap.high).toBeGreaterThan(0.012); expect(cap.high).toBeLessThan(0.04);
+    }
+    // Brown as from the front, until somebody has seen the top.
+    expect(out.both.crown[0]).toBeGreaterThan(out.one.crown[0] + 12);
+    expect([out.mesh, out.solid, out.locks > 300]).toEqual([true, true, true]);
+  });
+
+  test('a slack mouth closes, lips that went through each other come apart, an open one stays open', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { head, baker, who, photo } = sitter, { lipsOf, createSeal, shutness } = await import('/avatar/lips.js');
+      const rest = baker.shapeOf(new Array(32).fill(0)), mine = baker.shapeOf(who(2)), lips = lipsOf(head, rest, photo.base), seal = createSeal(lips);
+      // Metres between the upper lip's lowest and the lower lip's highest edge, in the middle.
+      const gap = (pos) => { let up = Infinity, down = -Infinity; lips.ids.forEach((v, j) => { if (lips.lip[j] < 0.78 || lips.far[j] > 0.006 || Math.abs(lips.along[j] - 0.5) > 0.06) return; const y = pos[3 * v + 1]; if (lips.low[j] < 0.5) up = Math.min(up, y); else down = Math.max(down, y); }); return up - down; };
+      const apart = (d, k) => { const p = mine.slice(); lips.ids.forEach((v, j) => { p[3 * v + 1] += (lips.low[j] < 0.5 ? 0.5 : -0.5) * d; }); const was = gap(p); seal(p, k); return [was * 1000, gap(p) * 1000, p.every(Number.isFinite)]; };
+      const say = (o) => shutness((n) => o[n]), chin = [0, 1, 2].map((k) => mine[3 * photo.a.skinVertex[0] + k]);
+      return { slack: apart(0.004, 1), crossed: apart(-0.006, 1), open: apart(0.004, 0), chin, shut: [say({}), say({ jawOpen: 0.4 }), say({ jawOpen: 0.4, mouthClose: 0.5 }), say({ mouthUpperUpLeft: 0.6, mouthUpperUpRight: 0.6 })] };
+    });
+    expect(out.slack[0]).toBeGreaterThan(2);
+    expect(Math.abs(out.slack[1])).toBeLessThan(1);
+    expect(out.crossed[0]).toBeLessThan(-2);
+    expect(out.crossed[1]).toBeGreaterThan(-1.6);
+    expect(out.open[1]).toBeCloseTo(out.open[0], 3);
+    expect([out.slack[2], out.crossed[2]]).toEqual([true, true]);
+    expect(out.shut).toEqual([1, 0, 1, 0]);
   });
 
   test('long hair closes behind the neck, and hair on the shoulders does not', async ({ page }) => {
@@ -182,7 +247,7 @@ test.describe('the fitted head', () => {
 
   test('a head wears it, takes it off, and does without one it cannot read', async ({ page }) => {
     const out = await page.evaluate(async () => {
-      const { codec, head } = sitter, c = document.createElement('canvas'); c.width = 1024; c.height = 1536;
+      const { codec, head } = sitter, c = document.createElement('canvas'); c.width = 1024; c.height = 2048;
       const g = c.getContext('2d'); g.fillStyle = '#2060d0'; g.fillRect(0, 0, 1024, 1024);   // and under the skin: no hair
       const jpeg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg'))).arrayBuffer()), bytes = codec.encodePhoto({ identity: sitter.who(1), habit: {}, jpeg }, codec.restingShapes(head));
       const broken = bytes.slice(0, 400);
@@ -276,16 +341,46 @@ test.describe('in the room', () => {
   });
 });
 
+// In the page: opens the set-up before a camera that shows a head which does as it is told.
+async function guidedHelpers() {
+  const { head, photo, fit, baker, who, quat, points } = sitter, model = fit.fitModel(head, photo, 'mediapipe'), cam = document.createElement('canvas'), g = cam.getContext('2d', { willReadFrequently: true });
+  cam.width = 640; cam.height = 480;
+  const shoot = (yaw) => {
+    const { points: p, at } = points(model, who(1), yaw), t = baker.tris;
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, 640, 480); g.fillStyle = g.strokeStyle = 'rgb(205,150,125)'; g.beginPath();
+    for (let i = 0; i < t.length; i += 3) if (at.face[t[i]] > 0) { g.moveTo(at.x[t[i]], at.y[t[i]]); g.lineTo(at.x[t[i + 1]], at.y[t[i + 1]]); g.lineTo(at.x[t[i + 2]], at.y[t[i + 2]]); }
+    g.fill(); g.stroke();
+    g.fillStyle = '#181008';
+    [[468, 33, 133], [473, 362, 263]].forEach(([i, a, b]) => { for (const k of [0, 1]) p[2 * i + k] = (p[2 * a + k] + p[2 * b + k]) / 2; g.beginPath(); g.arc(p[2 * i], p[2 * i + 1], 7, 0, 7); g.fill(); });
+    return Array.from({ length: 478 }, (_, i) => ({ x: p[2 * i] / 640, y: p[2 * i + 1] / 480, z: 0 }));
+  };
+  window._stopped = [];
+  navigator.mediaDevices.getUserMedia = async () => { const s = cam.captureStream(5); s.getTracks().forEach((t) => { const stop = t.stop.bind(t); t.stop = () => { _stopped.push('camera'); stop(); }; }); return s; };
+  let turned = 0;
+  FaceAvatar.startTracker = (stream, onFrame, opts) => {
+    const guide = opts.guide({ segment: async (c) => new Float32Array(c.width * c.height), names: FaceAvatar.BLENDSHAPES, glr: false }), still = new Float32Array(52);
+    const timer = setInterval(() => {
+      const want = { left: 0.5, right: -0.5 }[_dialog && _dialog.step()] || 0;
+      turned += Math.max(-0.12, Math.min(0.12, want - turned));
+      guide.feed(cam, shoot(turned), 640, 480, quat(turned), still, () => 0);
+    }, 45);
+    return { ready: Promise.resolve(true), stop() { clearInterval(timer); guide.stop(); _stopped.push('tracker'); } };
+  };
+  window._dialog = null; window._picked = [];
+  window._dialog = await FaceAvatar.openSetup({ onPick: (c) => _picked.push(c) });
+}
+
 test.describe('the guided set-up', () => {
   test('says what is wrong, one thing at a time', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const { tipFor } = await import('/avatar/setup.js'), ok = { face: true, height: 0.45, top: 0.1, light: 130, yaw: 0, pitch: 0.1, moved: 0, open: 0, shut: 0 }, at = [0, 0.1];
       const say = (name, over) => tipFor(name, { ...ok, ...over }, at);
       return { front: [{}, { face: false }, { height: 0.1 }, { top: -0.05 }, { light: 20 }, { open: 0.4 }, { shut: 0.9 }, { moved: 0.05 }].map((o) => say('front', o)),
-        left: [{}, { yaw: 0.2 }, { yaw: 0.4 }, { yaw: 0.9 }, { yaw: -0.4 }].map((o) => say('left', o)), right: [{ yaw: -0.4 }, { yaw: 0.4 }].map((o) => say('right', o)),
-        up: [{ pitch: -0.05 }, { pitch: -0.2 }].map((o) => say('up', o)), down: [{ pitch: 0.25 }, { pitch: 0.35 }].map((o) => say('down', o)) };
+        left: [{}, { yaw: 0.3 }, { yaw: 0.5 }, { yaw: 0.9 }, { yaw: -0.4 }].map((o) => say('left', o)), right: [{ yaw: -0.5 }, { yaw: 0.4 }].map((o) => say('right', o)),
+        up: [{ pitch: -0.05 }, { pitch: -0.2 }].map((o) => say('up', o)), down: [{ pitch: 0.25 }, { pitch: 0.35 }].map((o) => say('down', o)),
+        top: [{ pitch: 0.5 }, { face: false }, { height: 0.1 }, { pitch: 0.9, height: 0.1, open: 0.4, light: 20 }].map((o) => say('top', o)) };
     });
-    expect(out).toEqual({ front: ['', 'face', 'far', 'cut', 'dark', 'mouth', 'mouth', 'still'], left: ['', 'more', '', 'less', ''], right: ['', ''], up: ['more', ''], down: ['more', ''] });
+    expect(out).toEqual({ front: ['', 'face', 'far', 'cut', 'dark', 'mouth', 'mouth', 'still'], left: ['', 'more', '', 'less', ''], right: ['', ''], up: ['more', ''], down: ['more', ''], top: ['', '', 'far', ''] });
   });
 
   test('is asked for once; what it made is kept on this device, worn in any style, and deleted', async ({ page }) => {
@@ -324,38 +419,12 @@ test.describe('the guided set-up', () => {
   test('step by step to a choice of styles, with the real capture and worker', async ({ page }) => {
     test.setTimeout(90_000);
     await page.evaluate(sitterHelpers);
-    await page.evaluate(async () => {
-      const { head, photo, fit, baker, who, quat, points } = sitter, model = fit.fitModel(head, photo, 'mediapipe'), cam = document.createElement('canvas'), g = cam.getContext('2d', { willReadFrequently: true });
-      cam.width = 640; cam.height = 480;
-      const shoot = (yaw) => {
-        const { points: p, at } = points(model, who(1), yaw), t = baker.tris;
-        g.fillStyle = '#ffffff'; g.fillRect(0, 0, 640, 480); g.fillStyle = g.strokeStyle = 'rgb(205,150,125)'; g.beginPath();
-        for (let i = 0; i < t.length; i += 3) if (at.face[t[i]] > 0) { g.moveTo(at.x[t[i]], at.y[t[i]]); g.lineTo(at.x[t[i + 1]], at.y[t[i + 1]]); g.lineTo(at.x[t[i + 2]], at.y[t[i + 2]]); }
-        g.fill(); g.stroke();
-        g.fillStyle = '#181008';
-        [[468, 33, 133], [473, 362, 263]].forEach(([i, a, b]) => { for (const k of [0, 1]) p[2 * i + k] = (p[2 * a + k] + p[2 * b + k]) / 2; g.beginPath(); g.arc(p[2 * i], p[2 * i + 1], 7, 0, 7); g.fill(); });
-        return Array.from({ length: 478 }, (_, i) => ({ x: p[2 * i] / 640, y: p[2 * i + 1] / 480, z: 0 }));
-      };
-      window._stopped = [];
-      navigator.mediaDevices.getUserMedia = async () => { const s = cam.captureStream(5); s.getTracks().forEach((t) => { const stop = t.stop.bind(t); t.stop = () => { _stopped.push('camera'); stop(); }; }); return s; };
-      let turned = 0;
-      FaceAvatar.startTracker = (stream, onFrame, opts) => {
-        const guide = opts.guide({ segment: async (c) => new Float32Array(c.width * c.height), names: FaceAvatar.BLENDSHAPES, glr: false }), still = new Float32Array(52);
-        const timer = setInterval(() => {
-          const want = { left: 0.5, right: -0.5 }[_dialog && _dialog.step()] || 0;
-          turned += Math.max(-0.12, Math.min(0.12, want - turned));
-          guide.feed(cam, shoot(turned), 640, 480, quat(turned), still, () => 0);
-        }, 45);
-        return { ready: Promise.resolve(true), stop() { clearInterval(timer); guide.stop(); _stopped.push('tracker'); } };
-      };
-      window._dialog = null; window._picked = [];
-      window._dialog = await FaceAvatar.openSetup({ onPick: (c) => _picked.push(c) });
-    });
+    await page.evaluate(guidedHelpers);
     await page.click('.avatar-setup .btn-primary');
     const step = (name) => page.waitForFunction((n) => _dialog.step() === n, name, { timeout: 25_000 });
     for (const name of ['front', 'left', 'right', 'up']) await step(name);
     const skip = () => page.evaluate(() => { document.querySelector('.avatar-setup .btn-secondary').click(); });
-    await skip(); await step('down'); await skip();
+    await skip(); await step('down'); await skip(); await step('top'); await skip();
     await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'styles', { timeout: 30_000 });
     expect(await page.locator('.avatar-setup-card').evaluateAll((l) => l.map((b) => b.dataset.style))).toEqual(await page.evaluate(() => FaceAvatar.LIKE_STYLES));
     await page.click('.avatar-setup-card[data-style="manga"]');
@@ -364,5 +433,23 @@ test.describe('the guided set-up', () => {
     await expect(page.locator('.avatar-setup')).toHaveCount(0);
     const out = await page.evaluate(async () => { const m = await FaceAvatar.readMe(), { openPhoto } = await import('/avatar/gnm-head.js'); return { worn: FaceAvatar.readStyle(), picked: _picked, has: FaceAvatar.hasMe(), style: (await openPhoto(m.photo.bytes)).style, stopped: _stopped }; });
     expect(out).toEqual({ worn: 'me-manga', picked: ['me-manga'], has: true, style: 'natural', stopped: ['tracker', 'camera'] });
+  });
+
+  test('pictures that do not work are taken again, and then it goes on', async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.evaluate(sitterHelpers);
+    // The first answer of the worker is that nothing fits.
+    await page.evaluate(() => {
+      const Real = Worker; let first = true;
+      window.Worker = class extends Real { set onmessage(f) { super.onmessage = (e) => { if (first && e.data.type === 'photo') { first = false; f({ data: { type: 'none', id: e.data.id } }); } else f(e); }; } };
+    });
+    await page.evaluate(guidedHelpers);
+    await page.click('.avatar-setup .btn-primary');
+    const step = (name) => page.waitForFunction((n) => _dialog.step() === n, name, { timeout: 25_000 });
+    const rest = async () => { for (const name of ['left', 'right', 'up', 'down', 'top']) { await step(name); await page.evaluate(() => { document.querySelector('.avatar-setup .btn-secondary').click(); }); } };
+    await step('front'); await rest();
+    await expect(page.locator('.avatar-setup-tip')).toHaveText(/did not work/, { timeout: 25_000 });
+    await step('front'); await rest();
+    await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'styles', { timeout: 25_000 });
   });
 });

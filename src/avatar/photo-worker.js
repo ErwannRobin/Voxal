@@ -4,8 +4,8 @@
 // In:  { type: 'load', assets, glr: use Google's landmarks where its files are }
 //      { type: 'view', key, picture: ImageBitmap, square, 448 px or more, w, h, crop, q, weights,
 //        marks: Float32Array (MediaPipe's, px of the camera's picture), hair (448 x 448),
-//        white, crisp, glasses, wide: { picture, crop, hair, hairSize } of a larger square
-//        (the front view's) or null }
+//        white, crisp, glasses, wide: { picture, crop, hair, hairSize } of a larger square,
+//        or null, top: the head is bowed, and only its hair is wanted }
 //        (another one with a key replaces it)
 //      { type: 'forget' }                 all views
 //      { type: 'paint', id }              from the views so far, 'front' first
@@ -16,9 +16,11 @@
 //      { type: 'styled', id, bytes }
 //      { type: 'failed', error }
 import { parse } from './gnm-file.js';
-import { fitModel, fitWell } from './photo-fit.js';
+import { fitModel, fitWell, fitFace } from './photo-fit.js';
 import { createBaker } from './photo-bake.js';
-import { encodePhoto, decodePhoto, restingShapes, layOut, SIDE, HIGH, HAIR, MAX_BYTES } from './photo.js';
+import { capOf } from './photo-cap.js';
+import { skullOn, capMesh, onDisc } from './photo-hair.js';
+import { encodePhoto, decodePhoto, restingShapes, layOut, takeOut, thicknessOf, SIDE, HIGH, HAIR, MAX_BYTES } from './photo.js';
 import { drawOver } from './photo-style.js';
 import { openGlr } from './glr.js';
 import { SIZE } from './tongue.js';
@@ -66,13 +68,13 @@ async function pointsOf(v, kind) {
   return { ...v, ...v.glr };
 }
 
-// The JPEG as fine as fits. of: { identity, habit }
+// The JPEG as fine as fits. of: { identity, habit, style, thick, rough }
 async function encode(pixels, of) {
   const out = new OffscreenCanvas(SIDE, HIGH);
   out.getContext('2d').putImageData(new ImageData(pixels, SIDE, HIGH), 0, 0);
   for (const quality of QUALITY) {
     const jpeg = new Uint8Array(await (await out.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer());
-    const bytes = encodePhoto({ identity: of.identity, habit: of.habit, jpeg, style: of.style }, restingShapes(head));
+    const bytes = encodePhoto({ identity: of.identity, habit: of.habit, thick: of.thick, rough: of.rough, jpeg, style: of.style }, restingShapes(head));
     if (bytes.length <= ENOUGH || quality === QUALITY[QUALITY.length - 1]) return bytes;
   }
 }
@@ -86,10 +88,24 @@ async function drawn({ id, bytes, style, glasses }) {
   const picture = await createImageBitmap(new Blob([p.jpeg], { type: 'image/jpeg' })), ctx = new OffscreenCanvas(SIDE, HIGH).getContext('2d', { willReadFrequently: true });
   ctx.drawImage(picture, 0, 0);
   picture.close();
-  const skin = ctx.getImageData(0, 0, SIDE, SIDE).data, hair = ctx.getImageData(0, SIDE, HAIR, HAIR).data, mask = ctx.getImageData(HAIR, SIDE, HAIR, HAIR).data;
-  for (let o = 0; o < mask.length; o += 4) hair[o + 3] = mask[o];
-  const made = drawOver(style, skin, SIDE, { pixels: hair, size: HAIR }, chart.at, chart.lip, glasses), out = await encode(layOut(made.skin, { pixels: made.hair }), { ...p, style });
+  const skin = ctx.getImageData(0, 0, SIDE, SIDE).data, [hair, cap] = takeOut(ctx.getImageData(0, SIDE, SIDE, 2 * HAIR).data);
+  const made = drawOver(style, skin, SIDE, { pixels: hair.pixels, around: cap.pixels, size: HAIR }, chart.at, chart.lip, glasses), out = await encode(layOut(made.skin, { pixels: made.hair }, { pixels: made.around }), { ...p, style });
   self.postMessage({ type: 'styled', id, bytes: out }, [out.buffer]);
+}
+
+// Every picture says something of the hair, also one that the face was not fitted to: its
+// head's shape is known by then. The front one first.
+const POSED = 9;                         // of a landmark's distance, in the units of photo-fit.js's limits
+function hairViews(model, seen, fit) {
+  const out = [], resting = Object.fromEntries(Object.entries(fit.habit).map(([k, w]) => [k, Math.max(0, w)]));
+  for (const v of seen) {
+    if (!v.wide || !v.wide.hair) continue;
+    // A bowed face is seen from above, and the tracker reads an expression into that.
+    const i = fit.kept.indexOf(v), st = i >= 0 ? fit.views[i] : fitFace(model, [v.top ? { ...v, weights: resting } : v], { known: fit, still: v.top ? 0.05 : 0 }).views[0];
+    if (i < 0 && st.off / v.unit > POSED) continue;
+    out[i === 0 ? 'unshift' : 'push']({ ...v, st });
+  }
+  return out;
 }
 
 async function paint({ id }) {
@@ -97,12 +113,14 @@ async function paint({ id }) {
   for (const kind of glr ? ['glr', 'mediapipe'] : ['mediapipe']) {
     const seen = [];
     for (const v of mine) seen.push(await pointsOf(v, kind));
-    const fit = fitWell(modelFor(kind), seen);
+    const fit = fitWell(modelFor(kind), seen.filter((v) => !v.top));
     if (!fit) continue;
-    const made = baker.bake(modelFor(kind), fit.kept, fit, SIDE), front = fit.kept[0];
-    const hair = front.wide && front.wide.hair ? baker.bakeHair(front, fit.views[0], fit.identity, front.wide, HAIR, made.balance.map((v) => v * (front.white || 1))) : null;
-    const bytes = await encode(layOut(made.pixels, hair), fit);
-    self.postMessage({ type: 'photo', id, bytes, kind, seen: made.seen, off: fit.views.map((v, i) => v.off / fit.kept[i].unit), tried: seen.length, cut: !!hair && hair.cut, ms: performance.now() - t, views: fit.kept.length }, [bytes.buffer]);
+    const made = baker.bake(modelFor(kind), fit.kept, fit, SIDE), front = fit.kept[0], shape = baker.shapeOf(fit.identity), gain = made.balance.map((v) => v * (front.white || 1));
+    const wide = hairViews(modelFor(kind), seen, fit), cap = wide.length && wide[0].wide === front.wide ? capOf(shape, baker.tris, baker.pivot, wide, HAIR, gain) : null;
+    const mesh = cap && capMesh(skullOn(shape, baker.tris, 0, baker.tris.length), thicknessOf(cap.thick), (x, y) => onDisc(cap.alpha, HAIR, x, y));
+    const hair = front.wide && front.wide.hair ? baker.bakeHair(front, fit.views[0], shape, mesh, front.wide, HAIR, gain, cap && cap.sure) : null;
+    const bytes = await encode(layOut(made.pixels, hair, hair && cap), { ...fit, ...(hair && cap ? { thick: cap.thick, rough: cap.rough } : null) });
+    self.postMessage({ type: 'photo', id, bytes, kind, seen: made.seen, off: fit.views.map((v, i) => v.off / fit.kept[i].unit), tried: seen.length, cut: !!hair && hair.cut, around: cap ? cap.views : 0, ms: performance.now() - t, views: fit.kept.length }, [bytes.buffer]);
     return;
   }
   self.postMessage({ type: 'none', id });

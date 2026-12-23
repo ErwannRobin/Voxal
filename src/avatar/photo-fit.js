@@ -78,14 +78,17 @@ const middle = (v) => v.sort((p, q) => p - q)[v.length >> 1] || 0;
 // views: [{ w, h (of the picture), points: Float32Array (x, y in it, one pair per
 // landmark of the model's kind), sd: Float32Array (px) or one number, q (the tracker's
 // rotation), weights: { GNM expression: weight } }]
-// opts: { trust: how many pixels of error count as one: landmarks err together }
+// opts: { trust: how many pixels of error count as one: landmarks err together, known:
+// an earlier result: its shape and lens are taken as they are, still: how unsure the
+// expression is, instead of EXPR_SD }
 // → { identity: Float64Array(K), habit: { GNM expression: how much more of it this face
 // shows than the tracker says }, focal, views: [{ R, t, e, f (px), off:
 // the middle distance to its landmarks, px }], error: px, median }
 export function fitFace(model, views, opts = {}) {
-  const { n, K, rest, id, ex, names, pivot } = model, N = ex.length, L = 6 + N, Gn = K + 1, trust = opts.trust || 3;
+  const { n, K, rest, id, ex, names, pivot } = model, N = ex.length, L = 6 + N, Gn = K + 1, trust = opts.trust || 3, EXPR = opts.still || EXPR_SD;
   const identity = new Float64Array(K);
-  let logF = Math.log(FOCAL);
+  let logF = Math.log(opts.known ? opts.known.focal : FOCAL);
+  if (opts.known) identity.set(opts.known.identity);
   const mean = views.map((v) => Float64Array.from(names, (name) => Math.min(1, (v.weights && v.weights[name]) || 0)));
   const state = views.map((v, i) => {
     const R = fromQuat(v.q), f = Math.exp(logF) * Math.max(v.w, v.h);
@@ -146,7 +149,7 @@ export function fitFace(model, views, opts = {}) {
         }
       }
       for (let k = 0; k < 6; k++) H[k * M + k] += 1e-6;
-      for (let k = 0; k < N; k++) { H[(6 + k) * M + 6 + k] += 1 / EXPR_SD ** 2; g[6 + k] += (mean[vi][k] - st.e[k]) / EXPR_SD ** 2; }
+      for (let k = 0; k < N; k++) { H[(6 + k) * M + 6 + k] += 1 / EXPR ** 2; g[6 + k] += (mean[vi][k] - st.e[k]) / EXPR ** 2; }
       // What is this picture's own is solved in terms of what is shared.
       const A = new Float64Array(L * L), B = new Float64Array(L * (Gn + 1));
       for (let p = 0; p < L; p++) {
@@ -170,7 +173,7 @@ export function fitFace(model, views, opts = {}) {
       kept.push(B); off.push(middle(mine));
     });
     median = middle(all);
-    solve(S, b, Gn, 1);
+    if (opts.known) b.fill(0); else solve(S, b, Gn, 1);
     views.forEach((_, vi) => {
       const B = kept[vi], st = state[vi], step = new Float64Array(L);
       for (let p = 0; p < L; p++) { let s = B[p * (Gn + 1) + Gn]; for (let r = 0; r < Gn; r++) s -= B[p * (Gn + 1) + r] * b[r]; step[p] = s; }
