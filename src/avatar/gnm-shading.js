@@ -1,5 +1,5 @@
-// Finer skin, hair, eyes and shadows for the 3D head (PROTOTYPE, off by default; see
-// docs/avatar-camera.md, "Finer shading").
+// The skin, hair, eyes and shadows of the natural 3D head (see
+// docs/avatar-camera.md, "Shading").
 //
 // Everything is computed in the fragment shader from the head AT REST: no
 // texture, no download, and the detail stays put on the skin when the face
@@ -82,13 +82,35 @@ const SKIN_DETAIL = /* glsl */`
     // Blood and pigment: slow patches of colour, finer freckling.
     float slow = vxNoise(p * 70.0) * 0.6 + vxNoise(p * 190.0 + 7.0) * 0.4;
     float fine = vxNoise(p * 620.0 + 3.0) * vxSeen(px * 620.0);
+    // An animated film's skin is smooth.
+    slow *= 1.0 - 0.7 * vxFilm; fine *= 1.0 - vxFilm;
     diffuseColor.rgb *= 1.0 + vec3(0.03, 0.06, 0.065) * slow + 0.045 * fine;
+    // Freckles: round spots on the cheeks and the nose, one to a cell at most, each
+    // of its own size and strength.
+    if (vxFreckles.z > 0.0) {
+      vec2 q = p.xy * 270.0, cell = floor(q);
+      float spots = 0.0, at = exp(-pow((abs(p.x) - vxFreckles.x * 0.95) / 0.026, 2.0) - pow((p.y - vxFreckles.y + 0.026) / 0.015, 2.0));
+      at = max(at, 0.8 * exp(-pow(p.x / 0.014, 2.0) - pow((p.y - vxFreckles.y + 0.020) / 0.012, 2.0)));
+      for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+        vec2 c = cell + vec2(i, j);
+        float a = vxHash(vec3(c, 3.0)), b = vxHash(vec3(c, 11.0)), w = vxHash(vec3(c, 23.0));
+        float r = mix(0.16, 0.34, b * b), edge = max(px * 270.0, 0.10);
+        spots = max(spots, (1.0 - smoothstep(r - edge, r + edge, length(q - c - 0.2 - 0.6 * vec2(a, b)))) * step(w, 0.75 * at) * mix(0.45, 1.0, a));
+      }
+      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.70, 0.52, 0.42), spots * vxSeen(px * 270.0) * vxFreckles.z);
+    }
     // Relief: pores, and the vertical folds of the lips.
-    float pore = vxNoise(p * 1150.0) * vxSeen(px * 6900.0);
+    float pore = vxNoise(p * 1150.0) * vxSeen(px * 6900.0) * (1.0 - vxFilm);
     float crease = vxNoise(vec3(p.x * 900.0, p.y * 130.0, 0.0)) * vxSeen(px * 900.0);
     // Relief needs a pattern a few pixels wide, or it turns into 2x2 blocks.
     float h = mix(0.00005 * fine * vxSeen(px * 6900.0) + 0.000035 * pore + 0.00012 * slow, 0.00009 * crease, lip);
     normal = vxBump(normal, -vViewPosition, h);
+    // The scalp: the hair's colour under the hair, short hairs where that is all.
+    float grain = vxNoise(p * 1500.0) * vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
+    float cap = smoothstep(-4.0, 8.0, vVxCap + 1.0 * tuft + 1.6 * grain + 2.4 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
+    vec3 crop = vxHairC * (0.85 + 0.35 * grain + 0.25 * tuft);
+    diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, crop, clamp(vxCap * (0.92 + 0.35 * grain), 0.0, 1.0)), cap);
+    roughnessFactor = mix(roughnessFactor, 0.85, cap);
     roughnessFactor = clamp(roughnessFactor - 0.06 * oily - 0.10 * lip + 0.07 * slow + 0.025 * fine, 0.40, 1.0);
   }`;
 
@@ -159,7 +181,7 @@ const EYE_DETAIL = /* glsl */`
     vec3 d = vVxRest - vxEye[k];
     vec3 q = mat3(vxLook[k]) * d;
     float r = length(d.xy), px = length(fwidth(d.xy)) + 1e-6, a = atan(d.y, d.x);
-    float R = 0.00533, P = 0.00178;
+    float R = 0.00533 * vxBig, P = 0.00178 * vxBig;
     vec2 dir = d.xy / max(r, 1e-5);
     // The iris: fibres from the pupil out, a paler ring round the pupil, a dark rim.
     float u = clamp((r - P) / (R - P), 0.0, 1.0), seen = vxSeen(px * 2600.0);
@@ -199,6 +221,110 @@ const EYE_DETAIL = /* glsl */`
     vxSpec = (window * mix(0.85, 0.08, limbus) + lamp * 0.05) * smoothstep(0.2, 0.75, shade) + F * (0.25 + 0.35 * saturate(m.y)) * shade + 0.10 * tear;
   }`;
 
+// Hair as locks (hair.js): ribbons of strands that fray at their edges and tips.
+// The strands are a picture made here once, noise drawn out along the lock, in
+// three finenesses (red, green, blue): its smaller copies fade the finest first.
+const STRAND_DETAIL = /* glsl */`
+  {
+    float s = vVxLock.y, x = vVxLock.x;
+    vec3 hair = texture2D(vxStrands, vec2(x * 0.16 + vVxLock.w * 7.3, s * 0.45 + vVxLock.w * 3.1)).rgb * 2.0 - 1.0;
+    float cover = 1.0 - smoothstep(0.35, 1.05, abs(x) + 0.42 * hair.g + 0.20 * hair.b) * smoothstep(0.02, 0.2, s);
+    cover *= 1.0 - smoothstep(0.62, 1.0, s + 0.30 * hair.g + 0.14 * hair.b) * 0.9;
+    // Half covered at a strand's edge: smooth, with the picture's own antialiasing.
+    diffuseColor.a = clamp((cover - 0.40) / max(fwidth(cover), 0.10) + 0.5, 0.0, 1.0);
+    if (diffuseColor.a < 0.04) discard;
+    float shade = 0.34 * hair.r + 0.42 * hair.g + 0.30 * hair.b;
+    float t = smoothstep(1.0 - vxMix * 1.15, 1.25 - vxMix * 0.9, s + (vVxLock.w - 0.5) * 0.22) * step(0.01, vxMix);
+    diffuseColor.rgb = mix(vxA, vxB, t) * vVxLock.z * (1.0 + shade) * mix(0.55, 1.0, smoothstep(0.0, 0.30, s)) * mix(0.86, 1.12, vVxLock.w);
+    if (!gl_FrontFacing) diffuseColor.rgb *= 0.72;
+    vxTangent = normalize(vVxT);
+    vxShift = 0.10 * hair.g + 0.16 * (vVxLock.w - 0.5);
+    vxGloss = vxShine * (0.75 + 0.7 * smoothstep(-0.4, 0.6, shade));
+  }`;
+
+function strandPicture() {
+  const W = 256, H = 64, data = new Uint8Array(W * H * 4);
+  let h = 7;
+  const rand = () => { h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; h ^= h >>> 12; return (h >>> 0) / 4294967296; };
+  // Smooth between the points of a cols x rows net that closes on itself.
+  const layer = (cols, rows) => { const net = Array.from({ length: cols * rows }, rand), q = (t) => t * t * (3 - 2 * t); return (u, v) => { const x = u * cols, y = v * rows, i = Math.floor(x), j = Math.floor(y), a = q(x - i), b = q(y - j), g = (m, n) => net[(n % rows) * cols + m % cols]; return (g(i, j) * (1 - a) + g(i + 1, j) * a) * (1 - b) + (g(i, j + 1) * (1 - a) + g(i + 1, j + 1) * a) * b; }; };
+  const L = [layer(14, 4), layer(52, 5), layer(128, 8)];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let k = 0; k < 4; k++) data[(y * W + x) * 4 + k] = k === 3 ? 255 : 255 * L[k](x / W, y / H);
+  const t = new THREE.DataTexture(data, W, H);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true; t.anisotropy = 4;
+  t.needsUpdate = true;
+  return t;
+}
+
+// The head's turn, for what is worn on it: the vertex shader does it, so that
+// nothing here is moved on the CPU. aFree: how far a point swings, how much of the
+// head's turn it takes.
+const RIG_PARS = 'attribute vec2 aFree; uniform mat4 vxTurn; uniform vec3 vxSwing; uniform float vxTime;\n';
+const RIG_NORMAL = '\nobjectNormal = mix(objectNormal, mat3(vxTurn) * objectNormal, aFree.y);\n';
+const RIG_POINT = `
+#ifdef VX_HAIR
+  transformed += vxSwing * aFree.x * (0.8 + 0.4 * aLock.w) + vec3(sin(vxTime * 1.3 + aLock.w * 9.0 + position.y * 22.0), 0.0, cos(vxTime * 1.05 + aLock.w * 7.0 + position.y * 18.0)) * 0.0016 * aFree.x;
+#endif
+  transformed = mix(transformed, (vxTurn * vec4(transformed, 1.0)).xyz, aFree.y);
+`;
+
+// kind: 'depth' (its shadow), 'cloth' (cut where the skin shows: aCloth), 'cut'
+// (that one's shadow), else as it is.
+export function rigged(material, uniforms, kind) {
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    const cloth = kind === 'cloth', cut = cloth || kind === 'cut';
+    const vert = edit(shader.vertexShader, [
+      ['#include <common>', '#include <common>\n' + RIG_PARS + (cut ? 'attribute float aCloth; varying float vCloth; varying vec3 vVxRest;\n' : '')],
+      ['#include <begin_vertex>', '#include <begin_vertex>\n' + RIG_POINT + (cut ? 'vCloth = aCloth; vVxRest = position;\n' : '')],
+      ...(kind === 'depth' || kind === 'cut' ? [] : [['#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RIG_NORMAL]]),
+    ]);
+    if (!vert) return;
+    shader.vertexShader = vert;
+    if (kind === 'cut') shader.fragmentShader = edit(shader.fragmentShader, [['#include <common>', '#include <common>\nvarying float vCloth;'], ['#include <map_fragment>', 'if (vCloth < 0.0) discard;\n#include <map_fragment>']]) || shader.fragmentShader;
+    if (!cloth) return;
+    const frag = edit(shader.fragmentShader, [
+      ['#include <common>', '#include <common>\nvarying float vCloth;\n' + NOISE],
+      ['#include <map_fragment>', `if (vCloth < 0.0) discard;
+        #include <map_fragment>
+        { float k = length(fwidth(vVxRest)); diffuseColor.rgb *= 1.0 + 0.05 * vxNoise(vVxRest * vec3(900.0, 1500.0, 900.0)) * vxSeen(k * 1500.0) + 0.05 * vxNoise(vVxRest * 28.0); }`],
+    ]);
+    if (frag) shader.fragmentShader = frag;
+  };
+  material.customProgramCacheKey = () => 'vx-rig-' + kind;
+  return material;
+}
+
+// o: { a, b: colours at the root and the tip, mix: how much of the tip's, gloss }
+export function strandMaterial(uniforms, o) {
+  const material = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.62, side: THREE.DoubleSide });
+  Object.assign(material, { alphaToCoverage: true, premultipliedAlpha: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
+  const mine = Object.assign({ vxA: { value: o.a }, vxB: { value: o.b }, vxMix: { value: o.mix }, vxShine: { value: o.gloss }, vxShade: { value: SHADE.hair }, vxStrands: { value: strandPicture() } }, uniforms);
+  material.addEventListener('dispose', () => mine.vxStrands.value.dispose());
+  material.onBeforeCompile = (shader) => {
+    const light = edit(THREE.ShaderChunk.lights_physical_pars_fragment, [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
+    const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
+    const frag = light && lights && edit(shader.fragmentShader, [
+      ['#include <lights_physical_pars_fragment>', SHADOW + 'varying vec4 vVxLock; varying vec3 vVxT; uniform vec3 vxA, vxB; uniform float vxMix, vxShine; uniform sampler2D vxStrands;\nvec3 vxTangent; float vxShift, vxGloss;\n' + light],
+      ['#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + STRAND_DETAIL],
+      ['#include <lights_fragment_begin>', lights],
+    ]);
+    const vert = edit(shader.vertexShader, [
+      ['#include <common>', '#define VX_HAIR 1\n#include <common>\n' + RIG_PARS + 'attribute vec4 aLock; attribute vec3 aTangent; varying vec4 vVxLock; varying vec3 vVxT;\n'],
+      ['#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RIG_NORMAL + 'vVxT = normalMatrix * mat3(vxTurn) * aTangent; vVxLock = aLock;\n'],
+      ['#include <begin_vertex>', '#include <begin_vertex>\n' + RIG_POINT],
+    ]);
+    Object.assign(shader.uniforms, mine);
+    if (!vert) return;
+    shader.vertexShader = vert;
+    if (frag) shader.fragmentShader = frag; else console.warn('[Avatar] this Three.js cannot take the hair');
+  };
+  material.customProgramCacheKey = () => 'vx-strand';
+  return material;
+}
+
 function edit(src, pairs) {
   for (const [from, to] of pairs) {
     if (!src.includes(from)) return null;
@@ -225,8 +351,8 @@ function patch(material, kind, uniforms) {
       ? [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [DIFFUSE, SKIN_LIGHT]]
       : [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
     const pars = NOISE + SHADOW + (eye
-      ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey;\n' : skin
-      ? 'varying vec2 vVxMask;\nvec3 vxSmoothN; float vxThin;\n'
+      ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey; uniform float vxBig;\n' : skin
+      ? 'varying vec2 vVxMask; varying float vVxCap; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; float vxThin;\n'
       : 'varying vec3 vVxRestN;\nuniform mat4 vxHead; uniform vec3 vxPole, vxAxis, vxPart; uniform float vxBuzz, vxBrow;\nvec3 vxTangent; float vxShift, vxGloss;\n');
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
     const frag = light && lights && edit(shader.fragmentShader, [
@@ -236,8 +362,8 @@ function patch(material, kind, uniforms) {
       ...(eye ? [['#include <opaque_fragment>', 'outgoingLight += vec3( vxSpec );\n#include <opaque_fragment>']] : []),
     ]);
     const vert = edit(shader.vertexShader, [
-      ['#include <common>', '#include <common>\nattribute vec3 vxRest;\nvarying vec3 vVxRest;\n' + (skin ? 'attribute vec2 vxMask;\nvarying vec2 vVxMask;\n' : eye ? '' : 'attribute vec3 vxRestN;\nvarying vec3 vVxRestN;\n')],
-      ['#include <begin_vertex>', '#include <begin_vertex>\nvVxRest = vxRest;\n' + (skin ? 'vVxMask = vxMask;' : eye ? '' : 'vVxRestN = vxRestN;')],
+      ['#include <common>', '#include <common>\nattribute vec3 vxRest;\nvarying vec3 vVxRest;\n' + (skin ? 'attribute vec2 vxMask; attribute float vxOver;\nvarying vec2 vVxMask; varying float vVxCap;\n' : eye ? '' : 'attribute vec3 vxRestN;\nvarying vec3 vVxRestN;\n')],
+      ['#include <begin_vertex>', '#include <begin_vertex>\nvVxRest = vxRest;\n' + (skin ? 'vVxMask = vxMask; vVxCap = vxOver;' : eye ? '' : 'vVxRestN = vxRestN;')],
     ]);
     if (!frag || !vert) { console.warn('[Avatar] this Three.js cannot take the finer shading'); return; }
     shader.fragmentShader = frag;
@@ -247,16 +373,6 @@ function patch(material, kind, uniforms) {
   material.customProgramCacheKey = () => 'vx-' + kind;
   return material;
 }
-
-// The flow of each hair style: back from the hairline, back from a side
-// parting, cropped, and hanging from a centre parting.
-const back = new THREE.Vector3(0, -0.12, -1).normalize(), down = new THREE.Vector3(0, -1, 0), z = new THREE.Vector3(0, 0, 1);
-const FLOW = [
-  { pole: [0, 0.300, 0.17], axis: back, part: [0, 0, 0] },
-  { pole: [0.028, 0.300, 0.17], axis: back, part: [0, 0, 0] },
-  { pole: [0, 0.300, 0.17], axis: back, part: [0, 0, 0], buzz: 1 },
-  { pole: [-0.004, 0.40, 0.03], axis: down, part: z },
-];
 
 // The lids' edges, found once in a head file: per eye, the skin vertex at the
 // edge of the upper and the lower lid in three columns across the eye. Found by
@@ -294,42 +410,47 @@ export function lidEdges(rest, index, cls, skinRange, joints) {
   });
 }
 
-// The parabola y(x) through three points, as (c, b, a) of c + bx + ax².
-function arc(out, ids, pos, J) {
-  const [p, q, r] = ids.map((v) => [pos[v * 3] - J[0], pos[v * 3 + 1] - J[1]]);
+// The parabola y(x) through three points, as (c, b, a) of c + bx + ax², in the
+// eye's own size (`big` times the file's).
+function arc(out, ids, pos, J, big) {
+  const [p, q, r] = ids.map((v) => [(pos[v * 3] - J[0]) / big, (pos[v * 3 + 1] - J[1]) / big]);
   const s1 = (q[1] - p[1]) / (q[0] - p[0]), s2 = (r[1] - q[1]) / (r[0] - q[0]);
   const a = (s2 - s1) / (r[0] - p[0]), b = s1 - a * (p[0] + q[0]);
   out.set(p[1] - b * p[0] - a * p[0] * p[0], b, a);
 }
 
-// opts: { iris: Color, key: Vector3 toward the key light, eyes: the rest centres, lids: lidEdges() }
-// → { skin, hair, brows, eyes, attributes(geometry, rest, restNormals, mask),
+// opts: { iris: Color, pure: as given, or greyed like a camera sees it, key:
+//   Vector3 toward the key light, eyes: the rest centres, lids: lidEdges(), hair:
+//   Color, cap: how much of the scalp's hair is seen (0-1), film: an animated
+//   film's, big: how much larger its eyes are }
+// → { skin, fur (a beard), brows, eyes, attributes(geometry, rest, restNormals, mask, cap),
 //     look(positions before the head turns, joints, eye matrices), turn(matrix4) }
-export function fineMaterials(style, opts) {
+export function fineMaterials(opts) {
   const grey = (c, k) => { const g = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.clone().lerp(new THREE.Color(g, g, g), k); };
-  const f = FLOW[style], head = { value: new THREE.Matrix4() };
-  const vec = (v) => ({ value: v.isVector3 ? v : new THREE.Vector3(...v) });
-  const flow = (brow) => ({ vxHead: head, vxPole: vec(f.pole), vxAxis: vec(f.axis), vxPart: vec(f.part), vxBuzz: { value: f.buzz || 0 }, vxBrow: { value: brow } });
+  const head = { value: new THREE.Matrix4() }, big = opts.big || 1;
+  const down = new THREE.Vector3(0, -0.9, 0.25).normalize();
+  const flow = (brow) => ({ vxHead: head, vxPole: { value: new THREE.Vector3(0, 0.33, 0.04) }, vxAxis: { value: down }, vxPart: { value: new THREE.Vector3() }, vxBuzz: { value: 0 }, vxBrow: { value: brow } });
   const looks = [new THREE.Matrix4(), new THREE.Matrix4()], up = [new THREE.Vector3(), new THREE.Vector3()], low = [new THREE.Vector3(), new THREE.Vector3()];
   return {
-    skin: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.5, specularIntensity: 0.8 }), 'skin', {}),
-    hair: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }), 'hair', flow(0)),
+    skin: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: opts.film ? 0.46 : 0.5, specularIntensity: opts.film ? 0.65 : 0.8 }), 'skin', { vxHairC: { value: opts.hair }, vxCap: { value: opts.cap }, vxFilm: { value: opts.film ? 1 : 0 }, vxFreckles: { value: new THREE.Vector3(opts.eyes[0][0], opts.eyes[0][1], opts.freckles ? 1 : 0) } }),
+    fur: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.75, side: THREE.DoubleSide }), 'hair', flow(0)),
     brows: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }), 'hair', flow(1)),
     eyes: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.6, specularIntensity: 0 }), 'eye', {
       vxHead: head, vxLook: { value: looks }, vxEye: { value: opts.eyes.map((j) => new THREE.Vector3(...j)) },
-      vxUp: { value: up }, vxLow: { value: low }, vxIris: { value: grey(opts.iris, 0.3) }, vxKey: { value: opts.key.clone().normalize() },
+      vxUp: { value: up }, vxLow: { value: low }, vxIris: { value: opts.pure ? opts.iris.clone() : grey(opts.iris, 0.3) }, vxKey: { value: opts.key.clone().normalize() }, vxBig: { value: opts.film ? 1.36 : 1 },
     }),
     look(pos, joints, eyes) {
       for (let k = 0; k < 2; k++) {
         looks[k].fromArray(eyes[k]);
-        arc(up[k], opts.lids[k].up, pos, joints[k + 2]);
-        arc(low[k], opts.lids[k].low, pos, joints[k + 2]);
+        arc(up[k], opts.lids[k].up, pos, joints[k + 2], big);
+        arc(low[k], opts.lids[k].low, pos, joints[k + 2], big);
       }
     },
-    attributes(geo, rest, restN, mask) {
+    attributes(geo, rest, restN, mask, cap) {
       geo.setAttribute('vxRest', new THREE.BufferAttribute(rest, 3));
       geo.setAttribute('vxRestN', new THREE.BufferAttribute(restN, 3));
       geo.setAttribute('vxMask', new THREE.BufferAttribute(mask, 2, true));
+      geo.setAttribute('vxOver', new THREE.BufferAttribute(cap, 1));
     },
     turn(m) { head.value.copy(m); },
   };

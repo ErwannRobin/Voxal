@@ -13,7 +13,7 @@ test.describe('lookalike avatar @mesh', () => {
   test.setTimeout(90_000);
 
   test('everyone sees the sender\'s looks, a late guest and a new face included', async ({ makePeer }) => {
-    const flat = (page) => page.route('**/avatar/gnm-head.js', (r) => r.abort());
+    const flat = (page) => page.route('**/avatar/make.js', (r) => r.abort());
     const [host, ann, bob] = [await makePeer({ pseudo: 'Host' }), await makePeer({ pseudo: 'Ann', storage: { 'avatar-mode': '1', 'avatar-style': 'me' } }), await makePeer({ pseudo: 'Bob' })];
     for (const p of [host, ann, bob]) await flat(p);
     const code = await createRoom(host);

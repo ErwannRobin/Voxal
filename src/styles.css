@@ -5093,6 +5093,143 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
 
 .bg-picker + .settings-hint { margin-top: 10px; }
 
+/* The avatars: larger than the backgrounds, since a face is what is chosen, and
+   in rows, since there are many. */
+.bg-chip.avatar-chip { width: 54px; height: 54px; }
+.video-bg-popover .bg-picker:has(> .avatar-chip) {
+  flex-wrap: wrap;
+  max-height: min(206px, 34vh);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+.avatar-chip[data-avatar="custom"].is-empty { border-style: dashed; }
+.avatar-chip[data-avatar="custom"]:not(.is-empty) .bg-chip-plus { display: none; }
+.avatar-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.avatar-like { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; }
+.avatar-like.hidden { display: none; }
+.avatar-pill {
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.avatar-pill:hover { border-color: var(--accent); }
+.avatar-pill.is-active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.avatar-pill.hidden { display: none; }
+
+/* The avatar studio (avatar/studio.js): the head beside its controls, above
+   them on a narrow window. */
+.avatar-studio {
+  width: min(980px, calc(100vw - 24px));
+  height: min(640px, calc(100dvh - 24px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text);
+  overflow: hidden;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+}
+.avatar-studio .btn { font-family: inherit; }
+.avatar-studio[open] { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+.avatar-studio::backdrop { background: rgba(8, 8, 16, 0.6); backdrop-filter: blur(4px); }
+.avatar-studio button:focus-visible,
+.avatar-studio input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.avatar-studio-stage { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px; justify-content: center; }
+.avatar-studio-head { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 14px; object-fit: cover; }
+/* Your own face is seen as in a mirror. */
+.avatar-studio.is-live .avatar-studio-head { transform: scaleX(-1); }
+.avatar-studio-says { min-height: 18px; margin: 0; font-size: 13px; text-align: center; color: var(--text); }
+.avatar-studio-start { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.avatar-studio-stage .settings-hint { margin: 0; text-align: center; }
+.avatar-studio-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border); }
+.avatar-studio-tabs { display: flex; flex: 0 0 auto; padding: 10px 12px 0; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--border); }
+.avatar-studio-tab {
+  flex: 0 0 auto;
+  padding: 8px 11px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.avatar-studio-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.avatar-studio-panels { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 14px 16px; }
+.avatar-studio-panel { display: grid; gap: 14px; }
+.avatar-studio-panel[hidden] { display: none; }
+.avatar-studio-field.hidden { display: none; }
+.avatar-studio-label { display: block; margin-bottom: 7px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.avatar-studio-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.avatar-studio-slide label { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 10px; }
+.avatar-studio-slide .avatar-studio-label { margin: 0; }
+.avatar-studio-slide input { width: 100%; accent-color: var(--accent); }
+.avatar-swatch {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgba(128, 128, 150, 0.45);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.avatar-swatch.is-active,
+.avatar-tile.is-active { box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent); }
+.avatar-swatch-own { -webkit-appearance: none; appearance: none; overflow: hidden; background: conic-gradient(#f55, #fd5, #5d5, #5dd, #55f, #d5d, #f55); }
+.avatar-swatch-own::-webkit-color-swatch-wrapper { padding: 7px; }
+.avatar-swatch-own::-webkit-color-swatch { border: 1px solid #fff; border-radius: 50%; }
+.avatar-swatch-own::-moz-color-swatch { border: 1px solid #fff; border-radius: 50%; margin: 6px; }
+.avatar-studio-tiles .avatar-studio-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); }
+.avatar-tile {
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised) no-repeat;
+  cursor: pointer;
+}
+.avatar-tile:hover, .avatar-style-card:hover { border-color: var(--accent); }
+.avatar-studio-styles .avatar-studio-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.avatar-style-card {
+  display: grid;
+  gap: 6px;
+  padding: 6px 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.avatar-style-card.is-active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.avatar-style-pic { aspect-ratio: 1; border-radius: 8px; background-size: cover; background-position: center; }
+.avatar-studio-actions { display: flex; flex: 0 0 auto; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+@media (max-width: 720px) {
+  .avatar-studio { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .avatar-studio[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .avatar-studio-stage { padding: calc(10px + var(--stage-safe-top, 0px)) 12px 8px; gap: 8px; }
+  .avatar-studio-head { width: min(100%, 48dvh); margin: 0 auto; }
+  .avatar-studio-stage .settings-hint { display: none; }
+  .avatar-studio-side { border-left: 0; border-top: 1px solid var(--border); }
+  .avatar-studio-actions { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+}
+
 /* The scene on its own (VideoEffects.renderScenePreview). A 16:9 window the
    canvas fills; what is drawn is the scene and nothing else. */
 .scene-preview { max-width: 480px; }

@@ -22,7 +22,7 @@ export async function person(i,mode,shots){
   const look={identity:z,hair:Math.floor(r()*4),eyes:['#6b4a2f','#3f2a1c','#4f7596','#5f7f55'][Math.floor(r()*4)]};
   const pick=l=>l[Math.floor(r()*l.length)];
   const colors={skin:pick(SK),hair:pick(HA),shirt:pick(SH)};
-  const head=await createHead({seed:1,...colors,look,shapeNames:NAMES});
+  const head=await createHead({seed:1,fine:false,...colors,look,shapeNames:NAMES});
   const {root,stage}=head._i; const {renderer,scene}=stage;
   const lights=scene.children.filter(o=>o.isLight);
   if(!stage.saved) stage.saved=lights.map(l=>[l.intensity,l.position.clone(),l.color.clone()]);
@@ -88,7 +88,7 @@ export async function person(i,mode,shots){
 }
 // one neutral head, no expression: shape only
 export async function still(z,yaw){
-  const head=await createHead({seed:1,skin:'#d9a883',hair:'#3a2a20',shirt:'#3a4a5c',look:{identity:z,hair:2,eyes:'#4a3524'},shapeNames:NAMES});
+  const head=await createHead({seed:1,fine:false,skin:'#d9a883',hair:'#3a2a20',shirt:'#3a4a5c',look:{identity:z,hair:2,eyes:'#4a3524'},shapeNames:NAMES});
   const {root,stage}=head._i,{renderer,scene}=stage; renderer.setSize(360,440,false);
   const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(0,yaw*Math.PI/180,0));
   head.deform({shapes:NAMES.map(()=>0),shape:n=>/^eyeBlink|^mouthFrown/.test(n)?1:0,q:[q.x,q.y,q.z,q.w]});
