@@ -112,6 +112,11 @@ export default [
     files: ['src/scenes/**/*.js', 'src/avatar/**/*.js'],
     languageOptions: { sourceType: 'module' },
   },
+  // The avatar studio has words of its own.
+  {
+    files: ['src/avatar/studio.js'],
+    languageOptions: { globals: { tr: 'readonly' } },
+  },
 
   {
     files: ['src/assets/rnnoise-processor.js'],

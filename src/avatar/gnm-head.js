@@ -6,11 +6,8 @@
 // is drawn in the `3d` style; until it is ready, or if anything here fails, the
 // caller draws its cartoon head instead.
 //
-// ONE WebGL context for every avatar on the page. Each head is rendered into
-// the same canvas in turn and copied onto its own 2D canvas by the caller, in
-// the same task (so no preserveDrawingBuffer). A context per head would run
-// into Chromium's 16-context limit, which kills the OLDEST one — the user's own
-// camera pipeline.
+// It shares the one WebGL context of all avatars (stage.js). What it wears, hair
+// included, is made by gnm-wear.js and moved by the GPU.
 //
 // Expressions are added up on the CPU, not as GPU morph targets: they are
 // sparse (7% of the vertices), so a frame is a few tens of thousands of
@@ -20,12 +17,16 @@ import { coarseNet } from './coarse.js';
 import { fineMaterials, lidEdges } from './gnm-shading.js';
 import { createHands, loadHand } from './hands.js';
 import { dress } from './traits-head.js';
+import { takeStage, dropStage, live, frameHead, handsFrom, paint, KEY_DIR } from './stage.js';
+import { dressGnm } from './gnm-wear.js';
+import { whole } from './recipe.js';
+import { traitsOf, recipeFromTraits, recipeFromSeed, fitTo } from './likeness.js';
+import { film } from './film.js';
 export { decodeTraits } from './traits.js';
 
 const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, BROW = 10, CLOTH = 11;
 const TYPES = { i2: Int16Array, u2: Uint16Array, u1: Uint8Array, i1: Int8Array };
-const HAIR_LONG = 3;    // the style that also wears the 'curtain' group
-const HAIR_STYLES = 4;
+const CUTS = 4;         // kinds of haircut a face from a seed may have (likeness.js)
 const TONGUE_UP = 0.011, TONGUE_DROOP = 0.004, TONGUE_REACH = 0.006, TONGUE_SIDE = 0.014;   // metres
 const EYE_COLORS = ['#6b4a2f', '#3f2a1c', '#4f7596', '#5f7f55', '#7d6a3f', '#5b6b78'];
 
@@ -71,12 +72,7 @@ export const ARKIT_TO_GNM = {
   tongueOut: [['tongue_out', 1]],
 };
 
-const EXPOSURE = 0.92;
-const KEY_DIR = new THREE.Vector3(-0.6, 0.75, 1.0);   // toward the main light
-
 let model = null;       // Promise of the parsed file
-let stage = null;       // the shared renderer, while any head is alive
-let heads = 0;
 
 export function parse(buf) {
   const dv = new DataView(buf);
@@ -106,49 +102,6 @@ export function load() {
   return model;
 }
 
-// --- The shared stage -------------------------------------------------------
-
-function createStage() {
-  const canvas = document.createElement('canvas');
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
-  renderer.setClearColor(0, 0);
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = EXPOSURE;
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(21, 4 / 3, 0.2, 4);
-  scene.add(new THREE.HemisphereLight('#e6ecff', '#8a6a5a', 1.15));
-  const key = new THREE.DirectionalLight('#fff1e0', 2.1);
-  key.position.copy(KEY_DIR);
-  const fill = new THREE.DirectionalLight('#cfe0ff', 0.45);
-  fill.position.set(1, 0.1, 0.7);
-  const rim = new THREE.DirectionalLight('#dbe8ff', 2.4);
-  rim.position.set(0.7, 0.6, -1);
-  scene.add(key, fill, rim);
-  // Shadows are for the finer heads only: draw() turns them on per head.
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-  key.shadow.mapSize.set(512, 512);
-  key.shadow.bias = -0.0015;
-  key.shadow.normalBias = 0.0012;
-  Object.assign(key.shadow.camera, { left: -0.24, right: 0.24, top: 0.24, bottom: -0.24, near: 0.1, far: 1.1 });
-  scene.add(key.target);
-  const s = { canvas, renderer, scene, camera, key, keyColor: key.color.clone(), lost: false };
-  s.onLost = (e) => { e.preventDefault(); s.lost = true; };
-  canvas.addEventListener('webglcontextlost', s.onLost);
-  return s;
-}
-
-function releaseStage() {
-  const s = stage;
-  stage = null;
-  if (!s) return;
-  s.canvas.removeEventListener('webglcontextlost', s.onLost);
-  s.key.dispose();
-  s.renderer.dispose();
-  s.renderer.forceContextLoss();
-  s.canvas.width = s.canvas.height = 0;
-}
-
 // --- One head ---------------------------------------------------------------
 
 function rng(seed) {
@@ -167,7 +120,7 @@ export function lookFor(seed) {
   const identity = [];
   // Well inside the model's ±3 range: a face, not a caricature.
   for (let i = 0; i < 8; i++) identity.push((r() + r() + r() - 1.5) * 1.5);
-  return { identity, hair: Math.floor(r() * HAIR_STYLES), eyes: EYE_COLORS[Math.floor(r() * EYE_COLORS.length)] };
+  return { identity, hair: Math.floor(r() * CUTS), eyes: EYE_COLORS[Math.floor(r() * EYE_COLORS.length)] };
 }
 
 // A camera's colours. Lit, a colour comes out darker than it was painted: PAINT,
@@ -178,6 +131,26 @@ function ownColours(traits) {
   for (const k of ['skin', 'hair', 'brow', 'iris', 'lips', 'shirt', 'frame']) out[k] = new THREE.Color().setRGB(...traits[k].map((v) => v / 255), THREE.SRGBColorSpace);
   return out;
 }
+
+// A mole, a scar, make-up: a recipe's marks, vertex by vertex. (Freckles are smaller
+// than its triangles: gnm-shading.js.)
+// → (i, colour): changes the colour of vertex i, or null
+function markSkin(r, base, joints, { skin, flush }) {
+  const on = (k) => r.marks.includes(k);
+  if (!r.marks.length) return null;
+  const E = joints[2], red = flush.clone().lerp(new THREE.Color('#e0504c').multiplyScalar(0.4 + skin.r * 0.7), 0.45), dark = skin.clone().multiply(new THREE.Color(0.42, 0.28, 0.24)), pale = skin.clone().lerp(new THREE.Color('#ffd9d2'), 0.5), shadow = new THREE.Color(r.frame).lerp(skin, 0.35);
+  const spot = (x, y, X, Y, rx, ry) => Math.exp(-(((x - X) / rx) ** 2) - ((y - Y) / ry) ** 2);
+  return (i, c) => {
+    const x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2], ax = Math.abs(x);
+    if (z < 0.04) return;
+    if (on('blush') || on('makeup')) c.lerp(red, spot(ax, y, E[0] * 1.25, E[1] - 0.038, 0.017, 0.012) * (on('blush') ? 0.75 : 0.4));
+    if (on('makeup')) c.lerp(shadow, spot(ax, y, E[0] * 1.05, E[1] + 0.013, 0.020, 0.0065) * 0.55);
+    if (on('mole')) c.lerp(dark, spot(x, y, 0.026, 0.247, 0.0016, 0.0016));
+    if (on('scar')) { const t = (y - 0.262) / 0.03, X = -0.050 + 0.010 * t; if (t > 0 && t < 1) c.lerp(pale, Math.exp(-(((x - X) / 0.0016) ** 2))); }
+  };
+}
+
+const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
 
 // Adds each triangle's normal, weighted by its area, to its corners.
 function addNormals(pos, nor, index, s, k) {
@@ -228,32 +201,35 @@ function wireNets(m, geo, headOnly) {
 //   wire: a net of lines over a dark, see-through head.
 const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
 
-// opts: { seed: uint32, skin, hair, shirt: '#rrggbb', material: 'clay' or
-// 'wire' (else a person), headOnly: no shirt, look: overrides of lookFor(seed), fine: the finer
-// skin, hair, eyes and shadows of gnm-shading.js (a person's only), traits: the
-// looks of a real person (traits.js), instead of seed, colours and look }
+// What to draw, in one of these ways:
+//   opts.recipe: a recipe (recipe.js), 'natural' or 'film';
+//   opts.traits: the looks of a real person (traits.js);
+//   opts.material: 'clay' or 'wire', nobody (skin, shirt: its colours);
+//   else a face from a seed: opts.seed, skin, hair, shirt: '#rrggbb', look:
+//   overrides of lookFor(seed).
+// And opts.headOnly: no shoulders, fine: false = without the finer skin, eyes
+// and shadows of gnm-shading.js, full: never simpler on a slow computer,
+// shapeNames.
 // → { draw(ctx, w, h, state) → boolean, dispose() }
 export async function createHead(opts) {
   const m = await load();
-  if (!stage || stage.lost) {
-    if (stage) releaseStage();
-    stage = createStage();
-  }
-  heads++;
-  const mine = stage;
+  const mine = takeStage();
+  try { return build(m, mine, opts); } catch (e) { dropStage(); throw e; }
+}
+
+function build(m, mine, opts) {
   const clay = opts.material === 'clay', wire = opts.material === 'wire', bare = clay || wire;
   const a = m.a, n = m.vertices;
-  const own = opts.traits || null;
-  const look = Object.assign(lookFor(opts.seed), opts.look, own && { identity: [], hair: 0 });
-  if (bare) look.hair = 0;
+  const own = opts.traits || null, given = !own && opts.recipe ? whole(opts.recipe) : null;
+  const look = Object.assign(lookFor(given ? given.seed * 7919 : opts.seed), opts.look, own && { identity: [] });
+  // A made avatar has a face of its own under its sliders, a mild one.
+  if (given) look.identity = look.identity.map((w) => w * (given.style === 'film' ? 0.35 : 0.6));
+  const r = bare ? null : given || (own ? recipeFromTraits(own, 'natural') : recipeFromSeed(opts.seed, look, opts));
+  const cartoon = !!r && r.style === 'film';
 
   // The face at rest: the template plus this peer's identity.
   const base = new Float32Array(n * 3);
   for (let i = 0; i < base.length; i++) base[i] = a.position[i] * m.positionScale;
-  const H = m.hair;
-  for (let i = 0; !own && i < H.count * 3; i++) {
-    base[H.first * 3 + i] += a.hairNormal[i] / 127 * a.hairLift[look.hair * H.count + (i / 3 | 0)] * 1e-6;
-  }
   const joints = m.joints.map((j) => j.slice());
   look.identity.forEach((w, c) => {
     const k = w * m.identityScale[c], off = c * n * 3;
@@ -261,17 +237,19 @@ export async function createHead(opts) {
     joints.forEach((j, ji) => { for (let x = 0; x < 3; x++) j[x] += m.jointIdentity[c][ji][x] * w; });
   });
 
-  const worn = own ? dress(m, base, joints, own, { SKIN, HAIR, BROW, CLOTH }) : null;
+  const traits = own || (r ? traitsOf(r) : null);
+  const worn = traits ? dress(m, base, joints, traits, { SKIN, HAIR, BROW, CLOTH }) : null;
+  const drawnUp = cartoon ? film(m, base, joints, r, { SKIN, LASH, BROW }) : null;
 
   // --- Colour ---
   const col = (hex) => new THREE.Color(hex);
   const calm = (c, k) => { const g = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.lerp(new THREE.Color(g, g, g), k); };
-  const seen = own && ownColours(own);
+  const seen = own && ownColours(own), vivid = given ? (cartoon ? 0.06 : 0.12) : 0.22;
   if (own) { calm(seen.skin, 0.2).multiplyScalar(1.1); seen.lips.lerp(seen.skin, 0.12); calm(seen.shirt, 0.15); }
-  const skin = own ? seen.skin : calm(col(opts.skin), 0.22), hair = own ? seen.hair : calm(col(opts.hair), 0.25), iris = own ? seen.iris : col(look.eyes);
-  const shirt = own ? seen.shirt : calm(col(opts.shirt), 0.3), brow = own ? seen.brow : hair;
-  const lip = own ? seen.lips : skin.clone().lerp(col('#a8323c').multiplyScalar(0.4 + skin.r), 0.42).multiplyScalar(0.85);
-  const flush = skin.clone().lerp(col('#e0453c').multiplyScalar(0.35 + skin.r), own ? 0.08 : 0.24);
+  const skin = own ? seen.skin : calm(col(r ? r.skin : opts.skin), vivid), hair = own ? calm(seen.hair, 0.12) : calm(col(r ? r.hair : opts.hair), vivid);
+  const iris = own ? seen.iris : col(r ? r.eyes : look.eyes), shirt = own ? seen.shirt : calm(col(r ? r.wear : opts.shirt), vivid), brow = own ? seen.brow : r ? calm(col(r.brow), vivid) : hair;
+  const lip = own ? seen.lips : given ? col(r.lips).lerp(skin, cartoon ? 0.25 : 0.35) : skin.clone().lerp(col('#a8323c').multiplyScalar(0.4 + skin.r), 0.42).multiplyScalar(0.85);
+  const flush = skin.clone().lerp(col('#e0453c').multiplyScalar(0.35 + skin.r), own ? 0.08 : cartoon ? 0.34 : 0.24);
   const flat = {
     [SOCK]: col('#7a2a2c'), [GUM]: col('#c4606a'), [TEETH]: col('#f3eee2'), [TONGUE]: calm(col('#b0545c'), 0.2),
     [SCLERA]: col('#f1eeea'), [IRIS]: iris, [PUPIL]: col('#050505'),
@@ -289,6 +267,19 @@ export async function createHead(opts) {
     flat[SCLERA] = line.clone().multiplyScalar(0.1); flat[IRIS] = line; flat[PUPIL] = col(WIRE.fill);
     skin.copy(line).multiplyScalar(0.5); shirt.copy(line).multiplyScalar(0.3); flush.copy(skin);
   }
+
+  // --- What it wears: hair, clothes, glasses ---
+  const fine = !bare && opts.fine !== false;
+  const tone = (x) => own ? x.clone().multiplyScalar(PAINT) : x;
+  let outfit = null;
+  if (r) {
+    const reach = own ? fitTo(own) : null;
+    outfit = dressGnm(m, base, joints, reach ? Object.assign({}, r, { fit: reach }) : r, {
+      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1,
+      colours: { hair: tone(hair), tips: own ? tone(hair) : calm(col(r.tips), vivid), wear: tone(shirt), wear2: tone(calm(col(r.wear2), vivid)) },
+    });
+  }
+
   const color = new Uint8Array(n * 3);
   const c = new THREE.Color();
   // The tongue's vertices, each with how near the tip it is (0-1).
@@ -296,14 +287,15 @@ export async function createHead(opts) {
   for (let i = 0; i < n; i++) if (a.cls[i] === TONGUE) tongue.push(i);
   const zs = tongue.map((i) => base[i * 3 + 2]), z0 = Math.min(...zs), z1 = Math.max(...zs);
   const tip = zs.map((z) => (z - z0) / (z1 - z0));
+  const makeup = r ? markSkin(r, base, joints, { skin, flush }) : null;
   for (let i = 0; i < n; i++) {
     const k = a.cls[i], ao = a.ao[i] / 255;
     if (k === SKIN) c.copy(skin).lerp(flush, a.blush[i] / 255).lerp(lip, a.aux[i] / 255);
-    else if (k === LASH) c.copy(skin).multiplyScalar(0.16);
+    else if (k === LASH) c.copy(skin).multiplyScalar(cartoon ? 0.05 : 0.16);
     else if (k >= CLOTH) c.copy(shirt);
-    else if (worn && k >= HAIR) c.copy(k === BROW ? brow : hair).multiplyScalar(k === HAIR ? worn.shade[i] : 1);
-    else if (k >= HAIR) c.copy(hair).multiplyScalar(k === HAIR ? 0.72 + 0.4 * a.aux[i] / 255 : 0.8);
+    else if (k >= HAIR) c.copy(brow);
     else c.copy(flat[k]);
+    if (k === SKIN && makeup) makeup(i, c);
     if (worn && k === SKIN && worn.beard[i]) c.lerp(brow, worn.beard[i]);
     // Light that reaches a crease has bounced off skin: it goes red before it
     // goes dark.
@@ -321,7 +313,14 @@ export async function createHead(opts) {
   geo.setAttribute('normal', norAttr);
   const colAttr = new THREE.BufferAttribute(color, 3, true);
   geo.setAttribute('color', colAttr);
-  geo.setIndex(new THREE.BufferAttribute(a.index, 1));
+  // Skin under the clothes is left out: it would show through them.
+  let index = a.index;
+  if (outfit && !opts.headOnly) {
+    const [s, k] = m.groups.skin, under = (i) => outfit.hides(base[i * 3], base[i * 3 + 1], base[i * 3 + 2]);
+    index = a.index.slice();
+    for (let i = s; i < s + k; i += 3) if (base[index[i] * 3 + 1] < 0.17 && under(index[i]) && under(index[i + 1]) && under(index[i + 2])) index[i + 1] = index[i + 2] = index[i];
+  }
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
   const materials = {
     skin: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.52, sheen: 0.35, sheenRoughness: 0.5, sheenColor: flush }),
     mouth: new THREE.MeshLambertMaterial({ vertexColors: true }),
@@ -330,39 +329,51 @@ export async function createHead(opts) {
     top: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
   };
   if (own) for (const k of ['skin', 'hair', 'top']) materials[k].color.setScalar(PAINT);
-  let fine = null;
-  if (opts.fine && !bare && !own) {
+  // How far above the hairline each point of the skin is, in degrees: the scalp
+  // under the hair, and all there is of a buzz cut.
+  const cap = new Float32Array(n).fill(-90);
+  if (outfit && outfit.cap > 0) for (let i = 0; i < n; i++) if (a.cls[i] === SKIN && base[i * 3 + 1] > 0.2) cap[i] = outfit.under(base[i * 3], base[i * 3 + 1], base[i * 3 + 2]);
+  const scalp = outfit ? outfit.cap : 0;
+  let shaded = null;
+  if (fine) {
     // The template at rest, not this peer's face: the detail sits at the same
     // places (nose, ears, lips) whatever the identity.
     const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mask = new Uint8Array(n * 2);
     for (let i = 0; i < rest.length; i++) rest[i] = a.position[i] * m.positionScale;
     addNormals(rest, restN, a.index, 0, a.index.length);
     if (!m.lids) m.lids = lidEdges(rest, a.index, a.cls, m.groups.skin, m.joints);
-    fine = fineMaterials(look.hair, { iris, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids });
+    shaded = fineMaterials({ iris: given ? iris : iris.clone(), pure: !!given, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids, hair: tone(hair), cap: scalp, film: cartoon, freckles: !!r && r.marks.includes('freckles'), big: drawnUp ? drawnUp.eyes : 1 });
     for (const k of ['skin', 'hair', 'eyes']) materials[k].dispose();
-    Object.assign(materials, { skin: fine.skin, hair: fine.hair, brows: fine.brows, eyes: fine.eyes });
+    Object.assign(materials, { skin: shaded.skin, hair: shaded.fur, brows: shaded.brows, eyes: shaded.eyes });
+    if (own) for (const k of ['skin', 'hair', 'brows']) materials[k].color.setScalar(PAINT);
     for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
-    fine.attributes(geo, rest, restN, mask);
+    shaded.attributes(geo, rest, restN, mask, cap);
+  } else if (scalp) for (let i = 0; i < n; i++) if (cap[i] > -3) {
+    c.setRGB(color[i * 3] / 255, color[i * 3 + 1] / 255, color[i * 3 + 2] / 255).lerp(hair, smooth(-3, 4, cap[i]) * Math.min(1, scalp + 0.2));
+    color[i * 3] = c.r * 255; color[i * 3 + 1] = c.g * 255; color[i * 3 + 2] = c.b * 255;
   }
   if (clay) { materials.skin.roughness = 0.42; materials.skin.sheen = 0; }
   if (wire) for (const k of ['mouth', 'eyes']) { materials[k].dispose(); materials[k] = new THREE.MeshBasicMaterial({ vertexColors: true }); }
   const drawn = wire ? [['mouth', 'mouth'], ['eyes', 'eyes']]
     : clay ? [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['shirt', 'top']]
-      : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', fine ? 'brows' : 'hair'], ['hair', 'hair'], ['shirt', 'top']];
+      : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', shaded ? 'brows' : 'hair']];
   // Over the camera's picture the shoulders are the person's own.
   if (opts.headOnly) drawn.splice(0, drawn.length, ...drawn.filter(([group]) => group !== 'shirt'));
-  if (worn ? worn.long : !bare && look.hair === HAIR_LONG) drawn.push(['curtain', 'hair']);
   const mats = [];
   drawn.forEach(([group, mat], i) => { const [s, k] = m.groups[group]; geo.addGroup(s, k, i); mats.push(materials[mat]); });
+  // Only what is drawn is worked out: the file's own hair and, for a person,
+  // its shirt are not.
+  const used = new Uint8Array(n);
+  for (const group of wire ? ['skin', 'mouth', 'eyes', 'shirt'] : drawn.map((d) => d[0])) { const [s, k] = m.groups[group]; for (let i = s; i < s + k; i++) used[a.index[i]] = 1; }
+  const live3 = Uint16Array.from({ length: n }, (_, i) => i).filter((i) => used[i]);
   const mesh = new THREE.Mesh(geo, mats);
   mesh.frustumCulled = false;
-  mesh.castShadow = mesh.receiveShadow = !!fine;
+  mesh.castShadow = mesh.receiveShadow = fine;
   const root = new THREE.Group();
   root.add(mesh);
+  if (outfit) root.add(outfit.root);
   const nets = wire ? wireNets(m, geo, opts.headOnly) : null;
   if (nets) root.add(...nets.meshes);
-  const glasses = worn && worn.glasses ? new THREE.Mesh(worn.glasses, new THREE.MeshStandardMaterial({ color: seen.frame, roughness: 0.35 })) : null;
-  if (glasses) { glasses.frustumCulled = false; glasses.matrixAutoUpdate = false; root.add(glasses); }
 
   // The beard follows the skin under it, vertex by vertex.
   const fur = worn && worn.fur, furGeo = fur ? new THREE.BufferGeometry() : null;
@@ -371,7 +382,9 @@ export async function createHead(opts) {
     furGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(fur.ids.length * 3), 3).setUsage(THREE.DynamicDrawUsage));
     furGeo.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(fur.ids.flatMap((id, j) => { const k = 0.8 + 0.5 * ((j * 0.618) % 1); return [brow.r * k, brow.g * k, brow.b * k]; })), 3));
     furGeo.setIndex(fur.index);
+    for (const [name, from] of shaded ? [['vxRest', geo.attributes.vxRest], ['vxRestN', geo.attributes.vxRestN]] : []) furGeo.setAttribute(name, new THREE.BufferAttribute(Float32Array.from(Array.from(fur.ids).flatMap((id) => [from.getX(id), from.getY(id), from.getZ(id)])), 3));
     const x = new THREE.Mesh(furGeo, materials.hair);
+    x.receiveShadow = fine;
     x.frustumCulled = false;
     root.add(x);
   }
@@ -382,7 +395,8 @@ export async function createHead(opts) {
   const weights = new Map();
   const R = new THREE.Matrix4(), qh = new THREE.Quaternion(), qe = new THREE.Quaternion(), e = new THREE.Euler();
   const v = new THREE.Vector3();
-  const index = a.index;
+
+  const gain = drawnUp ? drawnUp.gain : null, turn = new THREE.Matrix4();
 
   const nudge = (name, w) => { const s = m.shapeByName.get(name); weights.set(s, (weights.get(s) || 0) + w); };
 
@@ -413,7 +427,7 @@ export async function createHead(opts) {
     // lift the other a touch, or everyone looks bored. Gone in a blink.
     for (const side of ['Left', 'Right']) {
       const l = side === 'Left' ? '_l' : '_r';
-      nudge('upper_lid_raiser' + l, 0.45 * (1 - Math.min(1, blink(side === 'Left' ? 0 : 1, st.shape('eyeBlink' + side)) * 1.5)));
+      nudge('upper_lid_raiser' + l, (cartoon ? 0.85 : 0.45) * (1 - Math.min(1, blink(side === 'Left' ? 0 : 1, st.shape('eyeBlink' + side)) * 1.5)));
       nudge('lip_corner_puller' + l, 0.1 * (1 - Math.min(1, st.shape('mouthFrown' + side) * 3)));
     }
     // A tongue needs the lips apart, whatever the jaw was measured at.
@@ -424,7 +438,8 @@ export async function createHead(opts) {
       const k = Math.min(1, w0) * s[3];
       for (let i = s[1], end = s[1] + s[2]; i < end; i++) {
         const p = a.shapeIndex[i] * 3, d = i * 3;
-        pos[p] += a.shapeDelta[d] * k; pos[p + 1] += a.shapeDelta[d + 1] * k; pos[p + 2] += a.shapeDelta[d + 2] * k;
+        const g = gain ? k * gain[p / 3] : k;
+        pos[p] += a.shapeDelta[d] * g; pos[p + 1] += a.shapeDelta[d + 1] * g; pos[p + 2] += a.shapeDelta[d + 2] * g;
       }
     }
     if (out > 0.01) {
@@ -449,10 +464,11 @@ export async function createHead(opts) {
     });
     qh.set(st.q[0], st.q[1], st.q[2], st.q[3]);
     const M = R.makeRotationFromQuaternion(qh).elements, J = joints[1];
-    if (glasses) glasses.matrix.copy(R).setPosition(v.set(-J[0], -J[1], -J[2]).applyQuaternion(qh).add(eye.set(...J)));
-    if (fine) { fine.turn(R); fine.look(pos, joints, eyes); }
-    for (let i = 0; i < n; i++) {
-      const p = i * 3;
+    turn.copy(R).setPosition(v.set(-J[0], -J[1], -J[2]).applyQuaternion(qh).add(eye.set(...J)));
+    if (outfit) outfit.move(st, turn, (st.time === undefined ? performance.now() : st.time) / 1000);
+    if (shaded) { shaded.turn(R); shaded.look(pos, joints, eyes); }
+    for (let q = 0; q < live3.length; q++) {
+      const i = live3[q], p = i * 3;
       let x = pos[p], y = pos[p + 1], z = pos[p + 2];
       const ek = a.eye[i];
       if (ek) {
@@ -493,105 +509,48 @@ export async function createHead(opts) {
   }
 
   // --- Hands: made the first time this avatar shows one ---
-  let hands = null, handsAsked = false;
-  const tone = (x) => own ? x.clone().multiplyScalar(PAINT) : x;
+  let hands = null, handsAsked = false, disposed = false;
   // The point the tracker's head translation speaks of: between the eyes and
   // a little under them (the origin of MediaPipe's canonical face).
-  const anchor = joints[2].map((x, i) => (x + joints[3][i]) / 2);
+  const anchor = m.joints[2].map((x, i) => (x + m.joints[3][i]) / 2);
   anchor[1] -= 0.027;
+  // That origin lies deeper than the eyeballs.
+  const origin = [anchor[0], anchor[1], anchor[2] - 0.025], neck = joints[1];
   const eye = new THREE.Vector3();
 
-  function placeHands(st, s, dist) {
+  function placeHands(st, scale, dist) {
     if (hands) hands.root.visible = false;
     if (!st.hands || !st.hands.length) return;
     if (!hands) {
       if (!handsAsked) {
         handsAsked = true;
-        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin: tone(skin), flush: tone(flush), shirt: tone(shirt), shadows: !!fine, wire: wire ? WIRE.line : null }); })
+        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin: tone(skin), flush: tone(flush), shirt: tone(shirt), shadows: fine, wire: wire ? WIRE.line : null }); })
           .catch((err) => console.warn('[Avatar] 3D hands unavailable:', err && err.message ? err.message : err));
       }
       return;
     }
-    // Where that point is drawn, the head having turned on its neck.
-    v.set(...anchor).sub(eye.set(...joints[1])).applyQuaternion(qh).add(eye).multiplyScalar(s).add(root.position);
-    hands.place(st.hands, { head: v, t: st.t, dist, scale: s, camera: mine.camera.position });
+    hands.place(st.hands, { head: handsFrom(root, scale, { neck, anchor, turn: qh }), t: st.t, dist, scale, camera: mine.camera.position });
     hands.root.visible = true;
   }
 
-  // The origin of MediaPipe's canonical face lies deeper than the eyeballs.
-  const origin = anchor.slice();
-  origin[2] -= 0.025;
-
-  function placeOver(st, s) {
-    const { camera } = mine, [fw, fh, x, y, w, h] = st.over.view;
-    v.set(...origin).sub(eye.set(...joints[1])).applyQuaternion(qh).add(eye).multiplyScalar(s);
-    root.position.set(st.t[0] / 100, st.t[1] / 100, st.t[2] / 100).sub(v);
-    camera.position.set(0, 0, 0);
-    camera.rotation.set(0, 0, 0);
-    camera.fov = Math.atan(st.over.tan) * 360 / Math.PI;
-    camera.aspect = fw / fh;
-    camera.near = 0.05;
-    camera.setViewOffset(fw, fh, x, y, w, h);
-    camera.updateProjectionMatrix();
-  }
-
-  let disposed = false;
   return {
     look,
     deform,
     // st: { shapes, shape(name), q, t (cm, camera space), tongueSide: -1 to 1, hands: [{ right, a, p,
     // pts }] (see FaceAvatar), room: 0-1, how far the picture opens, light:
-    // { exposure, tint } of the scene behind, or null, over: draw it where the
+    // { exposure, tint } of the scene behind, or null, time: ms (now), over: draw it where the
     // tracker saw it in the picture instead of framing it: { tan (of half the
     // camera's vertical field of view), scale, view: [picture width, height, and
     // the x, y, width, height of the part this canvas shows] } }. False = nothing was
     // drawn (the context is gone): the caller falls back.
     draw(ctx, w, h, st) {
-      if (disposed || mine.lost || mine !== stage) return false;
-      const { renderer, scene, camera, canvas, key } = mine;
-      // The stage only grows: heads of two sizes would otherwise resize it at
-      // every draw. Each is drawn in its lower left corner.
-      if (canvas.width < w || canvas.height < h) renderer.setSize(Math.max(canvas.width, w), Math.max(canvas.height, h), false);
-      renderer.setViewport(0, 0, w, h);
+      if (disposed || !live(mine)) return false;
       deform(st);
-      // Where the head is, gently: it stays in frame however the person moves.
-      const dist = Math.min(120, Math.max(25, -st.t[2]));
-      const lim = (x, l) => Math.max(-l, Math.min(l, x));
-      let s = Math.min(1.3, Math.max(0.7, 50 / dist)) * 0.98;
-      if (st.over) s = st.over.scale;
-      root.scale.setScalar(s);
-      if (st.over) placeOver(st, s);
-      else {
-        root.position.set(lim(st.t[0] / dist, 0.4) * 0.2, lim(st.t[1] / dist, 0.3) * 0.12 - 0.272 * s, 0);
-        camera.aspect = w / h;
-        // With a hand up the picture opens, upward and to the sides: the shoulders
-        // stay near its lower edge.
-        const half = Math.tan(10.5 * Math.PI / 180), open = 1 + 0.35 * (st.room || 0);
-        const lift = half * (open - 1) * 0.85;
-        camera.fov = Math.atan(half * open) * 360 / Math.PI;
-        camera.position.set(0, 0.02 + lift, 1.0);
-        camera.lookAt(v.set(0, lift, 0));
-        camera.near = 0.2;
-        camera.clearViewOffset();
-        camera.updateProjectionMatrix();
-      }
-      // The light follows the head, so the shadow map is spent on it alone.
-      key.castShadow = !!fine;
-      key.target.position.set(root.position.x, root.position.y + 0.29 * s, root.position.z + 0.03);
-      key.position.copy(KEY_DIR).setLength(0.6).add(key.target.position);
-      // An evening behind the head is an evening on it, partly: a face must stay
-      // readable. Set at every draw, since all heads share the stage.
-      const L = st.light;
-      renderer.toneMappingExposure = EXPOSURE * (L ? L.exposure ** 0.4 : 1);
-      key.color.copy(mine.keyColor);
-      if (L) key.color.multiply(c.setRGB(...L.tint));
-      placeHands(st, s, dist);
-      scene.add(root);
-      if (hands) scene.add(hands.root);
-      renderer.render(scene, camera);
-      scene.remove(root);
-      if (hands) scene.remove(hands.root);
-      ctx.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
+      const { scale, dist } = frameHead(mine, root, st, w, h, { neck, origin, turn: qh });
+      placeHands(st, scale, dist);
+      const simple = !opts.full && (opts.light || mine.slow);
+      if (outfit) outfit.simple(simple);
+      paint(mine, ctx, w, h, { root, others: hands ? [hands.root] : [], scale, shadows: fine && !simple, light: st.light });
       return true;
     },
     dispose() {
@@ -600,10 +559,10 @@ export async function createHead(opts) {
       geo.dispose();
       if (nets) nets.dispose();
       if (furGeo) furGeo.dispose();
-      if (glasses) { glasses.geometry.dispose(); glasses.material.dispose(); }
+      if (outfit) outfit.dispose();
       if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
-      if (--heads === 0) releaseStage();
+      dropStage();
     },
   };
 }

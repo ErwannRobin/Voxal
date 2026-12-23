@@ -128,6 +128,9 @@ the same on every screen.
 | Id | |
 |---|---|
 | `me` | *Looks like me*: a 3D face with the sender's own skin, hair, beard, glasses, measured on their device: `docs/avatar-lookalike.md` |
+| `me-film`, `me-anime`, `me-manga`, `me-comic`, `me-paint`, `me-sketch` | the same person in another style. Not chips of their own: a row of styles under the chips while a *Looks like me* is worn |
+| `custom` | *My own avatar*, made in the avatar studio (below) |
+| `film1`-`film4`, `anime1`-`anime4`, `manga1`-`manga2`, `comic1`-`comic3`, `paint1`-`paint2`, `sketch1` | ready-made characters: recipes in `src/avatar/catalogue.js` |
 | `3d` | a 3D face picked at random: a new one at every pick, kept until the next (`avatar-seed`, sent as `s`); from a hash of the peer id before the first pick and on older builds |
 | `face1` … `face4` | four fixed 3D faces |
 | `blue` | the bare 3D head in one smooth blue, after the plain heads of 3D demos |
@@ -160,10 +163,63 @@ each is worked out on the page's own thread, so together they get at most 40% of
 it (`HEAD3D_SHARE`): beyond that every head is drawn less often, down to 5 times a
 second. Not measured on a phone.
 
+![The ready-made characters](avatar-styles.jpg)
+
+## Recipes and styles
+
+A **recipe** (`src/avatar/recipe.js`) says everything about an invented character: style,
+colours, haircut, beard, glasses, accessory, clothes, marks, and about twenty
+proportions from 0 to 1. `whole()` fills in what is not said. On the wire it is 61 bytes
+(84 characters, version first, one byte a number) in `p` of `avatar-frame`, the field
+that *Looks like me* uses: when it changed, then once a second. A host relays it
+unread; any bytes at all decode to somebody. The lists (`HAIR_STYLES`, `TOPS`…) are
+part of the format: **only ever add at their end**.
+
+`make.js` turns a recipe into a head, with a picture behind it in the same style
+(`decor.js`) while no scene is chosen. Two kinds draw them:
+
+- **Natural and film**: the GNM head below. *Film* (`film.js`) gives it larger eyes and
+  softer, rounder features before anything else is made.
+- **Anime, manga, comic, painted, sketch** (`toon-head.js`): a head of its own, a
+  distance field (`shape.js`) made into one mesh. Its face is **drawn**, not
+  modelled: `toon-face.js` paints eyes, brows, nose and mouth from the blendshapes on a
+  canvas that lies on the head, as an animator would. Light comes in two tones with
+  an ink outline; manga adds screentone, comic dots, painted brush strokes and paper,
+  sketch hatching.
+
+**Hair** (`hair.js`) is the same for all: locks that grow from the scalp, each following a
+flow (parting, crown, ties), pushed out of the head and shoulders, 26 cuts. The drawn
+heads make thick locks of them, the natural ones a few hundred ribbons with strands.
+It hangs and swings with the head, and moves a little in the air, except for who asked
+their device for less movement (`prefers-reduced-motion`). **Clothes** (`wear.js`) and
+**accessories** (`props.js`) are shared too.
+
+All of it is computed on the receiver: no model or picture is downloaded but the GNM
+head's file.
+
+## The avatar studio (`src/avatar/studio.js`)
+
+*Create my avatar*, under the avatars in the call and in Settings (both documents), or
+the empty *My own avatar* chip. A dialog with the head beside its controls: style, face,
+eyes, hair, extras, outfit. The head is the call's own renderer; it looks at the
+pointer and blinks, or follows your face while a camera of this page is tracked
+(`FaceAvatar.watch()`).
+
+- **Surprise me**: `randomRecipe()`, in the style chosen.
+- **Start from my face** (`FaceAvatar.measure()`): measured like *Looks like me*, then
+  turned into a recipe (`likeness.js`) that one can change. It uses the camera that
+  is on, or opens one and lets it go. In the preferences window during a call it says to do it
+  in the call: a second capture would take the call's camera.
+- **Save and wear** stores the recipe as its wire text in `avatar-custom`, a small picture for the
+  chip in `avatar-custom-thumb`, and picks `custom`. Other windows follow through `storage`.
+
+The options' pictures (`src/assets/avatar/studio/`) are made by
+`node scripts/avatar-thumbs.mjs --studio`: run it after adding an option or changing one's look.
+
 ## The GNM head
 
-Google's GNM head, a real 3D head with eyeballs, teeth and a tongue: every avatar
-but the cartoon.
+Google's GNM head, a real 3D head with eyeballs, teeth and a tongue: the natural and film
+avatars, the blue head and the wireframe.
 
 **The asset.** `src/assets/avatar/gnm-head.bin` (2.7 MB, committed, loaded the
 first time a 3D head is drawn) is baked by `make gnm-head`
@@ -175,7 +231,8 @@ is cut to 8 components. GNM has no hair, brows, clothes or colour; the script
 adds hair (three short styles and a long one), brows and a shirt as patches of
 GNM's own surface pushed out along the normal, so they follow the face, plus
 baked ambient occlusion. Apache-2.0: the licence and the statement of changes
-are in `src/assets/avatar/`.
+are in `src/assets/avatar/`. The hair and shirt patches are no longer drawn: `gnm-wear.js`
+dresses the head with the hair, clothes and accessories above.
 
 **Drawing.** One WebGL context for all heads (Three.js, the vendored build),
 rendered in turn and copied onto each avatar's own 2D canvas; released with the
@@ -185,16 +242,15 @@ module loads, when it cannot, or once its context is lost, the cartoon is drawn.
 A peer's face shape, hair and eye colour come from a hash of the peer id, like
 the palette: a different face per peer, **not that person's face**.
 
-**Finer shading** (prototype, **off by default**): `?avatar=3d&shading=fine`, or
-`localStorage['avatar-shading'] = 'fine'` (never written by the app; read when a
-head is created). `src/avatar/gnm-shading.js` edits Three's physical shader: skin
-with a soft warm edge to its shadows, slow colour patches, faint relief and lip
-creases; hair and brows with strands that follow a flow per style and shine in a
-band across it (Kajiya-Kay). All computed from the head at rest: no texture, no
-download, nothing on the wire. Each layer of detail fades before it is smaller
-than a pixel. If a new Three.js no longer matches, the plain material is used.
+**Finer shading** (`src/avatar/gnm-shading.js`, always on; `?shading=plain` or
+`localStorage['avatar-shading'] = 'plain'` leaves it out, for comparing) edits Three's
+physical shader: skin with a soft warm edge to its shadows, slow colour patches,
+faint relief and lip creases; hair that shines in a band across its strands
+(Kajiya-Kay). Computed from the head at rest: no download, nothing on the wire. Each
+layer of detail fades before it is smaller than a pixel. If a new Three.js no longer
+matches, the plain material is used.
 
-![Today above, finer shading below](avatar-shading.jpg)
+![Without above, with below](avatar-shading.jpg)
 
 **Eyes** (`EYE_DETAIL`): iris fibres, a dark rim and a soft pupil from the distance
 to the eye's axis; a white that reddens toward the corners; a window-shaped
@@ -202,19 +258,20 @@ reflection on the cornea's own dome; shade under the lids. `lidEdges()` finds th
 vertices on each lid's edge once per head file (about 40 ms), and a parabola through
 them follows every blink. **Shadows**: the main light casts, from a 512 px shadow
 map that follows the head, so a chin shades the neck and shirt and long hair
-the cheek. Ten steady samples replace Three's dithered five. Only finer heads turn
-the shadow on; a plain head on the same renderer is unchanged (tested).
+the cheek. Ten steady samples replace Three's dithered five.
 
 `node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu`
 for the machine's own graphics chip). In **software rendering**, median per head:
 
-| | today | finer, no shadows | finer |
-|---|---|---|---|
-| 640x480 | 70-71 ms | 105 ms | 137 ms |
-| 1280x960 | 126-144 ms | 198 ms | 281 ms |
+| | plain | with it |
+|---|---|---|
+| 640x480 | 148 ms | 256 ms |
+| 1280x960 | 277 ms | 542 ms |
 
-So about twice today's cost there. On a real chip or a phone it is **not
-measured**. Not done: the hair's hard outline and the seam of the long style.
+That is about twice what a head cost before the new hair (70 and 137 ms at 640x480).
+On a real chip or a phone it is **not measured**. Two things keep it in hand: a
+computer whose draws take over `SLOW_MS` (`stage.js`) drops to fewer locks and
+no shadows, and a phone starts there (`light`).
 
 **Checked** by closing the loop: 3D heads in known poses, shown to the real Face
 Landmarker, read back as the same expression on the same side (blinks, one-sided
@@ -416,6 +473,9 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
 
 ## Known gaps
 
+- **What the new heads cost on a real graphics chip or a phone was never measured**, nor
+  several of them at once (see *Finer shading*). *Start from my face* was tried with
+  drawn stand-ins only, not with a real webcam.
 - **Hands on real devices**: the cost was only seen in software rendering (about
   300 ms a look, against 76 ms for the face), which says little about a real chip.
   Crossed hands, a hand edge-on and fast gestures were not tried.
@@ -431,7 +491,7 @@ deep shadow over it hides it, and a tip between nearly shut lips is not seen at 
 - **Untested on real devices**: tracking quality, CPU/battery on phones, Safari
   and WKWebView (`captureStream` on a 2D canvas). Left/right has been checked on
   a rendered face only (above).
-- **Only `me` looks like its sender** (`docs/avatar-lookalike.md`); with the others
+- **Only *Looks like me* looks like its sender** (`docs/avatar-lookalike.md`); with the others
   nothing of the sender's appearance is sent. Taking a full 3D face shape from the camera's
   landmarks was tested and is not good enough: `docs/avatar-likeness.md`.
 
@@ -448,6 +508,10 @@ fed with the replaced picture, a failed start, a late switch, a flip, the switch
 projected hand, each side drawn on its own side in both styles, the relay, drawn 3D
 hands read back by the real Hand Landmarker (skipped when not staged), the tongue
 rule on drawn mouths, and both switches.
+
+`tests/e2e/unit-avatar-studio.spec.js`: recipes on the wire, the custom avatar here and at a
+receiver, when its recipe goes out, *Looks like me* in every style, and the studio in both
+documents (saving, cancelling, keys, starting from a face, whose camera it uses).
 
 The `3D head` group covers the name table against the baked file, movement and
 side, the single shared context and its release, both fallbacks and the opt-in.

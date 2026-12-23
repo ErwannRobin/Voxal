@@ -1,0 +1,166 @@
+// Hair, clothes and what is worn on the head, for the natural 3D head
+// (gnm-head.js) and its animated-film sister: the same hair (hair.js), cloth
+// (wear.js) and props (props.js) as the drawn heads, made to the GNM head's own
+// surface and lit like it.
+import * as THREE from '../assets/three/three.min.js';
+import { mix, smooth, outside, bodyField, gradient } from './shape.js';
+import { growHair, hairGeometry, hairline, createSwing } from './hair.js';
+import { dressBody, collarParts, clothAt } from './wear.js';
+import { props } from './props.js';
+import { strandMaterial, rigged } from './gnm-shading.js';
+
+const MID = [0, 0.300, -0.004], CHEST = [0, -0.02, -0.012], EYES_UP = 0.024;   // this head's eyes over a drawn one's
+
+// A surface seen from a point, as a distance in every direction: made from
+// points on it, smooth between them.
+function shell(mid, U, V) {
+  const R = new Float32Array(U * V);
+  const at = (x, y, z) => { const l = Math.hypot(x, y, z) || 1e-6; return [(Math.atan2(x, z) / (2 * Math.PI) + 0.5) * U, (Math.asin(y / l) / Math.PI + 0.5) * (V - 1), l]; };
+  const get = (u, v) => {
+    const i = Math.floor(u), j = Math.min(V - 2, Math.floor(v)), a = u - i, b = v - j, p = ((i % U) + U) % U, q = (p + 1) % U;
+    return mix(mix(R[j * U + p], R[j * U + q], a), mix(R[(j + 1) * U + p], R[(j + 1) * U + q], a), b);
+  };
+  return {
+    R,
+    put(x, y, z, more = 0) { const [u, v, l] = at(x - mid[0], y - mid[1], z - mid[2]), i = Math.round(u) % U, j = Math.round(v); R[j * U + i] = Math.max(R[j * U + i], l + more); },
+    // Empty places take their neighbours', then all are eased.
+    close(turns) {
+      for (let k = 0; k < 24; k++) { let left = 0; const c = R.slice(); for (let j = 0; j < V; j++) for (let i = 0; i < U; i++) if (!c[j * U + i]) { let s = 0, n = 0; for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const w = j + b < 0 || j + b >= V ? 0 : c[(j + b) * U + (i + a + U) % U]; if (w) { s += w; n++; } } if (n) R[j * U + i] = s / n; else left++; } if (!left) break; }
+      for (let k = 0; k < turns; k++) { const c = R.slice(); for (let j = 0; j < V; j++) for (let i = 0; i < U; i++) R[j * U + i] = c[j * U + i] * 0.4 + 0.15 * (c[j * U + (i + 1) % U] + c[j * U + (i + U - 1) % U] + c[Math.min(V - 1, j + 1) * U + i] + c[Math.max(0, j - 1) * U + i]); }
+    },
+    far(x, y, z) { const [u, v] = at(x - mid[0], y - mid[1], z - mid[2]); return get(u, v); },
+    field: (x, y, z) => { const [u, v, l] = at(x - mid[0], y - mid[1], z - mid[2]); return (l - get(u, v)) * 0.92; },
+  };
+}
+
+// base: the head's vertices at rest, this person's face included.
+export function skullOf(m, base, SKIN) {
+  const s = shell(MID, 72, 48), cls = m.a.cls;
+  for (let i = 0; i < m.vertices; i++) if (cls[i] === SKIN && base[i * 3 + 1] > 0.20) {
+    const x = base[i * 3], y = base[i * 3 + 1], z = base[i * 3 + 2];
+    // Without the ears, which hair.js knows of.
+    if (Math.abs(x) > 0.079 && y > 0.245 && y < 0.325 && z < 0.03) continue;
+    s.put(x, y, z);
+  }
+  s.close(1);
+  return s;
+}
+
+function torsoOf(m, base, r) {
+  const s = shell(CHEST, 112, 80), own = bodyField({ shoulders: mix(0.35, 1, r.shoulders), neck: mix(0.45, 1, r.neck), up: 0.013 });
+  // The chest's triangles are large: many points of each.
+  const [first, count] = m.groups.skin, ix = m.a.index, N = 6;
+  for (let i = first; i < first + count; i += 3) {
+    const [A, B, C] = [ix[i] * 3, ix[i + 1] * 3, ix[i + 2] * 3];
+    // Not the throat and the chin: they are over the clothes, not in them.
+    if ([A, B, C].some((v) => base[v + 1] > (base[v + 2] > 0.035 ? 0.150 : 0.19))) continue;
+    for (let u = 0; u <= N; u++) for (let v = 0; v <= N - u; v++) { const w = N - u - v; s.put(...[0, 1, 2].map((k) => (base[A + k] * u + base[B + k] * v + base[C + k] * w) / N), 0.0026); }
+  }
+  for (let j = 0; j < 80; j++) for (let i = 0; i < 112; i++) {
+    const az = (i / 112 - 0.5) * 2 * Math.PI, el = (j / 79 - 0.5) * Math.PI;
+    if (el < -1) { s.R[j * 112 + i] = 0.2; continue; }
+    s.R[j * 112 + i] = Math.max(s.R[j * 112 + i], outside(own, CHEST, [Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)], 0.42));
+  }
+  s.close(4);
+  return s;
+}
+
+// The neck's own shape, for what goes round it: how far the skin is from the
+// middle at every height and angle → (az in degrees, y) → metres. The chest's
+// map is seen from below, and far too coarse here.
+const NECK_LOW = 0.105, NECK_HIGH = 0.195, NECK_AXIS = (y) => -0.004 - (0.2 - y) * 0.05;
+function neckOf(m, base) {
+  const U = 72, V = 19, R = new Float32Array(U * V), [first, count] = m.groups.skin, ix = m.a.index, N = 4;
+  for (let i = first; i < first + count; i += 3) {
+    const [A, B, C] = [ix[i] * 3, ix[i + 1] * 3, ix[i + 2] * 3];
+    if ([A, B, C].some((v) => base[v + 1] < NECK_LOW - 0.02 || base[v + 1] > NECK_HIGH + 0.02 || base[v + 2] > 0.052)) continue;
+    for (let u = 0; u <= N; u++) for (let v = 0; v <= N - u; v++) {
+      const w = N - u - v, [x, y, z] = [0, 1, 2].map((k) => (base[A + k] * u + base[B + k] * v + base[C + k] * w) / N), j = Math.round((y - NECK_LOW) / (NECK_HIGH - NECK_LOW) * (V - 1));
+      if (j < 0 || j >= V) continue;
+      const d = z - NECK_AXIS(y), k = j * U + ((Math.round((Math.atan2(x, d) / (2 * Math.PI) + 1) * U) % U) + U) % U;
+      R[k] = Math.max(R[k], Math.min(0.095, Math.hypot(x, d)));
+    }
+  }
+  // Under the chin and where nothing was met: as below it. Then eased.
+  for (let j = 1; j < V; j++) for (let i = 0; i < U; i++) R[j * U + i] = R[j * U + i] ? Math.min(R[j * U + i], (R[(j - 1) * U + i] || 1) + 0.004) : R[(j - 1) * U + i];
+  for (let k = 0; k < 6; k++) { const c = R.slice(); for (let j = 0; j < V; j++) for (let i = 0; i < U; i++) R[j * U + i] = c[j * U + i] * 0.4 + 0.15 * (c[j * U + (i + 1) % U] + c[j * U + (i + U - 1) % U] + c[Math.min(V - 1, j + 1) * U + i] + c[Math.max(0, j - 1) * U + i]); }
+  return (az, y) => {
+    const u = ((az / 360 + 1) * U) % U, v = Math.max(0, Math.min(V - 1.001, (y - NECK_LOW) / (NECK_HIGH - NECK_LOW) * (V - 1))), i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, n = (i + 1) % U;
+    return mix(mix(R[j * U + i], R[j * U + n], a), mix(R[(j + 1) * U + i], R[(j + 1) * U + n], a), b);
+  };
+}
+
+function clothMesh(torso, top, U = 128, V = 84) {
+  const pos = [], nor = [], uv = [], cloth = [], free = [], index = [];
+  for (let j = 0; j <= V; j++) for (let i = 0; i <= U; i++) {
+    const az = (i / U * 2 - 1) * Math.PI, el = (-30 + 112 * Math.pow(j / V, 0.7)) * Math.PI / 180, d = [Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)];
+    const r = torso.far(CHEST[0] + d[0], CHEST[1] + d[1], CHEST[2] + d[2]) + 0.0012, p = [CHEST[0] + d[0] * r, CHEST[1] + d[1] * r, CHEST[2] + d[2] * r];
+    pos.push(...p); nor.push(...gradient(torso.field, ...p, 0.003)); free.push(0, smooth(0.165, 0.235, p[1]));
+    uv.push(p[2] < -0.01 ? 0.93 : p[0] / 0.5 + 0.5, p[2] < -0.01 ? 0.5 : (p[1] + 0.2) / 0.5); cloth.push(clothAt(top, ...p));
+  }
+  for (let j = 0; j < V; j++) for (let i = 0; i < U; i++) { const a = j * (U + 1) + i, b = a + 1, c = a + U + 1, d = c + 1; if (Math.max(cloth[a], cloth[b], cloth[c], cloth[d]) > -4) index.push(a, b, d, a, d, c); }
+  const g = new THREE.BufferGeometry(), set = (k, x, n) => g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(x), n));
+  set('position', pos, 3); set('normal', nor, 3); set('uv', uv, 2); set('aFree', free, 2); set('aCloth', cloth, 1);
+  g.setIndex(index);
+  return g;
+}
+
+//   r: a whole recipe, and fit: a change to its hair (likeness.js); colours:
+//   { hair, tips, wear, wear2 }, linear, already as they are to be lit; hideTop:
+//   no bust (over the camera); paint: how much lighter cloth is painted
+// → { root, cap: how much of the scalp shows as hair, under(x, y, z): degrees
+//     above the hairline, simple(on): fewer locks, hides(x, y, z): under the clothes, move(st, turn: the head's matrix, seconds), dispose() }
+export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1 }) {
+  const root = new THREE.Group(), trash = [], own = (x) => { trash.push(x); return x; };
+  const uni = { vxTurn: { value: new THREE.Matrix4() }, vxSwing: { value: new THREE.Vector3() }, vxTime: { value: 0 } };
+  const bone = skullOf(m, base, SKIN), skull = bone.field, field = skull, torso = torsoOf(m, base, r);
+  const deep = {};
+  const depth = (kind) => deep[kind] || (deep[kind] = own(rigged(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }), uni, kind)));
+  const add = (geo, mat, { still, cut } = {}) => { const x = new THREE.Mesh(geo, mat); x.frustumCulled = false; x.castShadow = shadows && !still; x.receiveShadow = shadows; if (x.castShadow) x.customDepthMaterial = depth(cut ? 'cut' : 'depth'); root.add(x); return x; };
+
+  const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: r.fit });
+  let simple = () => {};
+  if (grown.locks.length) {
+    const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mould: 0.72, few: 2 })), { all, few } = geo.userData;
+    geo.setDrawRange(0, all);
+    const hair = add(geo, own(strandMaterial(uni, { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: ({ afro: 0.15, locs: 0.35, curls: 0.55, ringlets: 0.7 }[r.hairStyle] ?? 1) })));
+    hair.onBeforeShadow = () => geo.setDrawRange(all, few);
+    hair.onAfterShadow = () => geo.setDrawRange(0, all);
+    simple = (on) => (on ? geo.setDrawRange(all, few) : geo.setDrawRange(0, all));
+  }
+
+  if (!hideTop) {
+    const cloth = dressBody(r, { ink: { x: 0, y: 0, z: 0 }, size: 1024 }), map = own(new THREE.CanvasTexture(cloth.canvas));
+    map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
+    add(own(clothMesh(torso, r.top)), own(rigged(new THREE.MeshPhysicalMaterial({ map, color: new THREE.Color(paint, paint, paint), roughness: 0.88, sheen: 0.25, sheenRoughness: 0.7, sheenColor: colours.wear, side: THREE.DoubleSide }), uni, 'cloth')), { cut: true });
+    for (const part of collarParts(r, torso.field, neckOf(m, base))) {
+      const g = own(part.geo), f = g.attributes.aFollow, free = new Float32Array(f.count * 2);
+      for (let i = 0; i < f.count; i++) free[i * 2 + 1] = f.getX(i);
+      g.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
+      add(g, own(rigged(new THREE.MeshPhysicalMaterial({ color: part.colour === 2 ? colours.wear2 : colours.wear, roughness: 0.88, sheen: 0.25, sheenRoughness: 0.7, side: THREE.DoubleSide }), uni, 'collar')));
+    }
+  }
+  const eye = joints[2];
+  for (const part of props(r, { field, skull, mid: MID, eyes: [Math.abs(eye[0]) + 0.001, eye[1] - 0.003, eye[2]], ties: grown.ties, cover: grown.cover, natural: true })) {
+    const g = own(part.geo), n = g.attributes.position.count, free = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) free[i * 2 + 1] = 1;
+    g.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
+    const colour = new THREE.Color(part.colour);
+    add(g, own(rigged(part.glass ? new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.05, transparent: true, opacity: part.glass, depthWrite: false, side: THREE.DoubleSide })
+      : new THREE.MeshPhysicalMaterial({ color: colour, roughness: part.dull ? 0.8 : 0.32, clearcoat: part.dull ? 0 : 0.5, clearcoatRoughness: 0.2, side: THREE.DoubleSide }), uni, 'worn')), { still: !!part.glass });
+  }
+
+  const swing = createSwing();
+  return {
+    root, cap: grown.cap, simple,
+    // Skin that the clothes hide, some way in from their edge.
+    hides: (x, y, z) => !hideTop && clothAt(r.top, x, y, z) > 7 && (r.top !== 'turtleneck' || y < 0.145),
+    under: (x, y, z) => { const h = [x - MID[0], y - MID[1] + 0.004, z - MID[2]], l = Math.hypot(...h); return Math.asin(h[1] / l) * 180 / Math.PI - hairline(Math.atan2(h[0], h[2]) * 180 / Math.PI, true); },
+    move(st, turn, now) {
+      uni.vxTurn.value.copy(turn);
+      uni.vxTime.value = now % 1000;
+      uni.vxSwing.value.copy(swing.push(st.q, st.over ? 0 : st.t[0] / 250, st.over ? 0 : st.t[1] / 250, 0, now));
+    },
+    dispose() { trash.forEach((x) => x.dispose()); },
+  };
+}

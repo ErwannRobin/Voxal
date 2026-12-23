@@ -19,7 +19,10 @@ Opt-in (the mask button on your own picture, Settings → Video → Avatar, or `
 - [ ] Virtual background behind avatars (animated scenes, `src/avatar/backdrop.js`): measure the cost on a real GPU and a phone with several avatars; try the front/back flip in avatar mode on an iPhone and an Android phone.
 - [x] A personal avatar: *Looks like me*, measured from the camera (`docs/avatar-lookalike.md`). Open: try it with real webcams, on a phone, and with more kinds of hair; hats (taken for hair), ponytails and buns, fringes to one side.
   - Face shape from MediaPipe's landmarks: measured on synthetic people, **no-go as is** (`docs/avatar-likeness.md`). Open: the owner's real-face check with `make likeness-test`, GNM's `edge_xxs` landmark model, or shape/colours/hair chosen by hand.
-  - Finer skin, hair, eyes and shadows for the 3D head: prototype behind `?avatar=3d&shading=fine`. Open: the cost on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`), then on by default or not; hair outline, seam of the long style.
+- [x] New hair, seven styles, sixteen ready-made characters, the avatar studio, *Looks like me* in every style; finer skin, eyes and shadows on by default. Open:
+  - Measure on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`): in software rendering a natural head costs about twice what it did. Several of them on a phone.
+  - The studio on a real phone, and *Start from my face* with a real webcam.
+  - Looks: `crop` seen from behind, a headset over big hair; more clothes and accessories (add at the END of the lists in `src/avatar/recipe.js`, then `node scripts/avatar-thumbs.mjs --studio`).
 
 ## 🧪 BackgroundMattingV2 experiment (`docs/bgm-evaluation.md`)
 

@@ -6,7 +6,8 @@
 // landmark bends a finger and never stretches it. A right hand is the left one
 // solved and drawn in a mirror.
 //
-// Loaded by gnm-head.js, which owns the scene, the camera and the context.
+// Loaded by gnm-head.js and toon-head.js; the scene, the camera and the context
+// are stage.js's.
 import * as THREE from '../assets/three/three.min.js';
 
 // MediaPipe's landmark → the model's joint of the same place.
@@ -132,6 +133,8 @@ function createOne(model, right, mats, shadows) {
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   const group = new THREE.Group(), mesh = new THREE.Mesh(geo, mats.skin), sleeve = new THREE.Mesh(mats.tube, mats.cloth);
   for (const m of [mesh, sleeve]) { m.frustumCulled = false; m.castShadow = m.receiveShadow = shadows; group.add(m); }
+  // Drawn hands: the same two shapes again, as the ink round them.
+  if (mats.ink) for (const m of [mesh, sleeve]) { const line = new THREE.Mesh(m.geometry, m === mesh ? mats.ink : mats.inkCloth); line.frustumCulled = false; m.renderOrder = 20; line.renderOrder = 21; m.add(line); }
   const marks = JOINTS.map(() => new THREE.Vector3());
   const pose = { p: JOINTS.map(() => new THREE.Vector3()), q: JOINTS.map(() => new THREE.Quaternion()) };
   const mx = JOINTS.map(() => new THREE.Matrix4());
@@ -179,7 +182,7 @@ function createOne(model, right, mats, shadows) {
 }
 
 // colors: { skin, flush, shirt: THREE.Color, shadows, wire: a colour to draw
-// them as lines, or null }
+// them as lines, or null, toon: toon-head.js's way of drawing, or none }
 // → { root, place(hands, where), dispose() }
 export function createHands(model, colors) {
   const tube = new THREE.CylinderGeometry(0.052, 0.038, SLEEVE, 20, 1, true);
@@ -192,6 +195,14 @@ export function createHands(model, colors) {
   };
   if (colors.wire) {
     for (const k of ['skin', 'cloth']) { mats[k].dispose(); mats[k] = new THREE.MeshBasicMaterial({ color: colors.wire, wireframe: true, transparent: true, opacity: 0.55 }); }
+  }
+  if (colors.toon) {
+    const t = colors.toon, vert = 'varying vec3 vN; void main() { vec4 w = modelViewMatrix * vec4(position, 1.); vN = normalize(mat3(modelViewMatrix) * normal); gl_Position = projectionMatrix * w; }';
+    const fill = (base, dark) => t.shader(vert, `uniform vec3 uBase, uDark; varying vec3 vN; void main() { vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n; vec3 c = drawn(uBase, uDark, dot(n, uKey) + .08, 0.); ${t.end} }`, { uBase: { value: base }, uDark: { value: dark } }, { side: THREE.DoubleSide });
+    const line = (ink) => t.shader('uniform float uLine, uWide; void main() { gl_Position = inked(projectionMatrix * modelViewMatrix * vec4(position, 1.), normalize(mat3(modelViewMatrix) * normal), uWide * uLine); }',
+      `uniform vec3 uColour; void main() { vec3 c = uColour; ${t.end} }`, { uColour: { value: ink }, uWide: { value: t.width } }, { side: THREE.BackSide });
+    mats.skin.dispose(); mats.cloth.dispose();
+    Object.assign(mats, { skin: fill(t.skin, t.skinDark), cloth: fill(t.wear, t.wearDark), ink: line(t.ink), inkCloth: line(t.inkWear) });
   }
   const root = new THREE.Group(), both = [null, null];
   const at = new THREE.Vector3(), elbow = new THREE.Vector3();
@@ -224,7 +235,7 @@ export function createHands(model, colors) {
     },
     dispose() {
       for (const h of both) if (h) h.dispose();
-      for (const k of ['skin', 'cloth', 'tube']) mats[k].dispose();
+      for (const k of ['skin', 'cloth', 'tube', 'ink', 'inkCloth']) if (mats[k]) mats[k].dispose();
     },
   };
 }

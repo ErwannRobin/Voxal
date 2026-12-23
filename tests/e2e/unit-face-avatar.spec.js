@@ -419,7 +419,7 @@ test.describe('Settings → Video → Avatar camera', () => {
       chips.find((c) => c.dataset.avatar === 'wire').click();
       return { ids: chips.map((c) => c.dataset.avatar), before, after: chosen(), mode: localStorage.getItem('avatar-mode'), style: localStorage.getItem('avatar-style') };
     });
-    expect(out).toEqual({ ids: ['off', 'me', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire', 'pixel'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
+    expect(out).toEqual({ ids: ['off', 'me', 'custom', 'film1', 'film2', 'film3', 'film4', 'anime1', 'anime2', 'anime3', 'anime4', 'manga1', 'manga2', 'comic1', 'comic2', 'comic3', 'paint1', 'paint2', 'sketch1', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire', 'pixel'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
   });
 
   test('Preview shows your avatar outside a call', async ({ page }) => {
@@ -698,7 +698,8 @@ test.describe('3D head', () => {
     expect(out).toEqual({ unmapped: [], unknown: [], missing: [] });
   });
 
-  test('draws, and moves with the jaw, a turn and a blink on the right side', async ({ page }) => {
+  test('draws, and moves with the jaw, a turn and a blink on the right side; hair stands still for who asked for less movement', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     const out = await page.evaluate(async (mk) => {
       const make = eval(mk);
       const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: '3d', width: 320, height: 240 });
@@ -729,7 +730,8 @@ test.describe('3D head', () => {
     expect(out.blinkL.x).toBeGreaterThan(160);     // unmirrored: the subject's left is on the right
   });
 
-  test('the finer skin, hair, eyes and shadows: off by default, and really taken by this Three.js', async ({ page }) => {
+  test('the finer skin, hair, eyes and shadows: on unless told otherwise, and really taken by this Three.js', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     const said = [];
     page.on('console', (m) => { if (['warning', 'error'].includes(m.type())) said.push(m.text()); });
     const out = await page.evaluate(async (mk) => {
@@ -744,13 +746,14 @@ test.describe('3D head', () => {
         r.destroy();
         return { ok: ready && is3d, d };
       };
-      const plain = await shot(), again = await shot();
-      localStorage.setItem('avatar-shading', 'fine');
       const fine = await shot();
+      localStorage.setItem('avatar-shading', 'plain');
+      const plain = await shot(), again = await shot();
+      localStorage.removeItem('avatar-shading');
       // One renderer for both kinds: a finer head leaves nothing on a plain one.
       const held = FaceAvatar.createRenderer({ seed: 'peer-c', style: '3d', width: 320, height: 240 });
       await held.ready3d(); held.push(make(1, {})); held._settle();
-      localStorage.removeItem('avatar-shading');
+      localStorage.setItem('avatar-shading', 'plain');
       const after = await shot();
       held.destroy();
       const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
@@ -844,48 +847,68 @@ test.describe('3D head', () => {
     await page.evaluate(() => window._r.destroy());
   });
 
-  test('every avatar is its own picture, moves, and has a thumbnail; blue is blue and the wireframe is lines', async ({ page }) => {
-    await page.evaluate(lookalikeHelpers);
-    const out = await page.evaluate(async (mk) => {
-      const somebody = lookalike.text({});
-      const make = eval(mk);
-      const res = {};
-      const shots = [];
-      // The pixelated face is no drawn head: see 'head over the picture'.
-      for (const a of FaceAvatar.AVATARS.filter((v) => !v.pixel)) {
-        const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: a.id, width: 320, height: 240 });
-        if (a.own) r.setTraits(somebody);
-        const three = await r.ready3d();
-        const ctx = r.canvas.getContext('2d');
-        const snap = (seq, named) => { r.push(make(seq, named)); r._settle(); return ctx.getImageData(0, 0, 320, 240).data; };
-        const rest = snap(1, {}), open = snap(2, { jawOpen: 1 });
-        const diff = (p, q) => { let n = 0; for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 30) n++; return n; };
-        // The forehead and cheeks: how much is bright, and how blue it is.
-        let bright = 0, blue = 0, n = 0;
-        for (let y = 50; y < 130; y++) for (let x = 130; x < 190; x++) {
-          const i = (y * 320 + x) * 4; n++;
-          if (rest[i + 1] + rest[i + 2] > 180) bright++;
-          if (rest[i + 2] > rest[i] * 1.8) blue++;
-        }
-        res[a.id] = { three: three === !!a.head, moves: diff(rest, open), nearest: Math.min(...shots.map((s) => diff(s, rest))),
-          bright: bright / n, blue: blue / n, thumb: (await fetch('/assets/avatar/thumbs/' + a.id + '.jpg')).status };
-        shots.push(rest);
-        r.destroy();
+  // In parts, since each head takes a while to make and draw in software. The
+  // pixelated face is no drawn head: see 'head over the picture'; the one made
+  // in the studio: unit-avatar-studio.spec.js.
+  const PARTS = [['me', 'film1', 'film2'], ['film3', 'film4', '3d'], ['anime1', 'anime2', 'anime3', 'anime4'], ['manga1', 'manga2', 'comic1', 'comic2', 'comic3'], ['paint1', 'paint2', 'sketch1'], ['face1', 'face2', 'face3', 'face4'], ['blue', 'wire']];
+
+  test('every avatar is looked at below, and has a picture of its own to be picked by', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const ids = FaceAvatar.AVATARS.filter((a) => !a.pixel && !a.custom).map((a) => a.id), sizes = new Set();
+      for (const id of ids) {
+        const r = await fetch('/assets/avatar/thumbs/' + id + '.jpg');
+        if (r.ok) sizes.add(new Uint8Array(await crypto.subtle.digest('SHA-256', await r.arrayBuffer())).join());
       }
-      return res;
-    }, frameJs());
-    for (const [id, a] of Object.entries(out)) {
-      expect(a.three, id).toBe(true);
-      expect(a.thumb, id).toBe(200);
-      expect(a.moves, id).toBeGreaterThan(100);
-      expect(a.nearest, id).toBeGreaterThan(1500);
-    }
-    expect(out.blue.blue).toBeGreaterThan(0.85);
-    expect(out.face1.blue).toBeLessThan(0.1);
-    // Lines with dark between them, not a filled shape and not nothing.
-    expect(out.wire.bright).toBeGreaterThan(0.05);
-    expect(out.wire.bright).toBeLessThan(0.75);
+      return { ids, thumbs: sizes.size };
+    });
+    expect(out.ids.slice().sort()).toEqual(PARTS.flat().sort());
+    expect(out.thumbs).toBe(out.ids.length);
   });
+
+  for (const part of PARTS) {
+    test(`its own picture, and moves: ${part.join(', ')}`, async ({ page }) => {
+      test.setTimeout(60_000);
+      await page.evaluate(lookalikeHelpers);
+      const out = await page.evaluate(async ([mk, part]) => {
+        const somebody = lookalike.text({});
+        const make = eval(mk);
+        const res = {};
+        const shots = [];
+        for (const a of part.map(FaceAvatar.avatarById)) {
+          const r = FaceAvatar.createRenderer({ seed: 'peer-b', style: a.id, width: 320, height: 240 });
+          if (a.own) r.setTraits(somebody);
+          const three = await r.ready3d();
+          const ctx = r.canvas.getContext('2d');
+          const snap = (seq, named) => { r.push(make(seq, named)); r._settle(); return ctx.getImageData(0, 0, 320, 240).data; };
+          const rest = snap(1, {}), open = snap(2, { jawOpen: 1 });
+          const diff = (p, q) => { let n = 0; for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 30) n++; return n; };
+          // The forehead and cheeks: how much is bright, and how blue it is.
+          let bright = 0, blue = 0, n = 0;
+          for (let y = 50; y < 130; y++) for (let x = 130; x < 190; x++) {
+            const i = (y * 320 + x) * 4; n++;
+            if (rest[i + 1] + rest[i + 2] > 180) bright++;
+            if (rest[i + 2] > rest[i] * 1.8) blue++;
+          }
+          res[a.id] = { three, is3d: r.is3d(), moves: diff(rest, open), nearest: Math.min(...shots.map((s) => diff(s, rest))), bright: bright / n, blue: blue / n };
+          shots.push(rest);
+          r.destroy();
+        }
+        return res;
+      }, [frameJs(), part]);
+      for (const [id, a] of Object.entries(out)) {
+        expect([a.three, a.is3d], id).toEqual([true, true]);
+        expect(a.moves, id).toBeGreaterThan(100);
+        expect(a.nearest, id).toBeGreaterThan(1500);
+      }
+      if (out.face1) expect(out.face1.blue).toBeLessThan(0.1);
+      if (out.blue) {
+        expect(out.blue.blue).toBeGreaterThan(0.85);
+        // Lines with dark between them, not a filled shape and not nothing.
+        expect(out.wire.bright).toBeGreaterThan(0.05);
+        expect(out.wire.bright).toBeLessThan(0.75);
+      }
+    });
+  }
 
   test('is opt-in: a 3D face by default, also for a stored cartoon or by ?avatar=3d', async ({ page }) => {
     expect(await page.evaluate(() => [FaceAvatar.readStyle(), avatarModeEnabled()])).toEqual(['3d', false]);
@@ -966,6 +989,7 @@ test.describe('hands', () => {
 
   for (const style of ['cartoon', '3d']) {
     test(`${style}: each hand is drawn on its own side, and put away once unseen`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });   // two pictures are compared: no hair in the wind
       const out = await page.evaluate(async ([mk, hk, style]) => {
         const make = eval(mk), hand = eval(hk), W = 320, H = 240;
         if (style === '3d') await (await import('/avatar/hands.js')).loadHand();
@@ -977,11 +1001,12 @@ test.describe('hands', () => {
         const snap = async (hands) => {
           // Twice: the 3D hand is built a promise after it is first asked for. A
           // new frame each time, as in a call: a first draw in software outlasts
-          // the time an unseen hand is kept.
+          // the time an unseen hand is kept. Read at once, for the same reason: in
+          // a call the next frame would be there before the next picture.
           for (let k = 0; k < 2; k++) {
+            await wait(20);
             r.push(FaceAvatar.decodeFrame(FaceAvatar.encodeFrame(make(++seq, {})), FaceAvatar.encodeHands(hands)));
             r._settle();
-            await wait(20);
           }
           return g.getImageData(0, 0, W, H).data;
         };
@@ -991,6 +1016,9 @@ test.describe('hands', () => {
           return { n, x: n ? sx / n : 0 };
         };
         const L = hand(false, [17, -4, -45]), R = hand(true, [-17, -4, -45]);
+        // A slow computer's head turns simpler after its first nine pictures
+        // (stage.js): not between two that are compared.
+        for (let k = 0; k < 12; k++) { r.push(make(++seq, {})); r._settle(); }
         const both = await snap([L, R]);
         await snap([R]); await wait(420);
         const right = await snap([R]);
@@ -1060,9 +1088,9 @@ test.describe('hands', () => {
       const r = FaceAvatar.createRenderer({ seed: 'aaa', style: '3d', width: 640, height: 480 });
       await r.ready3d();
       for (let seq = 1; seq < 3; seq++) {
+        await new Promise((ok) => setTimeout(ok, 50));
         r.push(Object.assign(make(seq, {}), { hands: [hand(false, [17, -2, -45]), hand(true, [-17, -2, -45])] }));
         r._settle();
-        await new Promise((ok) => setTimeout(ok, 50));
       }
       // Kept now: the hands are put away while the model loads.
       const shot = document.createElement('canvas');

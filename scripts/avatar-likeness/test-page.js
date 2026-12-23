@@ -228,7 +228,7 @@ async function addHead(box, z, caption, onPick) {
     fig.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(); } };
   }
   const head = await createHead({
-    seed: 1, skin: $('skin').value, hair: $('hairColor').value, shirt: '#3a4a5c', shapeNames: [],
+    seed: 1, fine: false, skin: $('skin').value, hair: $('hairColor').value, shirt: '#3a4a5c', shapeNames: [],
     look: { identity: z, hair: Number($('hair').value), eyes: '#4a3524' },
   });
   return { head, ctx: c.getContext('2d'), w: c.width, h: c.height };

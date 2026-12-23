@@ -2,7 +2,8 @@
 
 Pick **Looks like me** among the avatars (`docs/avatar-camera.md`). The 3D head
 then takes your skin, hair, brows, eyes, beard, glasses and clothes from your
-camera. It is a drawn character with your features, not a photo of you.
+camera. It is a drawn character with your features, not a photo of you. Under the
+avatars, pick its **style**: real, animated film, anime, manga, comic, painted or sketch.
 
 - **Nothing to prepare.** It measures you by itself at the first good moments,
   usually within a second or two. Until then the room sees the cartoon.
@@ -47,8 +48,12 @@ draws the cartoon.
 ## How it is drawn
 
 `src/avatar/traits-head.js` changes the GNM head once, when it is made: moves the
-face, lifts the hair patch off the skull, stretches the long-hair curtain, grows a
-beard as a second skin that follows the first, adds glasses. After that it is a head
+face and grows a beard as a second skin that follows the first. Hair, glasses and
+clothes are those of every avatar (`gnm-wear.js`): `src/avatar/likeness.js` picks the
+haircut nearest to the measured length, height, width and curl, and moves its
+hairline. For the other styles the same file turns everything measured into a
+recipe (see *Recipes and styles* in `docs/avatar-camera.md`). The receiver does it: the
+wire carries the same traits whatever the style, which is in the avatar's id. After that it is a head
 like the others, and costs about the same per frame. Making one takes about 0.2 s
 (others: 0.05 s) on the test machine.
 
@@ -65,7 +70,8 @@ Known limits:
 
 - **A hat is taken for hair**, and so may headphones be, in part. A headscarf is not
   hair and is not drawn.
-- The hair has one cut per length: no ponytail, bun, braids or fringe to one side.
+- The haircut comes from length, height, width and curl: a ponytail, bun or braids are
+  not recognised. *Start from my face* in the avatar studio lets one pick them.
 - A short beard comes out as a tint and a thin moustache.
 - Colours are the camera's: a yellow lamp makes a yellower face. A dim room is
   brightened a little (at most 1.3 times).

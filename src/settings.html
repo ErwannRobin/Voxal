@@ -1616,7 +1616,7 @@
         // Avatar camera: stored here; the main window holds the camera and
         // restarts it. A running preview here follows at once.
         if (typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
-          FaceAvatar.renderPicker($id('settings-avatar'), { label: 'Avatar' });
+          FaceAvatar.renderPicker($id('settings-avatar'), { label: 'Avatar', camera: function() { return isRoomActive() ? false : _cameraPreviewStream; } });
           FaceAvatar.onModeChange(function() {
             if (_cameraPreviewStream) startCameraPreview().catch(function() { stopCameraPreview(); });
           });

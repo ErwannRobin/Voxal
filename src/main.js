@@ -104,8 +104,9 @@
  *                  (FaceAvatar.currentBackdrop, on every frame); older builds ignore or drop it.
  *                  `a` is the avatar the sender chose (an id of FaceAvatar.AVATARS, on every frame;
  *                  absent or unknown = the cartoon); older builds ignore or drop it.
- *                  `p`, about once a second and only with the avatar that looks like its sender, is
- *                  what they look like: some 90 measured numbers (src/avatar/traits.js), no picture.
+ *                  `p`, about once a second, is what that avatar is made from when its id does not
+ *                  say it: what the sender looks like, some 90 measured numbers and no picture
+ *                  (src/avatar/traits.js), or the avatar they made (src/avatar/recipe.js).
  *                  `s`, only with the random 3D face ('3d'), is the face the sender rolled (a uint32);
  *                  absent = the one from the peer id. Older builds ignore or drop it.
  *
@@ -15888,8 +15889,11 @@ function initAvatarControls() {
   var label = tr('ui.avatar', 'Avatar');
   // The stage is redrawn after a pick, so the button on the tile shows it.
   var picked = function() { syncAvatarHints(); if (inRoom) updateVideoStage(); };
-  FaceAvatar.renderPicker(document.getElementById('avatar-picker'), { label: label, onPick: picked });
-  FaceAvatar.renderPicker(document.getElementById('settings-avatar'), { label: label, onPick: picked });
+  // For the avatar studio: a second capture of the same camera would mute the
+  // first one on some phones.
+  var camera = function() { return rawCameraStream(localVideoStream || _cameraPreviewStream) || null; };
+  FaceAvatar.renderPicker(document.getElementById('avatar-picker'), { label: label, onPick: picked, camera: camera });
+  FaceAvatar.renderPicker(document.getElementById('settings-avatar'), { label: label, onPick: picked, camera: camera });
   FaceAvatar.renderHandsToggle(
     document.getElementById('settings-avatar-hands'),
     { id: 'btn-avatar-hands', label: tr('ui.avatar_hands', 'Show my hands') });
@@ -18471,7 +18475,7 @@ var AVATAR_FRAME_CHARS = 96;           // FaceAvatar.FRAME_B64_CHARS; the host r
 var AVATAR_HANDS_CHARS = [96, 188];    // one hand, two hands (FaceAvatar.encodeHands)
 var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.currentBackdrop)
 var AVATAR_ID_CHARS = 16;              // the avatar worn, `a` (an id of FaceAvatar.AVATARS)
-var AVATAR_TRAITS_CHARS = 256;         // what the sender looks like, `p` (src/avatar/traits.js)
+var AVATAR_TRAITS_CHARS = 256;         // what the avatar is made from, `p` (src/avatar/traits.js, recipe.js)
 var AVATAR_TRAITS_MS = 2000;           // a receiver remakes that head at most this often
 var AVATAR_CHANGE_MS = 500;            // a receiver changes a peer's avatar at most this often
 var _avatarModeFromUrl = (function() {
@@ -18579,7 +18583,7 @@ function sendAvatarFrame(encoded, extras) {
   var wearing = FaceAvatar.readStyle();
   msg.a = wearing;
   if (wearing === '3d' && FaceAvatar.readSeed()) msg.s = FaceAvatar.readSeed();
-  if (extras && extras.traits && FaceAvatar.avatarById(wearing).own) msg.p = extras.traits;
+  if (extras && extras.traits && FaceAvatar.needsMore(wearing)) msg.p = extras.traits;
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
   } else {

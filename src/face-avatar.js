@@ -557,15 +557,21 @@ var FaceAvatar = (function () {
   // picture in the same task. opts.hands === true: always look for hands, whatever
   // the setting, and in that same picture: `hands` holds this look's only, never
   // an older one's.
+  var _measuring = new Set();   // who wants the measured traits without that avatar being worn (measure())
+  var _measured = null;         // the last ones, on this page only
+  var _calm = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var _trackers = 0;            // running on this page
+  var _watching = new Set();    // who wants every frame a tracker of this page makes (watch())
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
     var hz = opts.hz || SEND_HZ;
     var stopped = false, landmarker = null, timer = null;
+    _trackers++;
     var seq = 0, tick = 0, lastTs = 0;
     var pose = { q: [0, 0, 0, 1], t: REST_T.slice() };
     var detectAvg = 0, lookMs = 0;   // lookMs: what onLook cost the last time
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
-    var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0;
+    var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0, traitsSent = null;
     var hands = [], handMisses = 0, tongue = 0, tongueReader = null, tongueModel = null, landmarks = null;
     var stats = { traitBytes: 0, handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
 
@@ -591,13 +597,13 @@ var FaceAvatar = (function () {
       lookState = 'off';
       if (look) { look.stop(); look = null; }
       if (hair) { hair.close(); hair = null; }
-      traits = null;
+      traits = _measured = null;
     }
 
     // Measures what the "looks like me" avatar is made of, while it is worn. In
     // the same task as the detection: picture and landmarks are of one moment.
     function trackLook(lm, shapes, picture) {
-      if (!avatarById(readStyle()).own) { if (lookState !== 'off') closeLook(); return; }
+      if (!avatarById(readStyle()).own && !_measuring.size) { if (lookState !== 'off') closeLook(); return; }
       if (lookState === 'off') {
         lookState = 'loading';
         var mine = hair = FaceAvatar.createHairSegmenter(runtime);
@@ -610,7 +616,11 @@ var FaceAvatar = (function () {
                 throw e;
               });
             },
-            onTraits: function (t) { traits = mod.encodeTraits(t); traitsSentAt = 0; }
+            onTraits: function (t) {
+              traits = mod.encodeTraits(t);
+              _measured = t;
+              _measuring.forEach(function (fn) { fn(t); });
+            }
           });
           lookState = 'on';
         }).catch(function (e) {
@@ -746,8 +756,11 @@ var FaceAvatar = (function () {
         var encodedHands = encodeHands(hands);
         if (encodedHands) stats.handBytes += 1 + hands.length * HAND_BYTES;
         var encodedSide = encodeTongueSide(tongueSide);
-        var now = performance.now(), withTraits = traits && (!traitsSentAt || now - traitsSentAt >= TRAITS_EVERY_MS) ? traits : null;
-        if (withTraits) { traitsSentAt = now; stats.traitBytes += withTraits.length * 3 / 4; }
+        // What the avatar worn is made from: at once when it is new, then again and again.
+        var worn = avatarById(readStyle()), made = worn.own ? traits : worn.custom ? readRecipe() : null;
+        var now = performance.now(), withTraits = made && (made !== traitsSent || now - traitsSentAt >= TRAITS_EVERY_MS) ? made : null;
+        if (withTraits) { traitsSentAt = now; traitsSent = made; stats.traitBytes += withTraits.length * 3 / 4; }
+        _watching.forEach(function (fn) { try { fn(frame); } catch (e) { /* as below */ } });
         try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide), { hands: encodedHands, tongueSide: encodedSide, traits: withTraits }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
       schedule(interval - (performance.now() - t0));
@@ -775,6 +788,7 @@ var FaceAvatar = (function () {
         if (landmarker) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
       },
       stop: function () {
+        if (!stopped) _trackers--;
         stopped = true;
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
@@ -812,7 +826,8 @@ var FaceAvatar = (function () {
     skin: ['#f2c9a8', '#e0ac85', '#c68863', '#a56b47', '#7d4f33', '#f6d7c3'],
     hair: ['#2b211c', '#5a3825', '#a0662f', '#d8b067', '#1b1b22', '#8b8f99'],
     shirt: ['#3d6fd6', '#d6573d', '#2f9e7a', '#8a55c9', '#d69a2f', '#3a4a5c'],
-    bg: [['#1f2a3a', '#33465f'], ['#2a2131', '#4a3657'], ['#1d2e2a', '#2f4d45'], ['#2e2a1f', '#4d4532']]
+    bg: [['#1f2a3a', '#33465f'], ['#2a2131', '#4a3657'], ['#1d2e2a', '#2f4d45'], ['#2e2a1f', '#4d4532']],
+    back: ['#6f93c8', '#a58ac8', '#78b09c', '#d0a672']   // the same, behind a 3D head
   };
 
   function hash(s) {
@@ -826,29 +841,53 @@ var FaceAvatar = (function () {
   function paletteFor(seed, avatar) {
     var h = hash(seed);
     function pick(list, shift) { return list[(h >>> shift) % list.length]; }
-    return Object.assign({ skin: pick(PALETTES.skin, 0), hair: pick(PALETTES.hair, 5), shirt: pick(PALETTES.shirt, 10), bg: pick(PALETTES.bg, 15) }, avatar && avatar.pal);
+    return Object.assign({ skin: pick(PALETTES.skin, 0), hair: pick(PALETTES.hair, 5), shirt: pick(PALETTES.shirt, 10), bg: pick(PALETTES.bg, 15), back: pick(PALETTES.back, 15) }, avatar && avatar.pal);
   }
 
   // --- The avatars one can wear ------------------------------------------------
   //
   // The SENDER's choice, like a background: its id goes with every frame (`a`
   // of avatar-frame) and everybody draws that one. An id is for good, since other
-  // versions of the app read it. `head`: drawn in 3D by avatar/gnm-head.js, with
-  // these options; without it, the cartoon. `pal` overrides the colours that
+  // versions of the app read it. `head`: drawn in 3D by avatar/make.js, with
+  // these options; without it, the cartoon. `ready`: one of avatar/catalogue.js,
+  // where what it looks like is written. `pal` overrides the colours that
   // otherwise come from the peer id, also for the cartoon that stands in while
   // (or where) the 3D head cannot be drawn. `pixel`: no avatar at all but a mosaic
   // over your head, in your own picture (so it is always sent as video). `own`: it looks like its sender, from
   // the traits measured on their device (avatar/traits.js), which go with a frame
-  // now and then; the cartoon until the first ones.
+  // now and then; the cartoon until the first ones. `like`: the style it is drawn
+  // in ('me' alone: as real as we can). `custom`: made in the avatar studio
+  // (avatar/studio.js), a recipe that travels in the same place as the traits.
   // The cartoon is not offered any more: it is what stands in, and what older
   // versions send (no id) or an unknown id is drawn as.
   var FALLBACK_AVATAR = 'cartoon';
   var DEFAULT_AVATAR = '3d';   // worn until one is picked
   function face(id, n, seed, skin, hair, shirt, style, eyes) {
-    return { id: id, n: n, pal: { skin: skin, hair: hair, shirt: shirt }, head: { seed: seed, look: { hair: style, eyes: eyes } } };
+    return { id: id, kind: 'face', n: n, pal: { skin: skin, hair: hair, shirt: shirt }, head: { seed: seed, look: { hair: style, eyes: eyes } } };
+  }
+  // The colours are only the stand-in's, while (or where) it cannot be drawn.
+  function ready(kind, n, skin, hair, shirt) {
+    return { id: kind + n, kind: kind, n: n, ready: true, pal: { skin: skin, hair: hair, shirt: shirt }, head: {} };
   }
   var AVATARS = [
-    { id: 'me', own: true, head: {} },
+    { id: 'me', own: true, like: 'natural', head: {} },
+    { id: 'custom', custom: true, head: {} },
+    ready('film', 1, '#f3c8a8', '#8a4a26', '#e0a030'),
+    ready('film', 2, '#b0764f', '#1f1614', '#e86a4a'),
+    ready('film', 3, '#f6d0b8', '#e2b45c', '#7a5fc8'),
+    ready('film', 4, '#e8b08a', '#8f8a88', '#35507a'),
+    ready('anime', 1, '#fbe0d0', '#f08fae', '#33508f'),
+    ready('anime', 2, '#f3cdb2', '#2f3f6e', '#20242f'),
+    ready('anime', 3, '#f9d9c4', '#e9c56a', '#8f7bea'),
+    ready('anime', 4, '#8a5a3f', '#f2f0ee', '#f0b53c'),
+    ready('manga', 1, '#ffffff', '#15131a', '#f4f4f4'),
+    ready('manga', 2, '#ffffff', '#17151c', '#5a5a62'),
+    ready('comic', 1, '#f0bd97', '#2a2f45', '#24408f'),
+    ready('comic', 2, '#f3c6a5', '#d8432a', '#1fa08a'),
+    ready('comic', 3, '#7a4a30', '#1f1718', '#ef6a2c'),
+    ready('paint', 1, '#f6d2b6', '#a4532c', '#6f9a5c'),
+    ready('paint', 2, '#efc5a4', '#e8e4dc', '#8a4a44'),
+    ready('sketch', 1, '#f6d8c4', '#6a4a3c', '#c25a4a'),
     { id: '3d', head: {} },
     face('face1', 1, 11, '#e0ac85', '#5a3825', '#3a4a5c', 0, '#4f7596'),
     face('face2', 2, 5, '#7d4f33', '#1b1b22', '#2f9e7a', 2, '#3f2a1c'),
@@ -858,8 +897,14 @@ var FaceAvatar = (function () {
     { id: 'wire', pal: { skin: '#1d5a70', hair: '#0e3242', shirt: '#12303d', bg: ['#04090f', '#0b1c29'] }, head: { seed: 1, material: 'wire', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } },
     { id: 'pixel', pixel: true }
   ];
+  // You in another style: worn like an avatar of its own, offered as one choice
+  // under 'me' (renderPicker).
+  var LIKE_STYLES = ['natural', 'film', 'anime', 'manga', 'comic', 'paint', 'sketch'];
+  function likeId(style) { return style === 'natural' ? 'me' : 'me-' + style; }
   var AVATAR_BY_ID = { cartoon: { id: FALLBACK_AVATAR } };
+  LIKE_STYLES.forEach(function (s) { AVATAR_BY_ID[likeId(s)] = { id: likeId(s), own: true, like: s, head: {} }; });
   AVATARS.forEach(function (a) { AVATAR_BY_ID[a.id] = a; });
+  function onTheWire(a) { return !!(a.own || a.custom); }   // it needs more than its id: `p`
   // Also for text off the wire: anything unknown is the cartoon.
   function avatarById(id) {
     return typeof id === 'string' && Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id) ? AVATAR_BY_ID[id] : AVATAR_BY_ID[FALLBACK_AVATAR];
@@ -908,12 +953,12 @@ var FaceAvatar = (function () {
 
   var _styled = new Set();   // applyStyle of every live renderer that follows the setting
 
-  // The finer skin and hair of the 3D head (avatar/gnm-shading.js): a prototype,
-  // off unless asked for by hand. Never written by the app.
+  // 'plain' leaves out the finer skin, the strands' light and the shadows
+  // (avatar/gnm-shading.js). For comparing by hand: never written by the app.
   function fineShading() {
     try {
-      return new URLSearchParams(location.search).get('shading') === 'fine' || localStorage.getItem('avatar-shading') === 'fine';
-    } catch (e) { return false; }
+      return (new URLSearchParams(location.search).get('shading') || localStorage.getItem('avatar-shading')) !== 'plain';
+    } catch (e) { return true; }
   }
 
   // --- Virtual background ------------------------------------------------------
@@ -1021,7 +1066,7 @@ var FaceAvatar = (function () {
     // The GNM head (avatar/gnm-head.js) in the 3d style. Null while it loads,
     // for good if it cannot: draw() then paints the cartoon.
     var head3d = null;
-    var traitsText = null;      // of the avatar that looks like its sender (avatar/traits.js)
+    var traitsText = null;      // what the avatar is made from, for one that needs it (`p`)
     var style = null, variant = 0, styleGen = 0, ready3d = Promise.resolve(false);
 
     // The scene behind the head. `backdrop` is null while its module loads, and
@@ -1069,17 +1114,23 @@ var FaceAvatar = (function () {
 
     // Live: `next` is an avatar's id, `roll` the rolled face of '3d'. The one on screen stays until a new 3D
     // head has loaded; the cartoon needs no wait.
-    function applyStyle(next, roll) {
+    function applyStyle(next, roll, recipe) {
       next = avatarById(next).id;
       roll = next === '3d' ? validSeed(roll) : 0;
-      if (destroyed || (next === style && roll === variant)) return;
+      if (destroyed) return;
+      if (next === style && roll === variant) {
+        if (recipe && AVATAR_BY_ID[style].custom) setTraits(recipe);
+        return;
+      }
       style = next;
       variant = roll;
       styleGen++;
       var avatar = AVATAR_BY_ID[style];
       if (!avatar.head) dropHead();
       if (!head3d) pal = paletteFor(headSeed(avatar), avatar);
-      ready3d = avatar.head && (!avatar.own || traitsText) ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
+      // Your own view need not wait for a frame to bring what you made yourself.
+      if (avatar.custom && !opts.style && readRecipe()) traitsText = readRecipe();
+      ready3d = avatar.head && (!onTheWire(avatar) || traitsText) ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
     }
 
     // What the sender looks like, as it came off the wire. Another head is made
@@ -1088,20 +1139,29 @@ var FaceAvatar = (function () {
       if (destroyed || typeof text !== 'string' || text === traitsText) return false;
       traitsText = text;
       var avatar = AVATAR_BY_ID[style];
-      if (avatar.own) ready3d = loadHead3d(++styleGen, avatar);
+      if (onTheWire(avatar)) ready3d = loadHead3d(++styleGen, avatar);
       return true;
     }
 
     function loadHead3d(gen, avatar) {
       var colors = paletteFor(headSeed(avatar), avatar);
-      return import(new URL('avatar/gnm-head.js', document.baseURI).href).then(function (mod) {
+      return import(new URL('avatar/make.js', document.baseURI).href).then(function (mod) {
         if (destroyed || gen !== styleGen) return null;
-        var traits = avatar.own ? mod.decodeTraits(traitsText) : null;
-        if (avatar.own) {
-          if (!traits) return null;          // not one we can read: stay as we are
+        // A phone's graphics chip can be slow without this page noticing: fewer
+        // locks and no shadows there, which its small tiles hardly show.
+        var how = { shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over, light: !isComputer() };
+        // Not one we can read: stay as we are.
+        var traits = avatar.own ? mod.decodeTraits(traitsText) : null, recipe = avatar.ready ? mod.READY[avatar.id] : avatar.custom ? mod.decodeRecipe(traitsText) : null;
+        if (onTheWire(avatar) && !traits && !recipe) return null;
+        if (traits) {
           ['skin', 'hair', 'shirt'].forEach(function (k) { colors[k] = toHex(traits[k]); });
+          return mod.createLike(traits, avatar.like, how);
         }
-        return mod.createHead(Object.assign({ traits: traits, seed: hash(headSeed(avatar)), skin: colors.skin, hair: colors.hair, shirt: colors.shirt, shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over }, avatar.head));
+        if (recipe) {
+          colors.skin = recipe.skin; colors.hair = recipe.hair; colors.shirt = recipe.wear;
+          return mod.createAny(recipe, how);
+        }
+        return mod.createOld(Object.assign(how, { seed: hash(headSeed(avatar)), skin: colors.skin, hair: colors.hair, shirt: colors.shirt }, avatar.head), colors.back);
       }).then(function (head) {
         if (!head) return false;
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }
@@ -1118,15 +1178,19 @@ var FaceAvatar = (function () {
 
     // Draws the 3D head, or says it did not. A lost context is final for this
     // renderer: the cartoon needs none.
+    // Hair moves in the air and swings with the head, except for who asked their
+    // device for less movement: a clock that stands still.
+    function hairClock() { return _calm && _calm.matches ? 1 : performance.now(); }
+
     function draw3d() {
       if (!head3d) return false;
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false, t0 = performance.now();
-      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, hands: liveHands(), room: room, light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
+      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, hands: liveHands(), room: room, time: hairClock(), light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
       ctx.restore();
       if (!ok) { dropHead(); return false; }
-      var ms = performance.now() - t0, before = _headCosts.get(cost);
+      var ms = drawMs = performance.now() - t0, before = _headCosts.get(cost);
       // The first draw compiles shaders: it says nothing about the next ones.
       _headCosts.set(cost, before === undefined ? 0 : before ? before * 0.9 + ms * 0.1 : ms);
       return true;
@@ -1136,6 +1200,7 @@ var FaceAvatar = (function () {
     // `room` pulls the picture back while any is up, and lingers so that a
     // waving hand does not pump the zoom.
     var hands = [null, null], room = 0, handsAt = -1e9;
+    var drawMs = 0;   // the last 3D picture's: no frame can come in meanwhile, so it is no reason to put a hand away
 
     function pushHands(list) {
       var now = performance.now();
@@ -1152,7 +1217,7 @@ var FaceAvatar = (function () {
       for (var i = 0; i < 2; i++) {
         var h = hands[i];
         if (!h) continue;
-        var up = now - h.at < HAND_HOLD_MS;
+        var up = now - h.at - drawMs < HAND_HOLD_MS;
         h.a += ((up ? 1 : 0) - h.a) * (1 - Math.exp(-dt / 70));
         if (!up && h.a < 0.02) { hands[i] = null; continue; }
         for (var j = 0; j < 3; j++) h.p[j] += (h.to.p[j] - h.p[j]) * k;
@@ -1437,10 +1502,13 @@ var FaceAvatar = (function () {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       backdropDrawn = drawBackdrop();
       if (!backdropDrawn) {
-        var bg = ctx.createLinearGradient(0, 0, 0, H);
-        bg.addColorStop(0, pal.bg[1]); bg.addColorStop(1, pal.bg[0]);
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, W, H);
+        if (head3d && head3d.behind) ctx.drawImage(head3d.behind(W, H), 0, 0);
+        else {
+          var bg = ctx.createLinearGradient(0, 0, 0, H);
+          bg.addColorStop(0, pal.bg[1]); bg.addColorStop(1, pal.bg[0]);
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, W, H);
+        }
       }
       if (!draw3d()) drawCartoon();
 
@@ -1664,12 +1732,12 @@ var FaceAvatar = (function () {
     // the real one, then onto the picture.
     function draw3dOver() {
       if (!head3d) return false;
-      var n = HEAD_PX, side = place.side * 1.4, x = place.x - side / 2, y = place.y - side * 0.45;
+      var n = HEAD_PX, side = place.side * 1.66, x = place.x - side / 2, y = place.y - side * 0.49;   // room for tall hair
       if (!headCanvas) { headCanvas = document.createElement('canvas'); headCanvas.width = headCanvas.height = n; headCtx = headCanvas.getContext('2d'); }
       headCtx.clearRect(0, 0, n, n);
       var ok = false, t0 = performance.now();
       try {
-        ok = head3d.draw(headCtx, n, n, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide,
+        ok = head3d.draw(headCtx, n, n, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, time: hairClock(),
           light: { exposure: overLight, tint: [1, 1, 1] }, over: { tan: OVER_TAN, scale: HEAD3D_OVER, view: [W, H, x, y, side, side] } });
       } catch (e) { /* the cartoon */ }
       if (!ok) { dropHead(); return false; }
@@ -2079,6 +2147,8 @@ var FaceAvatar = (function () {
 
   var MODE_KEY = 'avatar-mode';
   var STYLE_KEY = 'avatar-style';
+  var RECIPE_KEY = 'avatar-custom';   // the avatar made in the studio; absent: none yet
+  var THUMB_KEY = 'avatar-custom-thumb';   // its picture, for the chip alone: a data: URL
   var SEED_KEY = 'avatar-seed';       // the face '3d' wears; absent: from the peer id
   // What YOUR avatar shows besides the face, off by default. Read by the tracker
   // on every tick, so a change (in either window) needs nothing else.
@@ -2212,7 +2282,7 @@ var FaceAvatar = (function () {
     if (_styleFromUrl) return '3d';
     try {
       var id = avatarById(localStorage.getItem(STYLE_KEY)).id;
-      return id === FALLBACK_AVATAR ? DEFAULT_AVATAR : id;
+      return id === FALLBACK_AVATAR || (id === 'custom' && !readRecipe()) ? DEFAULT_AVATAR : id;
     } catch (e) { return DEFAULT_AVATAR; }
   }
 
@@ -2232,12 +2302,30 @@ var FaceAvatar = (function () {
     try { localStorage.setItem(SEED_KEY, String(next)); } catch (e) { /* private mode */ }
   }
 
+  // The avatar made in the studio (avatar/recipe.js), as it travels; '' for none.
+  function readRecipe() {
+    try {
+      var text = localStorage.getItem(RECIPE_KEY) || '';
+      return text.length <= 256 && /^Ag[A-Za-z0-9+/]+=*$/.test(text) ? text : '';
+    } catch (e) { return ''; }
+  }
+
+  // Kept, with its small picture for the chip, and worn from now on.
+  function saveRecipe(text, thumb) {
+    try {
+      localStorage.setItem(THUMB_KEY, thumb || '');
+      localStorage.setItem(RECIPE_KEY, text);
+    } catch (e) { return false; }
+    if (readChoice() === 'custom') applyStyleSetting(); else choose('custom');
+    return true;
+  }
+
   function syncPickers() { _pickers.forEach(function (p) { p.sync(); }); syncHeadToggles(); }
 
   // Puts every self-view on this page in the current choice, and its pickers.
   function applyStyleSetting() {
     var style = readStyle(), roll = readSeed();
-    _styled.forEach(function (fn) { fn(style, roll); });
+    _styled.forEach(function (fn) { fn(style, roll, readRecipe()); });
     syncPickers();
   }
 
@@ -2274,15 +2362,28 @@ var FaceAvatar = (function () {
   // the look; the mode's restart is main.js's. A null key is localStorage.clear().
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('storage', function (e) {
-      if (e.key === STYLE_KEY || e.key === SEED_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
+      if (e.key === STYLE_KEY || e.key === SEED_KEY || e.key === RECIPE_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
       if (e.key === MODE_KEY || e.key === null) { _modeFromUrl = false; syncPickers(); }
     });
+  }
+
+  function styleName(style) {
+    if (typeof tr !== 'function') return style;
+    if (style === 'film') return tr('js.avatar_style_film', 'Animated film');
+    if (style === 'anime') return tr('js.avatar_style_anime', 'Anime');
+    if (style === 'manga') return tr('js.avatar_style_manga', 'Manga');
+    if (style === 'comic') return tr('js.avatar_style_comic', 'Comic');
+    if (style === 'paint') return tr('js.avatar_style_paint', 'Painted');
+    if (style === 'sketch') return tr('js.avatar_style_sketch', 'Sketch');
+    return tr('js.avatar_style_natural', 'Real');
   }
 
   // What the picker calls an avatar, in the page's language (null: none at all).
   function avatarName(a) {
     if (typeof tr !== 'function') return a ? a.id : 'none';
     if (!a) return tr('js.no_avatar', 'No avatar, my camera’s picture');
+    if (a.custom) return tr('js.avatar_custom', 'My own avatar');
+    if (a.ready) return styleName(a.kind) + ' ' + a.n;
     if (a.n) return tr('js.avatar_face_n', '3D face {n}', { n: a.n });
     if (a.own) return tr('js.avatar_me', 'Looks like me');
     if (a.id === '3d') return tr('js.avatar_face_random', 'A 3D face picked at random');
@@ -2307,7 +2408,8 @@ var FaceAvatar = (function () {
       b.className = 'bg-chip avatar-chip ' + (a ? 'bg-chip-image' : 'bg-chip-none');
       b.setAttribute('role', 'radio');
       b.dataset.avatar = a ? a.id : 'off';
-      if (a) b.style.backgroundImage = 'url("' + new URL('assets/avatar/thumbs/' + a.id + '.jpg', document.baseURI).href + '")';
+      if (a && a.custom) b.innerHTML = '<span class="bg-chip-plus" aria-hidden="true">+</span>';
+      else if (a) b.style.backgroundImage = 'url("' + new URL('assets/avatar/thumbs/' + a.id + '.jpg', document.baseURI).href + '")';
       else {
         b.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" ' +
           'stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/>' +
@@ -2318,9 +2420,35 @@ var FaceAvatar = (function () {
       return b;
     });
     function pick(choice) {
+      // Nothing made yet: make it first.
+      if (choice === 'custom' && !readRecipe()) { openStudio(opts); return; }
       choose(choice);
       if (opts.onPick) opts.onPick(choice);
     }
+    // Under the chips: you, in which style; and the way to the studio.
+    var more = el.nextElementSibling;
+    if (more && more.classList.contains('avatar-more')) more.remove();
+    more = document.createElement('div');
+    more.className = 'avatar-more';
+    var like = document.createElement('div');
+    like.className = 'avatar-like';
+    like.setAttribute('role', 'group');
+    var pills = LIKE_STYLES.map(function (style) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'avatar-pill';
+      b.dataset.like = likeId(style);
+      b.addEventListener('click', function () { pick(b.dataset.like); });
+      like.appendChild(b);
+      return b;
+    });
+    var studio = document.createElement('button');
+    studio.type = 'button';
+    studio.className = 'btn btn-secondary btn-sm avatar-studio-open';
+    studio.addEventListener('click', function () { openStudio(opts); });
+    more.appendChild(like);
+    more.appendChild(studio);
+    el.insertAdjacentElement('afterend', more);
     // One tab stop. The arrows only move, unlike most radio groups: an arrow
     // too far would land on "no avatar" and show the camera's picture.
     el.onkeydown = function (e) {
@@ -2339,9 +2467,22 @@ var FaceAvatar = (function () {
       chips[(i + step + chips.length) % chips.length].focus();
     };
     function sync() {
-      var now = readChoice();
+      var now = readChoice(), worn = now === 'off' ? null : avatarById(now), mine = readRecipe(), thumb = '';
+      try { thumb = localStorage.getItem(THUMB_KEY) || ''; } catch (e) { /* none */ }
+      if (!mine || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(thumb)) thumb = '';
+      like.classList.toggle('hidden', !(worn && worn.own));
+      pills.forEach(function (b, i) {
+        b.textContent = styleName(LIKE_STYLES[i]);
+        b.classList.toggle('is-active', b.dataset.like === now);
+        b.setAttribute('aria-pressed', b.dataset.like === now ? 'true' : 'false');
+      });
+      if (typeof tr === 'function') studio.textContent = mine ? tr('js.avatar_studio_edit', 'Edit my avatar') : tr('js.avatar_studio_create', 'Create my avatar');
       chips.forEach(function (b, i) {
-        var on = b.dataset.avatar === now;
+        var on = b.dataset.avatar === now || (b.dataset.avatar === 'me' && !!worn && !!worn.own);
+        if (b.dataset.avatar === 'custom') {
+          b.style.backgroundImage = thumb ? 'url("' + thumb + '")' : '';
+          b.classList.toggle('is-empty', !thumb);
+        }
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-checked', on ? 'true' : 'false');
         b.tabIndex = on ? 0 : -1;
@@ -2353,6 +2494,36 @@ var FaceAvatar = (function () {
     var picker = { sync: sync, element: el };
     _pickers.push(picker);
     return picker;
+  }
+
+  // --- The avatar studio (avatar/studio.js) ---
+  // opts: { onPick(choice), called when the avatar made there is worn; camera(),
+  // the raw camera already in use here, null: none, false: it is not to be
+  // touched (a call in another window has it) }
+  var _studio = null;
+  function openStudio(opts) {
+    if (_studio) return _studio;
+    _studio = import(new URL('avatar/studio.js', document.baseURI).href).then(function (mod) {
+      return mod.openStudio(api, { worn: readStyle(), camera: opts && opts.camera, onSave: function () { if (opts && opts.onPick) opts.onPick('custom'); }, onClose: function () { _studio = null; } });
+    }).catch(function (e) {
+      _studio = null;
+      console.warn('[Avatar] the studio cannot open:', e && e.message ? e.message : e);
+    });
+    return _studio;
+  }
+
+  // Every frame that a tracker of this page makes, as an object. → stop()
+  function watch(fn) {
+    _watching.add(fn);
+    return function () { _watching.delete(fn); };
+  }
+
+  // What the person in front of the camera looks like (avatar/traits.js), now if
+  // it is known already and whenever it changes, while a tracker runs. → stop()
+  function measure(fn) {
+    _measuring.add(fn);
+    if (_measured) fn(_measured);
+    return function () { _measuring.delete(fn); };
   }
 
   function setMode(on) {
@@ -2407,6 +2578,18 @@ var FaceAvatar = (function () {
     avatarById: avatarById,
     readChoice: readChoice,
     choose: choose,
+    RECIPE_KEY: RECIPE_KEY,
+    readRecipe: readRecipe,
+    saveRecipe: saveRecipe,
+    LIKE_STYLES: LIKE_STYLES,
+    likeId: likeId,
+    styleName: styleName,
+    // Whether this avatar's id says too little to draw it, and `p` goes with it.
+    needsMore: function (id) { return onTheWire(avatarById(id)); },
+    openStudio: openStudio,
+    tracking: function () { return _trackers > 0; },
+    watch: watch,
+    measure: measure,
     renderPicker: renderPicker,
     startSelfView: startSelfView,
     startHeadSwap: startHeadSwap,
