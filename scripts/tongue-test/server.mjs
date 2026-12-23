@@ -3,7 +3,7 @@
 //
 // The Content-Security-Policy keeps the page's promise in the browser: it may
 // talk to this server and to nothing else, and this server only hands out files.
-// The two Cross-Origin headers are those of the web deploy; they allow threads.
+// The two Cross-Origin headers are those of the web deploy.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';

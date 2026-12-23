@@ -331,7 +331,7 @@
   "ui.avatar_pixel_size": "Pixelated area",
   "ui.avatar_popover_hint": "With an avatar, your camera's video is not sent: everyone sees the avatar move like your face.",
   "ui.avatar_tongue": "Show my tongue",
-  "ui.avatar_tongue_hint": "Your avatar sticks its tongue out when you do. It can be wrong. Open your mouth a little. On a computer, this may download 45 MB once.",
+  "ui.avatar_tongue_hint": "Your avatar sticks its tongue out when you do, and to the same side. It can be wrong.",
   "ui.back": "Back",
   "ui.background": "Background",
   "ui.best_quality": "Best Quality",

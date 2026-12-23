@@ -4,7 +4,7 @@
 // docs/avatar-lookalike.md.
 import { ARKIT_TO_GNM } from './gnm-file.js';
 import { awkwardness } from './traits-capture.js';
-import { SIZE, EXPAND } from './tongue.js';
+import { SIZE, EXPAND } from './glr.js';
 
 const BIN = 0.2;                         // radians: one picture for each such step of turning
 const FRONT = 0.24, SIDEWAYS = 0.75, NOD = 0.45;

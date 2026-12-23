@@ -22,8 +22,7 @@ import { capOf } from './photo-cap.js';
 import { skullOn, capMesh, onDisc } from './photo-hair.js';
 import { encodePhoto, decodePhoto, restingShapes, layOut, takeOut, thicknessOf, SIDE, HIGH, HAIR, MAX_BYTES } from './photo.js';
 import { drawOver } from './photo-style.js';
-import { openGlr } from './glr.js';
-import { SIZE } from './tongue.js';
+import { openGlr, SIZE } from './glr.js';
 
 const ENOUGH = MAX_BYTES * 0.75;
 const MARK_SD = 4;                       // of MediaPipe's landmarks, px of a crop

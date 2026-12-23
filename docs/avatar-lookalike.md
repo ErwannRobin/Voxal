@@ -51,8 +51,8 @@ alone, and people did not look like themselves. Now:
    outside the picture, and landmarks that sit beside the eyes (the iris would be as light as
    the cheek). Without the set-up the worker and its models are closed after 90 s.
 2. **Landmarks** (`photo-worker.js`, from here on in a worker). Google's GLR-small, 729 points
-   with a variance each, where its files are served (`make tongue-assets`, the same as
-   the tongue's), on a computer only, and not when the browser asks to save data.
+   with a variance each, where its files are served (`make tongue-assets`), on
+   a computer only, and not when the browser asks to save data.
    Otherwise MediaPipe's 478, which the tracker has already found.
 3. **Shape** (`photo-fit.js`). Least squares over all the pictures at once: 32 of GNM's identity
    components and the lens are shared, pose and expression are each picture's own. What

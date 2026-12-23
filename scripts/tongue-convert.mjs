@@ -1,4 +1,4 @@
-// Google's GLR-small face tracker, TFLite → ONNX (docs/avatar-camera.md, Tongue).
+// Google's GLR-small face tracker, TFLite → ONNX (docs/avatar-lookalike.md, Landmarks).
 //
 //   node scripts/tongue-convert.mjs model.tflite out.onnx
 //

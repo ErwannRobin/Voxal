@@ -25,6 +25,7 @@ import { film } from './film.js';
 import { lookOf, drawnStuff, moonShape, ballEyes } from './photo-look.js';
 import { ARKIT_TO_GNM, parse } from './gnm-file.js';
 import { lipsOf, createSeal, shutness } from './lips.js';
+import { createTongue } from './gnm-tongue.js';
 import { decodePhoto, restingShapes, takeOut, thicknessOf, SIDE, HAIR as WIDE } from './photo.js';
 export { ARKIT_TO_GNM, parse };
 export { decodeTraits } from './traits.js';
@@ -46,7 +47,7 @@ export async function openPhoto(bytes) {
 
 const SKIN = 0, SOCK = 1, GUM = 2, TEETH = 3, TONGUE = 4, SCLERA = 5, IRIS = 6, PUPIL = 7, LASH = 8, HAIR = 9, BROW = 10, CLOTH = 11;
 const CUTS = 4;         // kinds of haircut a face from a seed may have (likeness.js)
-const TONGUE_UP = 0.011, TONGUE_DROOP = 0.004, TONGUE_REACH = 0.006, TONGUE_SIDE = 0.014;   // metres
+const EYES_APART = 0.0617;
 const EYE_COLORS = ['#6b4a2f', '#3f2a1c', '#4f7596', '#5f7f55', '#7d6a3f', '#5b6b78'];
 
 let model = null;       // Promise of the parsed file
@@ -368,11 +369,6 @@ function build(m, mine, opts, photo, pm) {
 
   const color = new Uint8Array(n * 3);
   const c = new THREE.Color();
-  // The tongue's vertices, each with how near the tip it is (0-1).
-  const tongue = [];
-  for (let i = 0; i < n; i++) if (a.cls[i] === TONGUE) tongue.push(i);
-  const zs = tongue.map((i) => base[i * 3 + 2]), z0 = Math.min(...zs), z1 = Math.max(...zs);
-  const tip = zs.map((z) => (z - z0) / (z1 - z0));
   // Not in the mouth of somebody's photo, next to real lips.
   const inMouth = real ? [1, 1.05, 1.05] : [0.75, 1.15, 1.2];
   const makeup = r ? markSkin(r, base, joints, { skin, flush }) : null;
@@ -493,7 +489,7 @@ function build(m, mine, opts, photo, pm) {
   }
 
   // --- Animation ---
-  const targets = opts.shapeNames.map((name) => (ARKIT_TO_GNM[name] || []).map(([t, g]) => [m.shapeByName.get(t), g]).filter((t) => t[0]));
+  const targets = opts.shapeNames.map((name) => (name === 'tongueOut' ? [] : ARKIT_TO_GNM[name] || []).map(([t, g]) => [m.shapeByName.get(t), g]).filter((t) => t[0]));
   const blinks = ['eyeBlinkLeft', 'eyeBlinkRight'].map((k) => opts.shapeNames.indexOf(k));
   const weights = new Map();
   const R = new THREE.Matrix4(), qh = new THREE.Quaternion(), qe = new THREE.Quaternion(), e = new THREE.Euler();
@@ -504,20 +500,13 @@ function build(m, mine, opts, photo, pm) {
   const habit = photo ? Object.entries(photo.habit || {}).filter(([k, w]) => m.shapeByName.has(k) && Math.abs(w) > 0.01) : [];
   const nudge = (name, w) => { const s = m.shapeByName.get(name); weights.set(s, (weights.get(s) || 0) + w); };
 
-  // The baked shade of the tongue is that of a shut mouth: out in the light, it
-  // has its own colour.
-  let litTongue = 0;
-  function lightTongue(out) {
-    if (Math.abs(out - litTongue) < 0.02) return;
-    litTongue = out;
-    const pink = col('#c9626c');
-    tongue.forEach((i, j) => {
-      const ao = a.ao[i] / 255, k = out * Math.min(1, tip[j] * 1.6);
-      c.copy(flat[TONGUE]).lerp(pink, k);
-      inMouth.forEach((e2, x) => { color[i * 3 + x] = 255 * Math.min(1, [c.r, c.g, c.b][x] * (ao ** e2 * (1 - k) + 0.95 * k)); });
-    });
-    colAttr.needsUpdate = true;
-  }
+  // The file's own tongue is the one at rest in the mouth. One that is out is
+  // another (gnm-tongue.js), and that one makes room for it.
+  const resting = [];
+  for (let i = 0; i < n; i++) if (a.cls[i] === TONGUE) resting.push(i);
+  const colourOut = manner && (manner.stone || manner.flat === 'manga') ? flat[TONGUE] : wire ? col('#5a2036') : calm(col('#d0606b'), real ? 0.16 : 0.06);
+  const tongue = createTongue(m, SKIN, Math.hypot(...joints[2].map((x, i) => x - joints[3][i])) / EYES_APART, colourOut, { shadows: fine, drawn: drawing, line: wire ? '#ff7f98' : null, stone: !!(manner && manner.stone) });
+  root.add(tongue.root);
 
   const seal = photo ? createSeal(lipsOf(m, base, n)) : null;
   // Its lower teeth stand on the lip like beads: a little further down, behind it.
@@ -555,18 +544,7 @@ function build(m, mine, opts, photo, pm) {
       }
     }
     if (seal) seal(pos, shutness(st.shape));
-    if (out > 0.01) {
-      // The baked file sets the tongue back and down so that it does not hide
-      // the teeth; coming out it must clear them and the lip, and hangs a little.
-      const o = Math.min(1, out * 2);   // clear of the lip before it is far out
-      tongue.forEach((i, j) => {
-        const f = tip[j];
-        pos[i * 3] += o * (st.tongueSide || 0) * TONGUE_SIDE * f * f;   // the tip swings, the root stays
-        pos[i * 3 + 1] += o * (TONGUE_UP - TONGUE_DROOP * f * f * f);
-        pos[i * 3 + 2] += o * (0.009 + TONGUE_REACH * f);
-      });
-    }
-    lightTongue(Math.min(1, out));
+    if (out > 0.01) for (const i of resting) { pos[i * 3 + 1] -= 0.007 * Math.min(1, out * 3); pos[i * 3 + 2] -= 0.010 * Math.min(1, out * 3); }
     // Eyes turn in their sockets, then the head turns on the neck.
     const S = st.shape;
     const eyes = [1, 2].map((k) => {
@@ -580,6 +558,7 @@ function build(m, mine, opts, photo, pm) {
     turn.copy(R).setPosition(v.set(-J[0], -J[1], -J[2]).applyQuaternion(qh).add(eye.set(...J)));
     if (outfit) outfit.move(st, turn, (st.time === undefined ? performance.now() : st.time) / 1000);
     if (balls) balls.move(st, turn);
+    tongue.move(pos, turn, out, st.tongueSide || 0, st.tongueUp || 0);
     if (shaded) { shaded.turn(R); shaded.look(pos, joints, eyes); }
     for (let q = 0; q < live3.length; q++) {
       const i = live3[q], p = i * 3;
@@ -651,7 +630,7 @@ function build(m, mine, opts, photo, pm) {
   return {
     look,
     deform,
-    // st: { shapes, shape(name), q, t (cm, camera space), tongueSide: -1 to 1, hands: [{ right, a, p,
+    // st: { shapes, shape(name), q, t (cm, camera space), tongueSide: -1 to 1, tongueUp: 0-1, hands: [{ right, a, p,
     // pts }] (see FaceAvatar), room: 0-1, how far the picture opens, light:
     // { exposure, tint } of the scene behind, or null, time: ms (now), over: draw it where the
     // tracker saw it in the picture instead of framing it: { tan (of half the
@@ -678,6 +657,7 @@ function build(m, mine, opts, photo, pm) {
       if (face) face.dispose();
       if (outfit) outfit.dispose();
       if (balls) balls.dispose();
+      tongue.dispose();
       if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
       dropStage();

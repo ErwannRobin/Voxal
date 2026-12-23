@@ -291,7 +291,7 @@
   "ui.avatar_pixel_size": "Área pixelizada",
   "ui.avatar_popover_hint": "Com um avatar, o vídeo da sua câmera não é enviado: todos veem o avatar se mover como o seu rosto.",
   "ui.avatar_tongue": "Mostrar minha língua",
-  "ui.avatar_tongue_hint": "Seu avatar põe a língua para fora quando você faz isso. Ele pode errar. Abra um pouco a boca. Em um computador, isso pode baixar 45 MB uma vez.",
+  "ui.avatar_tongue_hint": "Seu avatar põe a língua para fora quando você faz isso, e para o mesmo lado. Ele pode errar.",
   "ui.back": "Voltar",
   "ui.background": "Fundo",
   "ui.best_quality": "Melhor qualidade",

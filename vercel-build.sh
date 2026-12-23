@@ -45,12 +45,12 @@ else
   rm -rf src/assets/p3m
 fi
 
-# The avatar camera's tongue tracker (Apache-2.0 / MIT, 45 MB; docs/avatar-camera.md,
-# Tongue). On request for the same reason: every deployment is stored. A browser
-# fetches it only with "Show my tongue" on, on a computer. Never fatal: without it
-# the avatar's tongue is read from the mouth's colours.
+# Google's face landmarks (Apache-2.0 / MIT, 45 MB) for the photo of the avatar that
+# looks like you (docs/avatar-lookalike.md, Landmarks). On request for the same
+# reason: every deployment is stored. A browser fetches them only while that photo is
+# made, on a computer. Never fatal: without them MediaPipe's landmarks are used.
 if { [ "${VERCEL_ENV:-}" = "preview" ] && [ "${PREVIEW_ENGINES:-}" = "1" ]; } || [ "${TONGUE_ASSETS:-}" = "1" ]; then
-  sh scripts/tongue-fetch.sh || { rm -rf src/assets/tongue; echo "⚠ Tongue tracker unavailable; deploying without it"; }
+  sh scripts/tongue-fetch.sh || { rm -rf src/assets/tongue; echo "⚠ Google's landmarks unavailable; deploying without them"; }
 else
   rm -rf src/assets/tongue
 fi

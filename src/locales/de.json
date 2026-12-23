@@ -289,7 +289,7 @@
   "ui.avatar_pixel_size": "Verpixelter Bereich",
   "ui.avatar_popover_hint": "Mit einem Avatar wird das Video deiner Kamera nicht gesendet: Alle sehen, wie sich der Avatar wie dein Gesicht bewegt.",
   "ui.avatar_tongue": "Meine Zunge zeigen",
-  "ui.avatar_tongue_hint": "Dein Avatar streckt die Zunge heraus, wenn du es tust. Er kann sich irren. Öffne den Mund ein wenig. Auf einem Computer werden dafür eventuell einmalig 45 MB geladen.",
+  "ui.avatar_tongue_hint": "Dein Avatar streckt die Zunge heraus, wenn du es tust, und zur selben Seite. Er kann sich irren.",
   "ui.back": "Zurück",
   "ui.background": "Hintergrund",
   "ui.best_quality": "Beste Qualität",

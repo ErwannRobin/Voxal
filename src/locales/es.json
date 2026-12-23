@@ -291,7 +291,7 @@
   "ui.avatar_pixel_size": "Zona pixelada",
   "ui.avatar_popover_hint": "Con un avatar, el vídeo de tu cámara no se envía: todos ven el avatar moverse como tu cara.",
   "ui.avatar_tongue": "Mostrar mi lengua",
-  "ui.avatar_tongue_hint": "Tu avatar saca la lengua cuando tú lo haces. Puede equivocarse. Abre un poco la boca. En un ordenador, puede descargar 45 MB una vez.",
+  "ui.avatar_tongue_hint": "Tu avatar saca la lengua cuando tú lo haces, y hacia el mismo lado. Puede equivocarse.",
   "ui.back": "Atrás",
   "ui.background": "Fondo",
   "ui.best_quality": "Máxima calidad",

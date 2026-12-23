@@ -1,0 +1,9 @@
+tongue.bin holds the weights of a small network made for this project. It reads
+whether a tongue is out, and to which side (docs/avatar-camera.md, Tongue).
+
+It contains no photograph. It was trained by scripts/tongue-train/ on:
+
+- photographs from Open Images (CC BY 2.0) and YFCC100M (only those under CC BY or
+  CC BY-SA). scripts/tongue-train/labels.csv names each one by its id;
+- the opinion of a larger network, not shipped: torchvision's ResNet-18, whose first
+  weights come from ImageNet, trained further on the same photographs.

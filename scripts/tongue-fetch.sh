@@ -1,8 +1,9 @@
 #!/bin/sh
 #
-# Stage the avatar camera's tongue tracker into src/assets/tongue/ (45 MB):
-# Google's GLR-small and the ONNX Runtime Web build that runs it. Optional: without
-# them the avatar's tongue is read by the colour rule (docs/avatar-camera.md, Tongue).
+# Stage Google's face landmarks into src/assets/tongue/ (45 MB): GLR-small and the
+# ONNX Runtime Web build that runs it, for the photo of the avatar that looks like
+# you. Optional: without them MediaPipe's are used (docs/avatar-lookalike.md,
+# Landmarks). The avatar's tongue used them once, hence the names.
 #
 #   * The model: google/glr-v4, v4_0/tflite/glr_head_small (Apache-2.0, 33 MB),
 #     from Hugging Face at a fixed revision, converted here by
@@ -47,4 +48,4 @@ Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Changed by Vox
 converted from TFLite to ONNX, weights stored as float16 (scripts/tongue-convert.mjs).
 ort*: ONNX Runtime Web by Microsoft, MIT License.
 N
-echo "→ Tongue tracker staged in $DST"
+echo "→ Google's face landmarks staged in $DST"
