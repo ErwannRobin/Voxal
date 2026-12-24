@@ -362,7 +362,10 @@ function build(m, mine, opts, photo, pm) {
   if (r) {
     const reach = own ? fitTo(own) : null;
     outfit = dressGnm(m, base, joints, reach ? Object.assign({}, r, { fit: reach }) : r, {
-      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, drawn: drawing, photoHair: photo && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)) },
+      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, drawn: drawing, photoHair: photo && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)),
+        gloss: manner && manner.stone ? 0.08 : 0.45,
+        // Colour is the room's as much as the hair's, and its shine is drawn on top.
+        colour: ([r, g, b]) => { const l = 0.3 * r + 0.59 * g + 0.11 * b; return drawing ? new THREE.Color(r, g, b) : new THREE.Color(...[r, g, b].map((v) => 1.55 * (l + (v - l) * 0.55))); } },
       colours: { hair: tone(hair), tips: own ? tone(hair) : calm(col(r.tips), vivid), wear: tone(shirt), wear2: tone(calm(col(r.wear2), vivid)) },
     });
   }

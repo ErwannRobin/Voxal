@@ -183,7 +183,7 @@ export function createPhotoCapture(opts) {
       if (mine !== person || !worker) { picture.close(); whole.close(); return; }
       const wide = { crop: sq, hairSize: HAIR_SIZE, picture: whole, hair: around };
       best.set(key, score);
-      worker.postMessage({ type: 'view', key, picture, w, h, crop, q: Array.from(q), weights, marks, hair, white, crisp, glasses: !!(opts.glasses && opts.glasses()), wide, top }, [picture, whole]);
+      worker.postMessage({ type: 'view', key, picture, w, h, crop, q: Array.from(q), weights, marks, hair, white, crisp, glasses: opts.glasses ? opts.glasses() : null, wide, top }, [picture, whole]);
       fresh = true;
       if (opts.onView && !quiet) opts.onView(key, [yawOf(q), pitchOf(q)]);
       paint();

@@ -184,7 +184,7 @@ export function openSetup(FaceAvatar, opts = {}) {
   function guide({ segment, names, glr }) {
     looks = createTraitCapture({ segment, onTraits: (t) => { traits = encodeTraits(t); ready(); } });
     shot = createPhotoCapture({
-      segment, names, glr, glasses: () => !!traits && decodeTraits(traits).glasses[0] > 0.5,
+      segment, names, glr, glasses: () => (traits ? decodeTraits(traits).glasses[0] > 0.5 : null),
       aim: () => (phase === 'capture' && step < STEPS.length && performance.now() >= hold ? { name: STEPS[step], at, late: late() } : null),
       onView: (name, where) => taken(name, where),
       onUnfit: unfit,
