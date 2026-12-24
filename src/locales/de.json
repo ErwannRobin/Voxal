@@ -557,5 +557,14 @@
   "js.setup_top": "Zeig jetzt deinen Kopf von oben: Beuge ihn langsam, bis du einen Ton hörst",
   "js.setup_unfit": "Diese Fotos haben nicht funktioniert. Versuchen wir es noch einmal.",
   "js.setup_up": "Heb das Kinn",
-  "js.setup_use": "Diesen Avatar verwenden"
+  "js.setup_use": "Diesen Avatar verwenden",
+  "js.avatar_hair_open": "Meine Haare ändern",
+  "js.setup_hair": "Wähle deine Haare",
+  "js.setup_hair_back": "Zurück zu den Haaren",
+  "js.setup_hair_mine": "Meine eigenen Haare",
+  "js.setup_hair_my_colour": "Meine eigene Farbe",
+  "js.setup_hair_near": "Ähnlichste Frisur",
+  "js.setup_hair_same": "Wie die Haare",
+  "js.setup_hair_save": "Speichern",
+  "js.setup_next": "Weiter: der Stil"
 }

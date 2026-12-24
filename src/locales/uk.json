@@ -561,5 +561,14 @@
   "js.setup_top": "Тепер покажи маківку: повільно нахиляй голову, доки не почуєш звук",
   "js.setup_unfit": "Ці знімки не підійшли. Спробуймо ще раз.",
   "js.setup_up": "Підніміть підборіддя",
-  "js.setup_use": "Використати цей аватар"
+  "js.setup_use": "Використати цей аватар",
+  "js.avatar_hair_open": "Змінити моє волосся",
+  "js.setup_hair": "Виберіть волосся",
+  "js.setup_hair_back": "Назад до волосся",
+  "js.setup_hair_mine": "Моє волосся",
+  "js.setup_hair_my_colour": "Мій колір",
+  "js.setup_hair_near": "Найближча зачіска",
+  "js.setup_hair_same": "Як волосся",
+  "js.setup_hair_save": "Зберегти",
+  "js.setup_next": "Далі: стиль"
 }

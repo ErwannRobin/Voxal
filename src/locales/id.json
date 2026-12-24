@@ -555,5 +555,14 @@
   "js.setup_top": "Sekarang perlihatkan bagian atas kepalamu: tundukkan perlahan sampai terdengar bunyi",
   "js.setup_unfit": "Foto-foto ini tidak berhasil. Mari coba lagi.",
   "js.setup_up": "Angkat dagu",
-  "js.setup_use": "Pakai avatar ini"
+  "js.setup_use": "Pakai avatar ini",
+  "js.avatar_hair_open": "Ubah rambut saya",
+  "js.setup_hair": "Pilih rambut Anda",
+  "js.setup_hair_back": "Kembali ke rambut",
+  "js.setup_hair_mine": "Rambut saya sendiri",
+  "js.setup_hair_my_colour": "Warna saya sendiri",
+  "js.setup_hair_near": "Gaya rambut paling mirip",
+  "js.setup_hair_same": "Sama dengan rambut",
+  "js.setup_hair_save": "Simpan",
+  "js.setup_next": "Berikutnya: gaya"
 }

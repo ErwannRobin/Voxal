@@ -6,25 +6,22 @@
 //
 // FaceAvatar.openStudio() loads this file; it owns what is stored and worn.
 import { STYLES, HAIR_STYLES, BEARDS, GLASSES, EXTRAS, TOPS } from './recipe.js';
+import { el, button, HAIRS, hairWords, createControls, puppet, oneByOne } from './controls.js';
 import { encodeRecipe, decodeRecipe, randomRecipe, recipeFromTraits, whole, READY } from './make.js';
 
 const SKINS = ['#fbe0d0', '#f3c8a8', '#e8b08a', '#c98f66', '#a56b47', '#8a5638', '#5f3a26'];
-const HAIRS = ['#17131a', '#3a241b', '#7a4526', '#b8652f', '#e2b45c', '#efece6', '#8f8a88', '#f08fae', '#8d6be0', '#3f7fe0'];
 const EYES = ['#5a3a22', '#8a7a3a', '#3f9f6f', '#4f8fd0', '#6a7a94', '#e8a02f', '#7a5be0'];
 const LIPS = ['#d8807c', '#c0605c', '#a8544c', '#cf2f45', '#8a4a3e', '#e07c9c'];
 const CLOTHES = ['#f3f0ea', '#20242f', '#4d6fd0', '#1fa08a', '#6f9a5c', '#e0a030', '#ef6a2c', '#d8436a', '#8f7bea'];
 const BACKS = ['#ffffff', '#ffc2d8', '#ffc88f', '#ffd23f', '#a9d8f0', '#5aa8f0', '#c8a8f0', '#9fc4a0', '#5a6478'];
 const FACE_WAIT_MS = 25000;
 
-const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
-const button = (cls, text, fn) => { const b = el('button', cls, text); b.type = 'button'; b.addEventListener('click', fn); return b; };
-
 // The tabs and what is in each. A function: the words follow the language.
 // [kind, field, words, list]
 function sheet(FaceAvatar) {
   const colour = (field, text, list) => ({ kind: 'colour', field, text, list }), slide = (field, text, when) => ({ kind: 'slide', field, text, when });
   const tiles = (field, text, name, list) => ({ kind: 'tiles', field, text, name, list });
-  const cut = (r) => r.hairStyle !== 'none', drawn = (r) => r.style !== 'natural' && r.style !== 'film';
+  const hair = hairWords(), cut = (r) => r.hairStyle !== 'none', drawn = (r) => r.style !== 'natural' && r.style !== 'film';
   return [
     [tr('js.studio_tab_style', 'Style'), [
       { kind: 'styles', field: 'style', text: tr('js.studio_tab_style', 'Style'), name: (s) => FaceAvatar.styleName(s) },
@@ -40,9 +37,8 @@ function sheet(FaceAvatar) {
       slide('eyeSize', tr('js.studio_eye_size', 'Size'), drawn), slide('eyeTilt', tr('js.studio_eye_tilt', 'Slant')), slide('eyeGap', tr('js.studio_eye_gap', 'Distance')), slide('lash', tr('js.studio_lashes', 'Lashes'), drawn),
       colour('brow', tr('js.studio_brow_colour', 'Eyebrow colour'), HAIRS), slide('browSize', tr('js.studio_brows', 'Eyebrows')), slide('browTilt', tr('js.studio_brow_tilt', 'Eyebrow slant'))]],
     [tr('js.studio_tab_hair', 'Hair'), [
-      tiles('hairStyle', tr('js.studio_haircut', 'Haircut'), (n) => tr('js.studio_haircut_n', 'Haircut {n}', { n }), HAIR_STYLES),
-      colour('hair', tr('js.studio_hair_colour', 'Hair colour'), HAIRS), colour('tips', tr('js.studio_tips_colour', 'Colour of the tips'), HAIRS),
-      slide('tipsMix', tr('js.studio_tips', 'Coloured tips'), cut), slide('length', tr('js.studio_length', 'Length'), cut), slide('volume', tr('js.studio_volume', 'Volume'), cut), slide('curl', tr('js.studio_curl', 'Curls'), cut), slide('fringe', tr('js.studio_fringe', 'Fringe'), cut)]],
+      tiles('hairStyle', hair.hairStyle, hair.nth, HAIR_STYLES), colour('hair', hair.hair, HAIRS), colour('tips', hair.tips, HAIRS),
+      ...['tipsMix', 'length', 'volume', 'curl', 'fringe'].map((k) => slide(k, hair[k], cut))]],
     [tr('js.studio_tab_extras', 'Extras'), [
       tiles('beard', tr('js.studio_beard', 'Beard'), (n) => tr('js.studio_beard_n', 'Beard {n}', { n }), BEARDS),
       tiles('glasses', tr('js.studio_glasses', 'Glasses'), (n) => tr('js.studio_glasses_n', 'Glasses {n}', { n }), GLASSES),
@@ -55,8 +51,6 @@ function sheet(FaceAvatar) {
   ];
 }
 
-const same = (a, b) => (Array.isArray(a) ? a.join() === b.join() : typeof a === 'number' ? Math.abs(a - b) < 0.003 : String(a).toLowerCase() === String(b).toLowerCase());
-
 // opts: { worn: the avatar worn now, camera(): see FaceAvatar.openStudio(), onSave(), onClose() } → { close(), recipe(), set(fields) }
 export function openStudio(FaceAvatar, opts = {}) {
   let r = decodeRecipe(FaceAvatar.readRecipe()) || (READY[opts.worn] ? whole(READY[opts.worn]) : randomRecipe('anime'));
@@ -68,100 +62,15 @@ export function openStudio(FaceAvatar, opts = {}) {
   view.canvas.className = 'avatar-studio-head';
   view.canvas.setAttribute('role', 'img');
   view.canvas.setAttribute('aria-label', tr('js.avatar_custom', 'My own avatar'));
-  let making = false, again = false, closed = false;
-  // Making a head is work: one at a time, and only the latest wish after it.
-  async function remake() {
-    if (making) { again = true; return; }
-    making = true;
-    do {
-      again = false;
-      view.setTraits(encodeRecipe(r));
-      await view.ready3d();
-      await new Promise((done) => setTimeout(done, 30));
-    } while (again && !closed);
-    making = false;
-  }
-
-  // It looks at the pointer, breathes and blinks; with a camera on, it is you.
-  const look = { x: 0, y: 0, X: 0, Y: 0 }, names = FaceAvatar.BLENDSHAPES, started = performance.now();
-  let seq = 0, facedAt = -1e9, blinkAt = 1200, smileUntil = started + 1800;
-  function idle() {
-    const now = performance.now(), t = now - started;
-    if (now - facedAt < 600) return;
-    dialog.classList.remove('is-live');
-    look.X += (look.x - look.X) * 0.12; look.Y += (look.y - look.Y) * 0.12;
-    if (t > blinkAt + 160) blinkAt = t + 1800 + 2600 * Math.random();
-    const blink = Math.max(0, 1 - Math.abs(t - blinkAt - 80) / 80), glad = now < smileUntil ? 0.75 : 0.28;
-    const yaw = look.X * 0.5 + 0.05 * Math.sin(t / 1900), pitch = look.Y * 0.28 + 0.02 * Math.sin(t / 1300), roll = 0.03 * Math.sin(t / 2300);
-    const [a, b, c, d, e, f] = [Math.cos(pitch / 2), Math.sin(pitch / 2), Math.cos(yaw / 2), Math.sin(yaw / 2), Math.cos(roll / 2), Math.sin(roll / 2)];
-    const shape = { eyeBlinkLeft: blink, eyeBlinkRight: blink, mouthSmileLeft: glad, mouthSmileRight: glad, browInnerUp: now < smileUntil ? 0.35 : 0.05, eyeLookOutLeft: Math.max(0, look.X * 0.5), eyeLookInRight: Math.max(0, look.X * 0.5), eyeLookInLeft: Math.max(0, -look.X * 0.5), eyeLookOutRight: Math.max(0, -look.X * 0.5),
-      eyeLookDownLeft: Math.max(0, look.Y * 0.4), eyeLookDownRight: Math.max(0, look.Y * 0.4), eyeLookUpLeft: Math.max(0, -look.Y * 0.4), eyeLookUpRight: Math.max(0, -look.Y * 0.4) };
-    view.push({ seq: seq = (seq + 1) & 0xffff, present: true, t: [0, 0.25 * Math.sin(t / 1700), -50], shapes: names.map((n) => shape[n] || 0), q: [b * c * e + a * d * f, a * d * e - b * c * f, a * c * f - b * d * e, a * c * e + b * d * f] });
-  }
-  const ticker = setInterval(idle, 45);
-  const unwatch = FaceAvatar.watch((frame) => {
-    if (!frame.present) return;
-    facedAt = performance.now();
-    dialog.classList.add('is-live');
-    view.push({ seq: seq = (seq + 1) & 0xffff, present: true, shapes: frame.shapes, q: frame.q, t: frame.t, hands: [] });
-  });
-  dialog.addEventListener('pointermove', (e) => {
-    const b = view.canvas.getBoundingClientRect();
-    look.x = Math.max(-1, Math.min(1, (e.clientX - b.left - b.width / 2) / (innerWidth * 0.5)));
-    look.y = Math.max(-1, Math.min(1, (e.clientY - b.top - b.height / 2) / (innerHeight * 0.6)));
-  });
+  let closed = false;
+  const maker = oneByOne(() => { view.setTraits(encodeRecipe(r)); return view.ready3d(); }), remake = maker.ask;
+  // With a camera on, it is you.
+  const doll = puppet(FaceAvatar, view, dialog);
 
   // --- The controls ---
-  const syncs = [];
-  const sync = () => syncs.forEach((fn) => fn());
+  const { make, line, choices, label, onSync, sync } = createControls({ value: () => r, set });
   function set(fields) { r = whole(Object.assign({}, r, fields)); sync(); remake(); }
-  const line = (c, ...kids) => {
-    const box = el('div', 'avatar-studio-field avatar-studio-' + c.kind, ...kids);
-    if (c.when) syncs.push(() => box.classList.toggle('hidden', !c.when(r)));
-    return box;
-  };
-  // A row of buttons of which one is on.
-  function choices(c, list, make) {
-    const group = el('div', 'avatar-studio-row');
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', c.text);
-    const all = list.map((v, i) => { const b = make(v, i); group.append(b); return b; });
-    syncs.push(() => all.forEach((b, i) => { const on = same(r[c.field], list[i]); b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }));
-    return group;
-  }
-  const label = (text) => el('span', 'avatar-studio-label', text);
   const KINDS = {
-    colour(c) {
-      const row = choices(c, c.list, (v) => { const b = button('avatar-swatch', '', () => set({ [c.field]: v })); b.style.background = v; b.setAttribute('aria-label', c.text + ' ' + v); return b; });
-      const own = el('input', 'avatar-swatch avatar-swatch-own');
-      own.type = 'color';
-      own.title = tr('js.studio_other_colour', 'Another colour');
-      own.setAttribute('aria-label', c.text + ': ' + own.title);
-      own.addEventListener('input', () => set({ [c.field]: own.value }));
-      row.append(own);
-      syncs.push(() => { own.value = r[c.field]; own.classList.toggle('is-active', !c.list.some((v) => same(r[c.field], v))); });
-      return line(c, label(c.text), row);
-    },
-    slide(c) {
-      const input = el('input');
-      input.type = 'range'; input.min = 0; input.max = 100;
-      input.addEventListener('input', () => set({ [c.field]: input.value / 100 }));
-      syncs.push(() => { input.value = Math.round(r[c.field] * 100); });
-      const wrap = el('label', '', label(c.text), input);
-      return line(c, wrap);
-    },
-    tiles(c) {
-      const picture = new URL('../assets/avatar/studio/' + c.field + '.jpg', import.meta.url).href;
-      return line(c, label(c.text), choices(c, c.list, (v, i) => {
-        const b = button('avatar-tile', '', () => set({ [c.field]: v }));
-        b.style.backgroundImage = `url("${picture}")`;
-        b.style.backgroundSize = `${c.list.length * 100}% 100%`;
-        b.style.backgroundPosition = `${i / (c.list.length - 1) * 100}% 0`;
-        b.title = c.name(i + 1);
-        b.setAttribute('aria-label', b.title);
-        return b;
-      }));
-    },
     styles(c) {
       return line(c, choices(c, STYLES, (v) => {
         const b = button('avatar-style-card', '', () => set({ style: v }));
@@ -177,7 +86,7 @@ export function openStudio(FaceAvatar, opts = {}) {
       row.setAttribute('aria-label', c.text);
       c.names.forEach(([v, text, when]) => {
         const b = button('avatar-pill', text, () => set({ marks: r.marks.includes(v) ? r.marks.filter((m) => m !== v) : r.marks.concat(v) }));
-        syncs.push(() => { const on = r.marks.includes(v); b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('hidden', !!when && !when(r)); });
+        onSync(() => { const on = r.marks.includes(v); b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('hidden', !!when && !when(r)); });
         row.append(b);
       });
       return line(c, label(c.text), row);
@@ -187,7 +96,7 @@ export function openStudio(FaceAvatar, opts = {}) {
   const tabs = el('div', 'avatar-studio-tabs'), panels = el('div', 'avatar-studio-panels');
   tabs.setAttribute('role', 'tablist');
   const pairs = words.map(([text, controls], i) => {
-    const tab = button('avatar-studio-tab', text, () => show(i)), panel = el('div', 'avatar-studio-panel', ...controls.map((c) => KINDS[c.kind](c)));
+    const tab = button('avatar-studio-tab', text, () => show(i)), panel = el('div', 'avatar-studio-panel', ...controls.map((c) => (KINDS[c.kind] || make)(c)));
     tab.setAttribute('role', 'tab'); tab.id = 'avatar-studio-tab-' + i;
     panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', tab.id);
     tabs.append(tab); panels.append(panel);
@@ -225,7 +134,7 @@ export function openStudio(FaceAvatar, opts = {}) {
       done = true;
       const { style, back, top, extra, marks } = r;
       r = whole(Object.assign(recipeFromTraits(traits, style), { back, top, extra, marks }));
-      smileUntil = performance.now() + 1500;
+      doll.smile(1500);
       says.textContent = tr('js.studio_measured', 'This is you. Now make it your own.');
       sync(); remake();
       // One look is a guess, the next are better: a few more, then it is yours to change.
@@ -244,7 +153,7 @@ export function openStudio(FaceAvatar, opts = {}) {
   }
 
   // --- The dialog ---
-  const surprise = button('btn btn-secondary btn-sm', '🎲 ' + tr('js.studio_surprise', 'Surprise me'), () => { r = randomRecipe(r.style); smileUntil = performance.now() + 1200; sync(); remake(); });
+  const surprise = button('btn btn-secondary btn-sm', '🎲 ' + tr('js.studio_surprise', 'Surprise me'), () => { r = randomRecipe(r.style); doll.smile(1200); sync(); remake(); });
   const face = button('btn btn-secondary btn-sm', '📷 ' + tr('js.studio_from_face', 'Start from my face'), fromFace);
   const save = button('btn btn-primary btn-sm', tr('js.studio_save', 'Save and wear'), keep);
   const cancel = button('btn btn-ghost btn-sm', tr('js.studio_cancel', 'Cancel'), close);
@@ -252,7 +161,7 @@ export function openStudio(FaceAvatar, opts = {}) {
   dialog.append(stage, el('div', 'avatar-studio-side', tabs, panels, el('div', 'avatar-studio-actions', cancel, save)));
 
   async function keep() {
-    while (making) await new Promise((done) => setTimeout(done, 30));
+    while (maker.busy()) await new Promise((done) => setTimeout(done, 30));
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const g = c.getContext('2d'), side = view.canvas.height * 0.8;
@@ -265,8 +174,7 @@ export function openStudio(FaceAvatar, opts = {}) {
   function close() {
     if (closed) return;
     closed = true;
-    clearInterval(ticker);
-    unwatch(); letGo();
+    maker.stop(); doll.stop(); letGo();
     view.destroy();
     if (dialog.open && dialog.close) dialog.close();
     dialog.remove();

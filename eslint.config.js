@@ -114,7 +114,7 @@ export default [
   },
   // The avatar studio has words of its own.
   {
-    files: ['src/avatar/studio.js', 'src/avatar/setup.js'],
+    files: ['src/avatar/studio.js', 'src/avatar/setup.js', 'src/avatar/controls.js'],
     languageOptions: { globals: { tr: 'readonly' } },
   },
 

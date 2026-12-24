@@ -555,5 +555,14 @@
   "js.setup_top": "现在让我看看你的头顶：慢慢低头，直到听到提示音",
   "js.setup_unfit": "这些照片不行。我们再试一次。",
   "js.setup_up": "抬起下巴",
-  "js.setup_use": "使用这个头像"
+  "js.setup_use": "使用这个头像",
+  "js.avatar_hair_open": "更换我的发型",
+  "js.setup_hair": "选择你的头发",
+  "js.setup_hair_back": "返回头发",
+  "js.setup_hair_mine": "我自己的头发",
+  "js.setup_hair_my_colour": "我自己的颜色",
+  "js.setup_hair_near": "最接近的发型",
+  "js.setup_hair_same": "与头发相同",
+  "js.setup_hair_save": "保存",
+  "js.setup_next": "下一步：风格"
 }

@@ -559,5 +559,14 @@
   "js.setup_top": "Montre maintenant le dessus de ta tête : penche-la lentement jusqu'au son",
   "js.setup_unfit": "Ces photos n'ont pas marché. On réessaie.",
   "js.setup_up": "Lève le menton",
-  "js.setup_use": "Utiliser cet avatar"
+  "js.setup_use": "Utiliser cet avatar",
+  "js.avatar_hair_open": "Changer mes cheveux",
+  "js.setup_hair": "Choisis tes cheveux",
+  "js.setup_hair_back": "Retour aux cheveux",
+  "js.setup_hair_mine": "Mes propres cheveux",
+  "js.setup_hair_my_colour": "Ma propre couleur",
+  "js.setup_hair_near": "Coupe la plus proche",
+  "js.setup_hair_same": "Comme les cheveux",
+  "js.setup_hair_save": "Enregistrer",
+  "js.setup_next": "Suivant : le style"
 }

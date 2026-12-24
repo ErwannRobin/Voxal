@@ -1,12 +1,15 @@
 // The guided set-up of "looks like me": a dialog that has the person turn their head,
 // says what is wrong while they do (too far, too dark), makes their 3D picture and lets
-// them choose the style it is worn in, each shown with their own face. In both
+// them choose their hair (their own as the pictures have it, or a ready-made haircut) and
+// the style it is worn in, each shown with their own face. In both
 // documents, like the studio. What it makes is kept on this device by
-// FaceAvatar.saveMe(); FaceAvatar.openSetup() loads this file.
+// FaceAvatar.saveMe() and saveCut(); FaceAvatar.openSetup() loads this file.
 // docs/avatar-lookalike.md
 import { createTraitCapture, encodeTraits } from './traits-capture.js';
 import { createPhotoCapture, AIMS, SHUT, yawOf, pitchOf } from './photo-capture.js';
-import { createLike, drawPhoto, openPhoto, decodeTraits, PHOTO_STYLES } from './make.js';
+import { createLike, drawPhoto, openPhoto, decodeTraits, PHOTO_STYLES, closestCut, wholeCut, encodeCut, decodeCut } from './make.js';
+import { HAIR_STYLES } from './hair.js';
+import { el, button, HAIRS, hairWords, createControls, puppet, oneByOne } from './controls.js';
 
 const STEPS = ['front', 'left', 'right', 'up', 'down', 'top'];
 const PAUSE_MS = 700;                    // after a picture, to read that it is taken
@@ -16,8 +19,6 @@ const DARK = 62;                         // the face's light, of 255
 const NEAR = 0.24;                       // the face's height, of the picture's
 const TRAITS_MS = 20000;
 
-const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
-const button = (cls, text, fn) => { const b = el('button', cls, text); b.type = 'button'; b.addEventListener('click', fn); return b; };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 const asks = {
@@ -91,7 +92,8 @@ function chime() {
   };
 }
 
-// opts: { worn, camera(): see FaceAvatar.openStudio(), onSave(the avatar's id), onClose() }
+// opts: { worn, camera(): see FaceAvatar.openStudio(), hair: only their hair, for the
+// pictures there are, onSave(the avatar's id), onClose() }
 // → { close(), dialog, phase(), result() }
 export function openSetup(FaceAvatar, opts = {}) {
   const back = document.activeElement, dialog = el('dialog', 'avatar-setup'), sound = chime();
@@ -247,7 +249,7 @@ export function openSetup(FaceAvatar, opts = {}) {
       if (!stream) stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
       if (closed || mine !== starting) { if (!live) stream.getTracks().forEach((t) => t.stop()); return; }
       camera = { stream, own: !live, tracker: null };
-      camera.tracker = FaceAvatar.startTracker(stream, (encoded, frame) => { if (result) result.frame(frame); }, { guide });
+      camera.tracker = FaceAvatar.startTracker(stream, () => {}, { guide });
       await camera.tracker.ready;
       if (closed || mine !== starting) return;
       mirror(stream);
@@ -266,32 +268,115 @@ export function openSetup(FaceAvatar, opts = {}) {
     if (c.own) c.stream.getTracks().forEach((t) => t.stop());
   }
 
-  // --- The style ---
+  // --- The hair, then the style ---
   let result = null;
   function ready(another) {
     if (closed || !traits || !master || (phase === 'capture' && step < STEPS.length)) return;
-    if (phase === 'capture') { clearTimeout(waiting); result = styles(); }
+    if (phase === 'capture') { clearTimeout(waiting); result = choice(); }
     // Better points came later: the same pictures, painted again.
     else if (another && result) result.redo();
   }
 
-  function styles() {
-    const worn = FaceAvatar.avatarById(opts.worn), text = traits, names = FaceAvatar.BLENDSHAPES;
-    let chosen = worn.own ? worn.like : 'natural', round = 0;
+  function choice() {
+    const worn = FaceAvatar.avatarById(opts.worn), text = traits, seen = decodeTraits(text), names = FaceAvatar.BLENDSHAPES, near = closestCut(seen);
+    // cut: a haircut (haircut.js), null: their own hair, as the pictures have it.
+    let chosen = worn.own ? worn.like : 'natural', cut = decodeCut(FaceAvatar.readCut()), round = 0, done = false;
+    const cutText = () => (cut ? encodeCut(cut) : '');
     const view = FaceAvatar.createRenderer({ seed: 'setup', style: FaceAvatar.likeId(chosen), width: 640, height: 480 });
     view.canvas.className = 'avatar-setup-head';
     view.canvas.setAttribute('role', 'img');
     view.canvas.setAttribute('aria-label', tr('js.avatar_me', 'Looks like me'));
+    const doll = puppet(FaceAvatar, view, dialog, { mirror: true });
+    const stage = el('div', 'avatar-setup-stage', view.canvas, el('p', 'settings-hint', opts.hair ? '' : tr('js.setup_move', 'It moves like you. Try it!')));
+
+    // The photo in a style: { id, bytes }, or null for the one that wears none.
+    const drawings = new Map();
+    function drawn(style) {
+      if (!PHOTO_STYLES.includes(style)) return Promise.resolve(null);
+      if (!drawings.has(style)) {
+        const bytes = style === 'natural' ? Promise.resolve(master.bytes) : drawPhoto(master, style, seen.glasses[0] > 0.5);
+        drawings.set(style, bytes.then((b) => ({ id: FaceAvatar.photoId(b), bytes: b }), () => { drawings.delete(style); return null; }));
+      }
+      return drawings.get(style);
+    }
+    const maker = oneByOne(async () => {
+      const photo = await drawn(chosen);
+      if (done) return;
+      view.setPhoto(photo);
+      view.setStyle(FaceAvatar.likeId(chosen));
+      view.setTraits(text, cutText());
+      await view.ready3d();
+    }), wear = maker.ask;
+
+    // Small pictures of them, one after the other: each is a head to be made.
+    // list(): [{ style, cut, pic: canvas, b: its button }]
+    const still = { shapes: names.map((n) => (/^mouthSmile/.test(n) ? 0.35 : 0)), q: [0, 0.09, 0, 0.996], t: [0, 0, -50], hands: [], room: 0, tongueSide: 0, time: 1000 };
+    still.shape = (n) => still.shapes[names.indexOf(n)] || 0;
+    async function fill(list) {
+      const mine = ++round, off = () => done || mine !== round;
+      for (const { style, cut: hair, pic, b } of list) {
+        let head = null;
+        try {
+          const photo = await drawn(style);
+          if (off()) return;
+          head = await createLike(seen, style, { shapeNames: names, photo: photo && await openPhoto(photo.bytes), light: true, cut: hair });
+          if (off()) return;
+          const S = pic.width, W = Math.round(S * 4 / 3), all = Object.assign(document.createElement('canvas'), { width: W, height: S }), g = all.getContext('2d');
+          if (head.behind) g.drawImage(head.behind(W, S), 0, 0, W, S);
+          head.draw(g, W, S, still);
+          pic.getContext('2d').drawImage(all, (W - S) / 2, 0, S, S, 0, 0, S, S);
+          b.classList.remove('is-waiting');
+        } catch (e) { console.warn('[Avatar] picture', style, e && e.message ? e.message : e); } finally { if (head) head.dispose(); }
+        await new Promise((go) => setTimeout(go, 16));
+      }
+    }
+    const card = (name, fn) => {
+      const pic = el('canvas', 'avatar-setup-pic'), b = button('avatar-style-card avatar-setup-card is-waiting', '', fn);
+      pic.width = pic.height = 176;
+      b.append(pic, el('span', '', name));
+      return { b, pic };
+    };
+
+    // --- Hair ---
+    const words = hairWords(), mine = '#' + seen.hair.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+    const shape = (c) => ['hairStyle', 'length', 'volume', 'curl', 'fringe'].map((k) => c[k]).join(), isNear = () => !!cut && shape(cut) === shape(near), usual = { length: 0.5, volume: 0.5, curl: near.curl, fringe: 0 };
+    function change(next) { cut = next && wholeCut(next); controls.sync(); wear(); }
+    const controls = createControls({
+      value: () => cut || near,
+      set(fields) {
+        const now = cut || near, next = Object.assign({}, now, fields);
+        if ('hairStyle' in fields) {
+          // How it falls is theirs; how long and full it is goes with the haircut it is on,
+          // until they say it themselves.
+          if (!cut || isNear() || shape(cut) === shape({ ...usual, hairStyle: cut.hairStyle })) Object.assign(next, fields.hairStyle === near.hairStyle ? near : usual, { hair: now.hair, tips: now.tips, tipsMix: now.tipsMix }, fields);
+        }
+        if (fields.tips) next.tipsMix = now.tipsMix || 0.5;
+        if (fields.tips === null) next.tipsMix = 0;
+        change(next);
+      },
+    });
+    const locks = () => !!cut && !['none', 'buzz'].includes(cut.hairStyle);
+    const own = card(tr('js.setup_hair_mine', 'My own hair'), () => change(null)), close1 = card(tr('js.setup_hair_near', 'Closest haircut'), () => change(Object.assign({}, near, cut && { hair: cut.hair, tips: cut.tips, tipsMix: cut.tipsMix })));
+    const two = el('div', 'avatar-setup-two', own.b, close1.b);
+    controls.onSync(() => [[own.b, !cut], [close1.b, isNear()]].forEach(([b, on]) => { b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }));
+    const tiles = controls.make({ kind: 'tiles', field: 'hairStyle', text: words.hairStyle, name: words.nth, list: HAIR_STYLES });
+    // Their own hair is none of the haircuts.
+    controls.onSync(() => { if (!cut) tiles.querySelectorAll('.is-active').forEach((b) => { b.classList.remove('is-active'); b.setAttribute('aria-pressed', 'false'); }); });
+    const slide = (field, when = locks) => controls.make({ kind: 'slide', field, text: words[field], when });
+    const hairPage = el('div', 'avatar-setup-hair', two, tiles,
+      controls.make({ kind: 'colour', field: 'hair', text: words.hair, list: [null, ...HAIRS], own: () => mine, ownText: tr('js.setup_hair_my_colour', 'My own colour'), when: () => !!cut && cut.hairStyle !== 'none' }),
+      controls.make({ kind: 'colour', field: 'tips', text: words.tips, list: [null, ...HAIRS], own: () => (cut && cut.hair) || mine, ownText: tr('js.setup_hair_same', 'Like the hair'), when: locks }),
+      slide('tipsMix', () => locks() && !!cut.tips), slide('length', () => !!cut && cut.hairStyle !== 'none'), slide('volume'), slide('curl'), slide('fringe'));
+
+    // --- Style ---
     const grid = el('div', 'avatar-setup-styles');
     grid.setAttribute('role', 'radiogroup');
     grid.setAttribute('aria-label', tr('js.setup_choose', 'Choose your style'));
     const cards = FaceAvatar.LIKE_STYLES.map((style) => {
-      const pic = el('canvas', 'avatar-setup-pic'), b = button('avatar-style-card avatar-setup-card is-waiting', '', () => choose(style));
-      pic.width = pic.height = 176;
-      b.append(pic, el('span', '', FaceAvatar.styleName(style)));
-      b.setAttribute('role', 'radio'); b.dataset.style = style;
-      grid.append(b);
-      return { style, b, pic };
+      const c = card(FaceAvatar.styleName(style), () => choose(style));
+      c.b.setAttribute('role', 'radio'); c.b.dataset.style = style;
+      grid.append(c.b);
+      return Object.assign(c, { style });
     });
     grid.addEventListener('keydown', (e) => {
       const go = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], i = cards.findIndex((c) => c.style === chosen);
@@ -300,63 +385,52 @@ export function openSetup(FaceAvatar, opts = {}) {
       const to = cards[(i + go + cards.length) % cards.length];
       choose(to.style); to.b.focus();
     });
-    // The photo in a style: { id, bytes }, or null for the one that wears none.
-    const drawn = async (style) => {
-      if (!PHOTO_STYLES.includes(style)) return null;
-      const bytes = style === 'natural' ? master.bytes : await drawPhoto(master, style, decodeTraits(text).glasses[0] > 0.5);
-      return { id: FaceAvatar.photoId(bytes), bytes };
-    };
-    async function wear() {
-      const style = chosen, photo = await drawn(style).catch(() => null);
-      if (closed || style !== chosen) return;
-      view.setPhoto(photo);
-      view.setStyle(FaceAvatar.likeId(style));
-      view.setTraits(text);
-    }
     function choose(style) {
       chosen = style;
       cards.forEach(({ style: s, b }) => { const on = s === style; b.classList.toggle('is-active', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1; });
       wear();
     }
-    // One small picture of each, one after the other: each is a head to be made.
-    async function fill() {
-      const mine = ++round, still = { shapes: names.map((n) => (/^mouthSmile/.test(n) ? 0.35 : 0)), q: [0, 0.09, 0, 0.996], t: [0, 0, -50], hands: [], room: 0, tongueSide: 0, time: 1000 };
-      still.shape = (n) => still.shapes[names.indexOf(n)] || 0;
-      for (const { style, b, pic } of cards) {
-        let head = null;
-        try {
-          const photo = await drawn(style);
-          if (closed || mine !== round) return;
-          head = await createLike(decodeTraits(text), style, { shapeNames: names, photo: photo && await openPhoto(photo.bytes), light: true });
-          if (closed || mine !== round) return;
-          const S = pic.width, W = Math.round(S * 4 / 3), all = Object.assign(document.createElement('canvas'), { width: W, height: S }), g = all.getContext('2d');
-          if (head.behind) g.drawImage(head.behind(W, S), 0, 0, W, S);
-          head.draw(g, W, S, still);
-          pic.getContext('2d').drawImage(all, (W - S) / 2, 0, S, S, 0, 0, S, S);
-          b.classList.remove('is-waiting');
-        } catch (e) { console.warn('[Avatar] style', style, e && e.message ? e.message : e); } finally { if (head) head.dispose(); }
-        await new Promise((go) => setTimeout(go, 16));
-      }
-    }
-    const use = button('btn btn-primary btn-sm', tr('js.setup_use', 'Use this avatar'), async () => {
+
+    // --- The pages ---
+    async function keep(use) {
       use.disabled = true;
-      const id = FaceAvatar.likeId(chosen);
-      await FaceAvatar.saveMe({ photo: master.bytes, traits: text });
+      if (!opts.hair) await FaceAvatar.saveMe({ photo: master.bytes, traits: text });
+      FaceAvatar.saveCut(cutText());
       if (closed) return;
+      const id = FaceAvatar.likeId(chosen);
       close();
-      if (opts.onSave) opts.onSave(id);
-    });
-    const redo = button('btn btn-secondary btn-sm', tr('js.setup_again', 'Take the pictures again'), () => { result.end(); start(); });
-    show('styles', el('div', 'avatar-setup-choice', el('div', 'avatar-setup-stage', view.canvas, el('p', 'settings-hint', tr('js.setup_move', 'It moves like you. Try it!'))),
-      el('div', 'avatar-setup-side', el('p', 'avatar-setup-ask', tr('js.setup_choose', 'Choose your style')), grid)), actions(cancel(), redo, use));
+      if (opts.onSave && !opts.hair) opts.onSave(id);
+    }
+    const page = (name, says, side, ...kids) => {
+      show(name, el('div', 'avatar-setup-choice', stage, el('div', 'avatar-setup-side', el('p', 'avatar-setup-ask', says), side)), actions(cancel(), ...kids));
+      dialog.scrollTop = 0;
+      const on = side.querySelector('.is-active');
+      if (on) on.focus({ preventScroll: true });
+    };
+    // The pictures of the page that is open, those that are not there yet.
+    const waiting = ({ b }) => b.classList.contains('is-waiting'), stale = (list) => list.forEach(({ b }) => b.classList.add('is-waiting'));
+    const pictures = () => fill((phase === 'hair' ? [{ ...own, style: chosen, cut: null }, { ...close1, style: chosen, cut: near }] : cards.map((c) => ({ ...c, cut }))).filter(waiting));
+    let dressed = '', styled = chosen;    // the hair the styles were last pictured with, and the style the hair was
+    function hair() {
+      const next = opts.hair ? button('btn btn-primary btn-sm', tr('js.setup_hair_save', 'Save'), () => keep(next)) : button('btn btn-primary btn-sm', tr('js.setup_next', 'Next: the style'), style);
+      page('hair', tr('js.setup_hair', 'Choose your hair'), hairPage, ...(opts.hair ? [] : [button('btn btn-secondary btn-sm', tr('js.setup_again', 'Take the pictures again'), () => { result.end(); start(); })]), next);
+      if (styled !== chosen) stale([own, close1]);
+      styled = chosen;
+      pictures();
+    }
+    function style() {
+      const use = button('btn btn-primary btn-sm', tr('js.setup_use', 'Use this avatar'), () => keep(use));
+      page('styles', tr('js.setup_choose', 'Choose your style'), grid, button('btn btn-secondary btn-sm', tr('js.setup_hair_back', 'Back to the hair'), hair), use);
+      if (dressed !== cutText()) stale(cards);
+      dressed = cutText();
+      pictures();
+    }
     ui = null;
-    choose(chosen); fill();
-    let seq = 0;
+    controls.sync(); choose(chosen); hair();
     return {
-      view, chosen: () => chosen,
-      frame(f) { if (f.present) view.push({ seq: seq = (seq + 1) & 0xffff, present: true, shapes: f.shapes, q: f.q, t: f.t, hands: [] }); },
-      redo() { wear(); fill(); },
-      end() { round++; view.destroy(); result = null; letGo(); },
+      view, chosen: () => chosen, cut: () => cut,
+      redo() { drawings.clear(); wear(); stale([own, close1, ...cards]); pictures(); },
+      end() { done = true; round++; maker.stop(); doll.stop(); view.destroy(); result = null; letGo(); },
     };
   }
 
@@ -376,6 +450,15 @@ export function openSetup(FaceAvatar, opts = {}) {
   for (const type of ['keydown', 'keyup', 'click']) dialog.addEventListener(type, (e) => e.stopPropagation());
   document.body.append(dialog);
   if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
-  intro();
+  // Only the hair: of the pictures there are.
+  if (opts.hair) {
+    title.textContent = tr('js.avatar_hair_open', 'Change my hair');
+    show('loading', el('p', 'avatar-setup-lead', tr('js.avatar_loading', 'Loading your avatar…')), actions(cancel()));
+    FaceAvatar.readMe().then((me) => {
+      if (closed) return;
+      if (!me) { opts.hair = false; title.textContent = tr('js.setup_title', 'An avatar made from you'); intro(); return; }
+      master = me.photo; traits = me.traits; result = choice();
+    });
+  } else intro();
   return { close, dialog, phase: () => phase, result: () => result, step: () => STEPS[step] || '' };
 }

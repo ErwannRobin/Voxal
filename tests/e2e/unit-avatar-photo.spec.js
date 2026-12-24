@@ -533,7 +533,7 @@ test.describe('the guided set-up', () => {
     expect(out).toEqual([[false, true, true], true, false, null]);
   });
 
-  test('step by step to a choice of styles, with the real capture and worker', async ({ page }) => {
+  test('step by step to a choice of hair, then of styles, with the real capture and worker', async ({ page }) => {
     test.setTimeout(90_000);
     await page.evaluate(sitterHelpers);
     await page.evaluate(guidedHelpers);
@@ -542,14 +542,24 @@ test.describe('the guided set-up', () => {
     for (const name of ['front', 'left', 'right', 'up']) await step(name);
     const skip = () => page.evaluate(() => { document.querySelector('.avatar-setup .btn-secondary').click(); });
     await skip(); await step('down'); await skip(); await step('top'); await skip();
-    await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'styles', { timeout: 30_000 });
-    expect(await page.locator('.avatar-setup-card').evaluateAll((l) => l.map((b) => b.dataset.style))).toEqual(await page.evaluate(() => FaceAvatar.LIKE_STYLES));
+    const box = page.locator('.avatar-setup'), button = (name) => box.getByRole('button', { name, exact: true });
+    await expect(box).toHaveAttribute('data-phase', 'hair', { timeout: 30_000 });
+    // Their own hair unless they say so; what they say stays when they go back to it.
+    await expect(button('My own hair')).toHaveAttribute('aria-pressed', 'true');
+    await button('Haircut 12').click();
+    await button('Next: the style').click();
+    await expect(box).toHaveAttribute('data-phase', 'styles');
+    await button('Back to the hair').click();
+    await expect(button('Haircut 12')).toHaveAttribute('aria-pressed', 'true');
+    await button('Next: the style').click();
+    expect(await page.evaluate(() => [FaceAvatar.readCut(), FaceAvatar.hasMe()])).toEqual(['', false]);     // nothing is kept before they say so
+    expect(await page.locator('.avatar-setup-card[data-style]').evaluateAll((l) => l.map((b) => b.dataset.style))).toEqual(await page.evaluate(() => FaceAvatar.LIKE_STYLES));
     await page.click('.avatar-setup-card[data-style="manga"]');
     await expect(page.locator('.avatar-setup-card[data-style="manga"]')).toHaveAttribute('aria-checked', 'true');
     await page.click('.avatar-setup-actions .btn-primary');
     await expect(page.locator('.avatar-setup')).toHaveCount(0);
-    const out = await page.evaluate(async () => { const m = await FaceAvatar.readMe(), { openPhoto } = await import('/avatar/gnm-head.js'); return { worn: FaceAvatar.readStyle(), picked: _picked, has: FaceAvatar.hasMe(), style: (await openPhoto(m.photo.bytes)).style, stopped: _stopped }; });
-    expect(out).toEqual({ worn: 'me-manga', picked: ['me-manga'], has: true, style: 'natural', stopped: ['tracker', 'camera'] });
+    const out = await page.evaluate(async () => { const m = await FaceAvatar.readMe(), { openPhoto } = await import('/avatar/gnm-head.js'), { decodeCut } = await import('/avatar/haircut.js'), { HAIR_STYLES } = await import('/avatar/hair.js'); return { cut: HAIR_STYLES.indexOf(decodeCut(FaceAvatar.readCut()).hairStyle), worn: FaceAvatar.readStyle(), picked: _picked, has: FaceAvatar.hasMe(), style: (await openPhoto(m.photo.bytes)).style, stopped: _stopped }; });
+    expect(out).toEqual({ cut: 11, worn: 'me-manga', picked: ['me-manga'], has: true, style: 'natural', stopped: ['tracker', 'camera'] });
   });
 
   test('pictures that do not work are taken again, and then it goes on', async ({ page }) => {
@@ -567,6 +577,6 @@ test.describe('the guided set-up', () => {
     await step('front'); await rest();
     await expect(page.locator('.avatar-setup-tip')).toHaveText(/did not work/, { timeout: 25_000 });
     await step('front'); await rest();
-    await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'styles', { timeout: 25_000 });
+    await expect(page.locator('.avatar-setup')).toHaveAttribute('data-phase', 'hair', { timeout: 25_000 });
   });
 });

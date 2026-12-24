@@ -6,7 +6,7 @@ import { lookalikeHelpers } from './_lookalike.js';
 // (docs/avatar-lookalike.md): what a guest looks like reaches the host, another
 // guest through the host, one who comes later, and a new host. The person is
 // drawn, only the tracker around the measuring is replaced, and the photo is so
-// many bytes, the most there can be, which must arrive whole. The 3D head is
+// many bytes, the most there can be, which must arrive whole; a haircut goes with it. The 3D head is
 // not loaded: five pages drawing it in software leave no time for the calls, and
 // unit-avatar-lookalike.spec.js draws it.
 
@@ -26,6 +26,7 @@ test.describe('lookalike avatar @mesh', () => {
     await ann.evaluate(lookalikeHelpers);
     await ann.evaluate(async () => {
       const { createTraitCapture, encodeTraits } = await import('/avatar/traits-capture.js');
+      window.annCut = (await import('/avatar/haircut.js')).encodeCut({ hairStyle: 'bob', hair: '#8d6be0' });
       window.who = { seed: 1, skin: [230, 185, 160] };
       const cam = document.createElement('canvas');
       cam.width = 640; cam.height = 480;
@@ -37,16 +38,16 @@ test.describe('lookalike avatar @mesh', () => {
         const timer = setInterval(() => {
           capture.feed(cam, lookalike.shoot(g, window.who), 640, 480, [0, 0, 0, 1], () => 0);
           const enc = FaceAvatar.encodeFrame({ seq: ++seq, present: true, shapes: new Array(52).fill(0), q: [0, 0, 0, 1], t: [0, 0, -50] });
-          onFrame(enc, FaceAvatar.decodeFrame(enc), seq % 10 ? {} : { traits: window.annLooks, photo: window.annPhoto });
+          onFrame(enc, FaceAvatar.decodeFrame(enc), seq % 10 ? {} : { traits: window.annLooks, photo: window.annPhoto, cut: window.annCut });
         }, 80);
         return { ready: Promise.resolve(true), setSource() {}, stop() { clearInterval(timer); capture.stop(); }, stats: () => ({ frames: seq, bytes: 0, hz: 12, detectMs: 0, startedAt: 0 }) };
       };
       await startVideoShare();
     });
 
-    const drawn = (page) => page.evaluate((id) => { const e = _avatarReceivers.get(id); return e && e.renderer.style() === 'me' ? e.renderer.traits() + e.renderer.photo() + sum(_avatarPhotos.get(id)) : null; function sum(p) { return p ? p.bytes.reduce((s, v, i) => (s * 31 + v + i) % 1000003, 7) : 0; } }, annId);
+    const drawn = (page) => page.evaluate((id) => { const e = _avatarReceivers.get(id); return e && e.renderer.style() === 'me' ? e.renderer.traits() + e.renderer.cut() + e.renderer.photo() + sum(_avatarPhotos.get(id)) : null; function sum(p) { return p ? p.bytes.reduce((s, v, i) => (s * 31 + v + i) % 1000003, 7) : 0; } }, annId);
     const same = async (pages) => {
-      const looks = await ann.evaluate(() => window.annLooks && window.annLooks + window.annPhoto.id + window.annPhoto.bytes.reduce((s, v, i) => (s * 31 + v + i) % 1000003, 7)), seen = await Promise.all(pages.map(drawn));
+      const looks = await ann.evaluate(() => window.annLooks && window.annLooks + window.annCut + window.annPhoto.id + window.annPhoto.bytes.reduce((s, v, i) => (s * 31 + v + i) % 1000003, 7)), seen = await Promise.all(pages.map(drawn));
       return !!looks && seen.every((s) => s === looks);
     };
     await expect.poll(() => same([host, bob]), { timeout: 30_000 }).toBe(true);

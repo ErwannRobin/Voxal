@@ -33,11 +33,36 @@ by itself when *Looks like me* is picked and there are no pictures yet.
    less, hold still. A view that will not come can be skipped after 6 s.
 3. **Making it**: the capture below with `aim()`: only the view asked for is taken, and nothing
    is painted before the last (`finish()`). Pictures that do not fit one head start over.
-4. **Style**: a live preview that moves with you, and a card for each style.
+4. **Hair**: your own, as the pictures have it, or a haircut (*Change my hair*, below).
+5. **Style**: a live preview that moves with you, and a card for each style, with that hair.
 
 `FaceAvatar.saveMe()` keeps the real one and the traits (IndexedDB `voxal-avatar`, store `me`;
 `localStorage['avatar-me']` says that there is one, which other windows follow). While they are
 there the call measures nobody: the tracker sends them, in the style worn.
+
+## Change my hair
+
+Hair is the hardest part to read from a few webcam pictures: loose waves come out nearly straight, a
+ponytail is short hair, a hat is taken for hair. So the set-up asks: two pictures of your own face show
+**My own hair** (chosen unless you say otherwise) and the **Closest haircut** (`closestCut()`), and
+under them are all the haircuts of the made avatars (`HAIR_STYLES`), with colour, coloured
+tips, length, volume, curls and fringe. Later, the button **Change my hair** under the avatars opens
+that page alone, on the pictures kept, without the camera.
+
+- `src/avatar/haircut.js` is what was chosen: 14 bytes, 20 characters, version first. "My own
+  colour" and "tips like the hair" are kept as such, not as the colour of that day. It is in
+  `localStorage['avatar-hair']` (`FaceAvatar.saveCut()`, absent: your own hair), which other windows
+  follow, and goes with the pictures when they are deleted.
+- **Wire**: `c` beside `p` in an `avatar-frame`, at once when it changes, then with every `p`. `p`
+  without `c` is their own hair. An older build shows that, and an older host drops `c`.
+- **Drawing** (`createHead()` in `gnm-head.js`): the photo stays, its hair is not grown, and `growHair()` grows the
+  haircut on the same head. The scalp under it is painted in the hair's colour, or skin shines through at the
+  parting. The shaved cuts (`SHAVEN`) paint it darker, since it is all there is to see. The statue's is of stone.
+- The controls are the studio's own (`src/avatar/controls.js`).
+
+Which one looks better was judged by eye on ten people: a haircut is neater for long straight
+hair, their own resembles them more for curls and short hair. That is why it is a choice. A dark shade
+that a fringe left on the forehead can show once a haircut without one is on.
 
 ## The photo
 
@@ -166,7 +191,7 @@ with a read-back that a call does not have (measured before the hair of `hair.js
 costs more, and before the larger picture and its hair, front and all around).
 
 **The hair of a photo** is grown as locks, like that of the made avatars (`growHair()` in `hair.js`),
-in every style but *anime*. `src/avatar/photo-locks.js` only says where and how:
+in every style but *anime*, unless a haircut was chosen. `src/avatar/photo-locks.js` only says where and how:
 
 - `readHair()` reads the two pictures and the thickness (25 to 75 ms, once per head): where there is
   hair (the front one has holes: well above the hairline the other counts too), the hairline,
@@ -244,7 +269,9 @@ Known limits of the rest:
 
 `tests/e2e/unit-avatar-lookalike.spec.js`: somebody drawn on a canvas goes through the
 real measuring, format and drawing. `tests/e2e/mesh-lookalike.spec.js`: between real
-peers, with a late guest, a new face and a new host, traits and photo.
+peers, with a late guest, a new face and a new host, traits, haircut and photo.
+`tests/e2e/unit-avatar-haircut.spec.js`: a haircut on the wire, on a head in place of the photo's own hair,
+through the host, and chosen in the dialog in both documents.
 `tests/e2e/unit-avatar-photo.spec.js`: heads of a known shape are drawn flat, then
 fitted, painted, drawn over in each style, sent, worn, and refused when they are not what they
 should be; hair all around with and without a picture from above; locks grown from it, straight, long,

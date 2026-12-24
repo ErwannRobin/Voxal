@@ -555,5 +555,14 @@
   "js.setup_top": "次は頭のてっぺんを見せてください。音が鳴るまでゆっくりおじぎをします",
   "js.setup_unfit": "この写真ではうまくいきませんでした。もう一度撮りましょう。",
   "js.setup_up": "あごを上げてください",
-  "js.setup_use": "このアバターを使う"
+  "js.setup_use": "このアバターを使う",
+  "js.avatar_hair_open": "髪を変える",
+  "js.setup_hair": "髪を選ぶ",
+  "js.setup_hair_back": "髪に戻る",
+  "js.setup_hair_mine": "自分の髪",
+  "js.setup_hair_my_colour": "自分の色",
+  "js.setup_hair_near": "一番近い髪型",
+  "js.setup_hair_same": "髪と同じ",
+  "js.setup_hair_save": "保存",
+  "js.setup_next": "次へ：スタイル"
 }
