@@ -8,7 +8,8 @@ import { growHair, hairGeometry, hairline, createSwing } from './hair.js';
 import { dressBody, collarParts, clothAt } from './wear.js';
 import { props } from './props.js';
 import { strandMaterial, rigged } from './gnm-shading.js';
-import { depthsOf, sheetsOf, behindOf, onSheet, skullOn, capMesh, locksOn, onDisc, toDisc, distance, BOX, MID as CAP_MID } from './photo-hair.js';
+import { readHair, growLike } from './photo-locks.js';
+import { depthsOf, sheetsOf, behindOf, onSheet, skullOn, capMesh, locksOn, onDisc, toDisc, discAt, distance, BOX, MID as CAP_MID } from './photo-hair.js';
 
 const MID = [0, 0.300, -0.004], CHEST = [0, -0.02, -0.012], EYES_UP = 0.024;   // this head's eyes over a drawn one's
 
@@ -106,7 +107,31 @@ function clothMesh(torso, top, U = 128, V = 84) {
   return g;
 }
 
-// The hair of a photo: the cap all around the skull, a sheet before it that is the front
+// What lies under the grown locks of a photo's hair (photo-locks.js): the same hair on the
+// skull itself, thinner and in their shade, or its skin would show between them.
+const UNDER = 0.45, LEVEL = 0.03, DEEP = 0.016, SHADE = 0.62;     // LEVEL: metres of hair from which on it is that much of it; DEEP: never higher
+function underLocks(m, base, hair, seen, { own, uni, root }) {
+  const S = hair.size, a = Float32Array.from({ length: S * S }, (_, o) => hair.cap.pixels[4 * o + 3] / 255), far = distance(a, S), data = new Uint8Array(hair.cap.pixels);
+  for (let o = 0; o < S * S; o++) {
+    const x = 2 * (o % S + 0.5) / S - 1, y = 2 * (Math.floor(o / S) + 0.5) / S - 1, d = discAt(x, y), el = Math.asin(d[1]) * 180 / Math.PI;
+    // Short of the hair's edge, and of a hairline: it would be a stain on the forehead.
+    data[4 * o + 3] = 255 * smooth(3, 10, far[o]) * smooth(0, 5, el - seen.hairs(Math.atan2(d[0], d[2]) * 180 / Math.PI));
+    for (let k = 0; k < 3; k++) data[4 * o + k] *= seen.tight ? 0.9 : SHADE;
+  }
+  const [first, count] = m.groups.skin, alpha = Uint8Array.from({ length: S * S }, (_, o) => data[4 * o + 3]);
+  const cap = capMesh(skullOn(base, m.a.index, first, count), hair.cap.thick.map((t) => Math.min(DEEP, t * UNDER * smooth(0, LEVEL, t))), (x, y) => onDisc(alpha, S, x, y) / 255);
+  if (!cap.index.length) return;
+  const map = own(new THREE.DataTexture(data, S, S)), g = own(new THREE.BufferGeometry());
+  map.colorSpace = THREE.SRGBColorSpace; map.magFilter = THREE.LinearFilter; map.minFilter = THREE.LinearMipmapLinearFilter; map.generateMipmaps = true; map.needsUpdate = true;
+  g.setAttribute('position', new THREE.BufferAttribute(cap.pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(cap.uv, 2)); g.setAttribute('aFree', new THREE.BufferAttribute(cap.free, 2));
+  g.setIndex(cap.index); g.computeVertexNormals();
+  const x = new THREE.Mesh(g, own(rigged(hair.material(map), uni, 'worn')));
+  x.name = 'hair-under'; x.frustumCulled = false; x.renderOrder = 1;
+  root.add(x);
+}
+
+// The hair of a photo that has none all around it (readHair() says so), as its picture:
+// the cap all around the skull, a sheet before it that is the front
 // picture and goes on past its outline, and one behind the neck. hair: { size, pixels:
 // RGBA, alpha: how much is hair, cap: { pixels, thick, rough } or null, material(map) → a
 // material, fine: with loose hairs }
@@ -180,16 +205,22 @@ export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, 
   // The stuff everything here is made of: lit, or for a drawing (photo-look.js) flat,
   // with its outline.
   const lit = (o) => new THREE.MeshPhysicalMaterial(o), cloth = (o, kind) => own(rigged(drawn ? drawn.stuff({ map: o.map || null, color: o.map ? '#ffffff' : o.color, side: o.side, rig: true }) : lit(o), uni, drawn && kind === 'cloth' ? 'cut' : kind));
-  const ink = (geo, kind) => { if (drawn && drawn.hull) { const x = new THREE.Mesh(geo, own(rigged(drawn.hull({ rig: true }), uni, kind === 'cloth' ? 'cut' : kind))); x.frustumCulled = false; root.add(x); } };
+  const ink = (geo, kind, hair) => { if (drawn && drawn.hull) { const x = new THREE.Mesh(geo, own(rigged(drawn.hull({ rig: true, hair }), uni, kind === 'cloth' ? 'cut' : kind))); x.frustumCulled = false; root.add(x); } };
   const add = (geo, mat, { still, cut } = {}) => { const x = new THREE.Mesh(geo, mat); x.frustumCulled = false; x.castShadow = shadows && !still; x.receiveShadow = shadows; if (x.castShadow) x.customDepthMaterial = depth(cut ? 'cut' : 'depth'); root.add(x); return x; };
 
-  if (photoHair) photoLocks(m, base, photoHair, { own, uni, root, ink });
-  const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: photoHair ? 'none' : r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: r.fit });
+  // A photo's hair is grown like any other, by what its pictures show.
+  const seen = photoHair && readHair(photoHair, (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180, d = [Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)], r = outside(skull, MID, d, 0.2); return MID.map((v, k) => v + r * d[k]); });
+  if (seen) underLocks(m, base, photoHair, seen, { own, uni, root });
+  else if (photoHair) photoLocks(m, base, photoHair, { own, uni, root, ink });
+  const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: photoHair ? 'none' : r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: seen ? null : r.fit, grow: seen && growLike(seen, r.curl), line: seen && seen.hairs });
   let simple = () => {};
   if (grown.locks.length) {
     const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mould: 0.72, few: 2 })), { all, few } = geo.userData;
     geo.setDrawRange(0, all);
-    const hair = add(geo, own(strandMaterial(uni, { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: ({ afro: 0.15, locs: 0.35, curls: 0.55, ringlets: 0.7 }[r.hairStyle] ?? 1) })));
+    const kind = { afro: 0.15, locs: 0.35, curls: 0.55, ringlets: 0.7 }[r.hairStyle] ?? 1, same = seen && photoHair.colour(seen.mean);
+    const hair = add(geo, own(drawn ? rigged(drawn.stuff({ color: same || colours.hair, vertexColors: !!seen, side: THREE.DoubleSide, rig: true, hair: true }), uni, 'worn')
+      : strandMaterial(uni, seen ? { a: same, b: same, mix: 0, gloss: photoHair.gloss, tinted: true } : { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: kind })));
+    if (drawn) ink(geo, 'worn', true);
     hair.onBeforeShadow = () => geo.setDrawRange(all, few);
     hair.onAfterShadow = () => geo.setDrawRange(0, all);
     simple = (on) => (on ? geo.setDrawRange(all, few) : geo.setDrawRange(0, all));

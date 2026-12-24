@@ -241,6 +241,9 @@ const STRAND_DETAIL = /* glsl */`
     float shade = 0.34 * hair.r + 0.42 * hair.g + 0.30 * hair.b;
     float t = smoothstep(1.0 - vxMix * 1.15, 1.25 - vxMix * 0.9, s + (vVxLock.w - 0.5) * 0.22) * step(0.01, vxMix);
     diffuseColor.rgb = mix(vxA, vxB, t) * vVxLock.z * (1.0 + shade) * mix(0.55, 1.0, smoothstep(0.0, 0.30, s)) * mix(0.86, 1.12, vVxLock.w);
+    #ifdef USE_COLOR
+    diffuseColor.rgb *= vColor.rgb;
+    #endif
     if (!gl_FrontFacing) diffuseColor.rgb *= 0.72;
     vxTangent = normalize(vVxT);
     vxShift = 0.10 * hair.g + 0.16 * (vVxLock.w - 0.5);
@@ -266,7 +269,7 @@ function strandPicture() {
 // The head's turn, for what is worn on it: the vertex shader does it, so that
 // nothing here is moved on the CPU. aFree: how far a point swings, how much of the
 // head's turn it takes.
-const RIG_PARS = 'attribute vec2 aFree; uniform mat4 vxTurn; uniform vec3 vxSwing; uniform float vxTime;\n';
+const RIG_PARS = 'attribute vec2 aFree; uniform mat4 vxTurn; uniform vec3 vxSwing; uniform float vxTime;\n#ifdef VX_HAIR\nattribute vec4 aLock;\n#endif\n';
 const RIG_NORMAL = '\nobjectNormal = mix(objectNormal, mat3(vxTurn) * objectNormal, aFree.y);\n';
 const RIG_POINT = `
 #ifdef VX_HAIR
@@ -304,9 +307,10 @@ export function rigged(material, uniforms, kind) {
   return material;
 }
 
-// o: { a, b: colours at the root and the tip, mix: how much of the tip's, gloss }
+// o: { a, b: colours at the root and the tip, mix: how much of the tip's, gloss, tinted:
+// the locks have colours of their own on top }
 export function strandMaterial(uniforms, o) {
-  const material = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.62, side: THREE.DoubleSide });
+  const material = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.62, side: THREE.DoubleSide, vertexColors: !!o.tinted });
   Object.assign(material, { alphaToCoverage: true, premultipliedAlpha: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
   const mine = Object.assign({ vxA: { value: o.a }, vxB: { value: o.b }, vxMix: { value: o.mix }, vxShine: { value: o.gloss }, vxShade: { value: SHADE.hair }, vxStrands: { value: strandPicture() } }, uniforms);
   material.addEventListener('dispose', () => mine.vxStrands.value.dispose());
@@ -319,7 +323,7 @@ export function strandMaterial(uniforms, o) {
       ['#include <lights_fragment_begin>', lights],
     ]);
     const vert = edit(shader.vertexShader, [
-      ['#include <common>', '#define VX_HAIR 1\n#include <common>\n' + RIG_PARS + 'attribute vec4 aLock; attribute vec3 aTangent; varying vec4 vVxLock; varying vec3 vVxT;\n'],
+      ['#include <common>', '#define VX_HAIR 1\n#include <common>\n' + RIG_PARS + 'attribute vec3 aTangent; varying vec4 vVxLock; varying vec3 vVxT;\n'],
       ['#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RIG_NORMAL + 'vVxT = normalMatrix * mat3(vxTurn) * aTangent; vVxLock = aLock;\n'],
       ['#include <begin_vertex>', '#include <begin_vertex>\n' + RIG_POINT],
     ]);

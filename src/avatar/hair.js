@@ -55,16 +55,17 @@ const dirOf = (az, el) => [Math.sin(az * DEG) * Math.cos(el * DEG), Math.sin(el 
 //   higher than a drawn head's the eyes are }
 // o: { style: a name, length, volume, curl, fringe: 0-1, seed, fine: thin
 //   locks, shape(locks, skull, gradient): a last
-//   change to them }
-// → { locks: [{ c: points, w, h: half width and thickness at each, tone, rand, sway }], ties, cap: 0-1 }
+//   change to them, grow(tools): grows them instead of a style, line(az): another
+//   hairline (both photo-locks.js) }
+// → { locks: [{ c: points, w, h: half width and thickness at each, tint: a colour at each or null, tone, rand, sway }], ties, cap: 0-1 }
 export function growHair(where, o) {
   const rand = rng((o.seed || 1) * 7919 + 13), r2 = () => rand() * 2 - 1;
   const { skull, mid } = where, L = clamp(o.length), V = clamp(o.volume), C = clamp(o.curl);
   // Hair rests on the skull, the ears and the shoulders.
-  const ear = (x, y, z) => Math.hypot((Math.abs(x) - 0.081) / 0.9, (y - 0.277) / 1.6, (z + 0.004) / 1.1) - 0.0115;
+  const ear = (x, y, z) => Math.hypot((Math.abs(x) - 0.081) / 0.9, (y - 0.277) / 1.6, (z + 0.004) / 1.1) - (o.grow ? 0.0165 : 0.0115);
   const solid = (x, y, z) => { const d = Math.min(skull(x, y, z), ear(x, y, z)); return where.body && y < 0.24 ? Math.min(d, where.body(x, y, z) - 0.006) : d; };
   const locks = [], ties = [];
-  const K = o.fine ? 1 : 0, U = where.eyes || 0, line = (az) => hairline(az, !!K);
+  const K = o.fine ? 1 : 0, U = where.eyes || 0, line = o.line || ((az) => hairline(az, !!K));
   const many = (n) => Math.round(n * (K ? 6.4 : 1)), thin = (w) => w * (K ? 0.62 : 1);
 
   function rootAt(az, el) {
@@ -74,7 +75,7 @@ export function growHair(where, o) {
 
   // One lock from its root. f: { len, flow(p, n, s, root) → where it wants to go,
   // rise: how much it stands up at first, lift: [at the root, further on], over: how
-  // soon it gets there, cling: how closely it follows the head, bend, until(p) }
+  // soon it gets there, shell(p): that height at a place instead, cling: how closely it follows the head, bend, until(p) }
   function grow(root, f) {
     const step = 0.0055, total = f.len;
     let p = add(root.p, root.n, 0.001), dir = null, s = 0;
@@ -91,7 +92,7 @@ export function growHair(where, o) {
       dir = dir ? unit(lerp(dir, v, bend)) : unit(lerp(v, root.n, f.rise === undefined ? 0.4 : f.rise));
       p = add(p, dir, step);
       s += step;
-      const want = mix(lift[0], lift[1], smooth(0, over, s)) + (root.layer || 0), now = solid(...p);
+      const want = f.shell ? mix(0.0015, f.shell(p), smooth(0, over, s)) : mix(lift[0], lift[1], smooth(0, over, s)) + (root.layer || 0), now = solid(...p);
       if (now < want) p = add(p, gradient(solid, ...p), want - now);
       else if (f.cling && now < 0.06 && (f.close || p[1] > 0.27)) p = add(p, gradient(solid, ...p), (want - now) * f.cling);
       pts.push(p.slice());
@@ -117,7 +118,7 @@ export function growHair(where, o) {
   }
 
   // f, besides grow()'s: { w, h: half width and thickness, root: how wide it is at
-  // its root, tip: how blunt, 0 = a point, wave: [how far, how many a metre, together], coil, tone, segs, sway }
+  // its root, tip: how blunt, 0 = a point, wave: [how far, how many a metre, together], coil, tone, tint(p), segs, sway }
   function lock(root, f) {
     const raw = f.path || grow(root, f);
     if (raw.length < 3) return;
@@ -152,7 +153,7 @@ export function growHair(where, o) {
         if (coil) { const a = phase + s * f.coilRate * rate * 6.28; c[i] = add(add(c[i], side, Math.cos(a) * coil * grown), out, (1 + Math.sin(a)) * coil * grown); }
       }
     }
-    locks.push({ c, w, h, tone: (f.tone || 1) * (1 + 0.07 * r2()), rand: rand(), sway: f.sway === undefined ? 1 : f.sway, flat: f.flat || 0, tie: f.tie || null });
+    locks.push({ c, w, h, tint: f.tint ? c.map(f.tint) : null, tone: (f.tone || 1) * (1 + 0.07 * r2()), rand: rand(), sway: f.sway === undefined ? 1 : f.sway, flat: f.flat || 0, tie: f.tie || null });
   }
 
   // Roots spread evenly over a part of the scalp. inside(az, el) → 0-1: how likely.
@@ -510,9 +511,10 @@ export function growHair(where, o) {
       frame({ end: 0.212, n: 2, wave });
     },
   };
-  (STYLE[o.style] || STYLE.crop)();
+  if (o.grow) o.grow({ spread, edge, lock, parted, line, rootAt, solid, add, unit, lerp, cross, rand, fine: !!K, eyes: U });
+  else (STYLE[o.style] || STYLE.crop)();
   // A fringe asked for, on top of whatever the style is.
-  if (o.fringe > 0.05 && o.style !== 'none' && o.style !== 'buzz') bangs({ end: mix(0.335, 0.288, o.fringe), ragged: 1.6, tip: 0.2, arch: -0.10, n: 13 });
+  if (!o.grow && o.fringe > 0.05 && o.style !== 'none' && o.style !== 'buzz') bangs({ end: mix(0.335, 0.288, o.fringe), ragged: 1.6, tip: 0.2, arch: -0.10, n: 13 });
   if (o.shape) o.shape(locks, skull, gradient);
   // How far the hair stands off the skull in a direction: what is worn on it
   // sits there.
@@ -533,13 +535,14 @@ export function growHair(where, o) {
 //   position, normal, tangent (along the lock, away from the root),
 //   lock: across (-1 to 1), along (0-1), tone, random
 //   free: how far it swings, how much it follows the head
+//   color: only if the locks have a tint
 export function hairGeometry(locks, o) {
   const ring = o.ring || 0, across = ring || 3, { skull, mould = 0.5 } = o;
   let nv = 0, ni = 0;
   for (const l of locks) { const s = l.c.length; nv += s * (ring ? across + 1 : across); ni += (s - 1) * (ring ? across : across - 1) * 6; }
   const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), tan = new Float32Array(nv * 3), at = new Float32Array(nv * 4), free = new Float32Array(nv * 2);
   let index = new Uint32Array(ni);
-  const marks = [];
+  const marks = [], tint = locks.some((l) => l.tint) ? new Float32Array(nv * 3).fill(1) : null;
   let v = 0, k = 0;
   // The front ones first: what they hide is then not worked out at all.
   const ahead = (l) => l.c.reduce((q, p) => q + p[2] + 2 * skull(...p), 0) / l.c.length;
@@ -565,6 +568,7 @@ export function hairGeometry(locks, o) {
         const p = add(add(c, B, x * l.w[i]), N, y * l.h[i]);
         const m = unit(lerp([B[0] * nx + N[0] * ny, B[1] * nx + N[1] * ny, B[2] * nx + N[2] * ny], g, ring && ny < 0 ? mould * 0.3 : mould));
         for (let q = 0; q < 3; q++) { pos[v * 3 + q] = p[q]; nor[v * 3 + q] = m[q]; tan[v * 3 + q] = T[q]; }
+        if (l.tint) tint.set(l.tint[i], v * 3);
         at[v * 4] = ring ? x : x; at[v * 4 + 1] = i / (n - 1); at[v * 4 + 2] = l.tone; at[v * 4 + 3] = l.rand;
         free[v * 2] = swing; free[v * 2 + 1] = l.tie ? 1 - 0.4 * smooth(0.22, 0.08, c[1]) : follow;
         v++;
@@ -593,6 +597,7 @@ export function hairGeometry(locks, o) {
   geo.setAttribute('aTangent', new THREE.BufferAttribute(tan, 3));
   geo.setAttribute('aLock', new THREE.BufferAttribute(at, 4));
   geo.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
+  if (tint) geo.setAttribute('color', new THREE.BufferAttribute(tint, 3));
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   return geo;
 }

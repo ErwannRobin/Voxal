@@ -188,7 +188,8 @@ export function readTraits(px, hair, at, face, whiteGain, lids) {
     if (last && was) { rough += Math.abs(last - was); edges++; }
     was = last;
   }
-  const curl = patches > 5 ? smooth(0.62, 0.36, agree / patches) * 0.7 + smooth(1.2, 3, edges ? rough / edges : 0) * 0.5 : 0;
+  // Close-cropped hair gives few patches, and they say enough.
+  const curl = patches > 2 ? smooth(0.62, 0.36, agree / patches) * 0.7 + smooth(1.2, 3, edges ? rough / edges : 0) * 0.5 : 0;
 
   // Brows, against the skin right above and below them.
   const browPx = [[70, 105], [105, 107], [336, 334], [334, 300]].flatMap(([a, b]) => [0.2, 0.5, 0.8].flatMap((k) => disc(...mid(a, b, k), 4)));

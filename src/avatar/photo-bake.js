@@ -192,10 +192,46 @@ export function createBaker(head, photo) {
     }
   }
 
+  // The forehead without what the hair leaves on it: its shade, its first thin strands. The
+  // hair itself is drawn over the skin as real locks (photo-locks.js), and lies elsewhere
+  // when the head turns: then these are stains. What is darker than the forehead around it
+  // and reaches in from the hair is taken for unseen, and filled like that. A crease or a
+  // mole does not reach the hair.
+  const DARKER = 0.07;                   // of the logarithm of its light
+  let charted = null;
+  function cleanForehead(colour, seen, strongest, S, bare) {
+    if (!charted || charted.S !== S) charted = { S, at: chart(S).at };
+    const at = charted.at, n = S * S, brow = new Uint8Array(n), good = new Uint8Array(n), light = new Float32Array(3 * n);
+    const near = blur(colour, seen, S, Math.max(1, Math.round(S / 512)));
+    for (let o = 0; o < n; o++) {
+      const x = Math.abs(at[3 * o]), y = at[3 * o + 1], z = at[3 * o + 2];
+      // Above the brows, and the temples beside them: but glasses are dark there too.
+      if (!y || y > 0.42 || !(bare ? (y > BROWS + 0.004 && z > 0) || (x > 0.053 && y > 0.285 && z > -0.01) : y > BROWS + (x > 0.042 ? 0.014 : 0.004) && z > 0)) continue;
+      brow[o] = 1;
+      light[3 * o] = Math.log(luma(near[3 * o], near[3 * o + 1], near[3 * o + 2]) + 6);
+    }
+    const inner = distance(strongest.map((w, o) => (seen[o] && w > 0.15 ? 1 : 0)), S), some = [];
+    for (let o = 0; o < n; o++) if (brow[o] && inner[o] > S / 85) some.push(light[3 * o]);
+    if (some.length < n / 2000) return;
+    const usual = median(some);
+    for (let o = 0; o < n; o++) good[o] = brow[o] && inner[o] > S / 170 && Math.abs(light[3 * o] - usual) < 0.22 ? 1 : 0;
+    const { mean, some: known } = blur(light, good, S, Math.round(S / 14), true);
+    // From the hair's edge inward, as far as it is dark.
+    const line = [], stain = new Uint8Array(n);
+    for (let o = 0; o < n; o++) if (brow[o] && seen[o] && inner[o] > 0 && inner[o] < S / 340) { stain[o] = 1; line.push(o); }
+    for (let i = 0; i < line.length; i++) for (const d of [1, -1, S, -S, S + 1, S - 1, 1 - S, -S - 1]) {
+      const o = line[i] + d;
+      if (stain[o] || !brow[o] || !seen[o] || !inner[o]) continue;
+      if ((known[o] ? mean[3 * o] : usual) - light[3 * o] > DARKER) { stain[o] = 1; line.push(o); }
+    }
+    const off = distance(stain.map((s) => 1 - s), S);
+    for (let o = 0; o < n; o++) if (brow[o]) strongest[o] *= smooth(S / 500, S / 110, off[o]);
+  }
+
   // fit: fitFace()'s; views: the same ones, each with crop: { x, y, side } (px of the
   // picture) and pixels: RGBA, size x size, of that square, hair: Float32Array
   // (hairSize x hairSize, 0-1) or null, white: how much brighter the room should have
-  // been, crisp: photo-capture.js's crispness(), glasses: are they on in it. The first
+  // been, crisp: photo-capture.js's crispness(), glasses: are they on in it, null: not known. The first
   // is the one from the front. → { pixels: RGBA (size x size), seen: 0-1, how much of
   // the face was in a picture, skin: [r, g, b] }
   function bake(model, views, fit, size) {
@@ -323,6 +359,7 @@ export function createBaker(head, photo) {
       for (let j = 0; j < 3; j++) colour[3 * o + j] = clamp(colour[3 * o + j] + clamp(k, -22, 14), 0, 255);
     }
 
+    cleanForehead(colour, seen, strongest, S, views.every((v) => v.glasses === false));
     // Where the forehead ends under the hair, its last pixels are the hair's shade.
     const inner = distance(strongest.map((w, o) => (seen[o] && w > 0.15 ? 1 : 0)), S), was = strongest.slice();
     for (let i = 0; i < faces.length; i += 3) {

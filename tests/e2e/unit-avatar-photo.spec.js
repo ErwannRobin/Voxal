@@ -125,6 +125,41 @@ test.describe('the fitted head', () => {
     expect(out.seen).toBeGreaterThan(0.5);
   });
 
+  test('the shade the hair leaves on the forehead goes; a mole stays, and so do glasses', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const { head, photo, fit, baker, who, quat, points } = sitter, model = fit.fitModel(head, photo, 'glr'), { points: p, at } = points(model, who(1), 0), S = 448, T = 512;
+      const crop = { x: 320 - 180, y: 240 - 180, side: 360 }, k = S / 360, pos = (v) => [0, 1, 2].map((j) => head.a.position[3 * v + j] * head.positionScale);
+      const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d', { willReadFrequently: true });
+      // Each triangle of the head in the colour of its place; hair from 0.350 m up.
+      const draw = (colour) => {
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, S, S);
+        for (let i = 0; i < baker.tris.length; i += 3) {
+          const t = [0, 1, 2].map((j) => baker.tris[i + j]); if (at.face[t[0]] <= 0) continue;
+          const q = t.map(pos), m = [0, 1, 2].map((j) => (q[0][j] + q[1][j] + q[2][j]) / 3);
+          g.fillStyle = g.strokeStyle = colour(...m); g.beginPath(); t.forEach((v, j) => g[j ? 'lineTo' : 'moveTo']((at.x[v] - crop.x) * k, (at.y[v] - crop.y) * k)); g.closePath(); g.fill(); g.stroke();
+        }
+        return g.getImageData(0, 0, S, S).data;
+      };
+      const SKIN = 'rgb(200,140,110)', SHADE = 'rgb(140,98,77)', isHair = (x, y) => y > 0.350, mole = (x, y) => Math.hypot(x - 0.012, y - 0.331) < 0.004, bar = (x, y, z) => z > 0 && Math.abs(x) > 0.044 && y > 0.323 && y < 0.334;
+      const stripe = (x, y) => y > 0.340 || (Math.abs(x) > 0.044 && y > 0.330);
+      const mask = draw((x, y) => (isHair(x, y) ? '#000000' : '#ffffff')), hair = Float32Array.from({ length: S * S }, (_, i) => (mask[4 * i] < 90 ? 1 : 0));
+      const view = (pixels, glasses) => ({ w: 640, h: 480, unit: 360 / S, sd: 1, q: quat(0), weights: {}, points: p, crop, pixels, size: S, hair, white: 1, glasses }), f = fit.fitWell(model, [view(mask)]);
+      // How light it is where a place of the head is in the picture of its skin.
+      const read = (made, want) => { let sum = 0, n = 0; photo.a.skinVertex.forEach((v, i) => { if (photo.a.zone[v] !== 1 || at.face[v] < 0.5 || !want(...pos(v))) return; sum += made.pixels[4 * (Math.floor((1 - photo.a.skinUv[2 * i + 1] / 65535) * (T - 1)) * T + Math.floor(photo.a.skinUv[2 * i] / 65535 * (T - 1)))]; n++; }); return n ? sum / n : NaN; };
+      const middle = (x, y) => Math.abs(x) < 0.035 && y > 0.342 && y < 0.348, clean = (x, y) => Math.abs(x) < 0.03 && y > 0.324 && y < 0.334 && Math.hypot(x - 0.012, y - 0.331) > 0.010;
+      const bake = (colour, glasses) => baker.bake(model, [view(draw(colour), glasses)], f, T);
+      const shaded = bake((x, y) => (isHair(x, y) ? '#1a1210' : stripe(x, y) || mole(x, y) ? SHADE : SKIN), false);
+      // Dark from the hair down to the frame at the temple.
+      const framed = (x, y, z) => (isHair(x, y) ? '#1a1210' : bar(x, y, z) || (Math.abs(x) > 0.044 && y > 0.323) ? SHADE : SKIN);
+      const side = (x, y, z) => z > 0.02 && Math.abs(x) > 0.046 && Math.abs(x) < 0.060 && y > 0.3245 && y < 0.332;
+      return { under: read(shaded, middle), clean: read(shaded, clean), mole: read(shaded, (x, y) => Math.hypot(x - 0.012, y - 0.331) < 0.003), bare: read(bake(framed, false), side), worn: read(bake(framed, true), side), unknown: read(bake(framed), side) };
+    });
+    expect(Math.abs(out.under - out.clean)).toBeLessThan(14);
+    expect(out.mole).toBeLessThan(out.clean - 25);
+    expect(out.bare).toBeGreaterThan(out.worn + 20);
+    expect(out.unknown).toBeCloseTo(out.worn, 0);
+  });
+
   test('from the camera to the photo, in the real worker; someone else gets another', async ({ page }) => {
     test.setTimeout(60_000);
     const out = await page.evaluate(async () => {
@@ -234,6 +269,62 @@ test.describe('the fitted head', () => {
     expect(out.shut).toEqual([1, 0, 1, 0]);
   });
 
+  test('its hair is grown as locks: where the pictures show hair, as long, as curly and in its colours', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { readHair, growLike } = await import('/avatar/photo-locks.js'), { growHair, hairGeometry } = await import('/avatar/hair.js'), { BOX, MID, CELLS, discAt } = await import('/avatar/photo-hair.js');
+      const S = 512, skull = (x, y, z) => (Math.hypot(x / 0.083, (y - 0.3) / 0.1, (z + 0.004) / 0.1) - 1) * 0.09;
+      // A head's hair, made up: on the skull from the forehead up, and with `long` down to there.
+      const pictures = ({ thick = 0.02, long = 0, knots = false, bald = false, cap = true }) => {
+        const front = new Uint8ClampedArray(4 * S * S), disc = new Uint8ClampedArray(4 * S * S);
+        let seed = 7; const noise = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+        for (let o = 0; o < S * S; o++) {
+          const x = BOX.x + (o % S + 0.5) / S * BOX.side, y = BOX.y - (Math.floor(o / S) + 0.5) / S * BOX.side, side = Math.abs(x);
+          const on = !bald && ((y > 0.366 && Math.hypot(x / (0.083 + thick), (y - 0.3) / (0.1 + thick)) < 1) || (y <= 0.366 && y > 0.30 && side > 0.074 && side < 0.083 + thick) || (long && y <= 0.30 && y > long && side > 0.072 && side < 0.115));
+          // Lighter on the left of the picture; strands that lie upright, or knots.
+          const k = (x < 0 ? 1.5 : 0.8) * (knots ? 0.4 + 1.2 * noise() : 1 + 0.35 * Math.sin(x * 2200));
+          front.set([90 * k, 60 * k, 40 * k, on ? 255 : 0], 4 * o);
+          const d = discAt(2 * (o % S + 0.5) / S - 1, 2 * (Math.floor(o / S) + 0.5) / S - 1);
+          disc.set([80, 54, 36, !bald && (d[1] > 0.66 || (d[2] < 0.35 && d[1] > -0.35)) ? 255 : 0], 4 * o);
+        }
+        return { size: S, pixels: front, cap: cap ? { pixels: disc, thick: new Float32Array(CELLS * CELLS).fill(thick), rough: 0 } : null };
+      };
+      const place = (az, el) => { const a = az * Math.PI / 180, e = el * Math.PI / 180; return [0.083 * Math.sin(a) * Math.cos(e), 0.3 + 0.1 * Math.sin(e), -0.004 + 0.1 * Math.cos(a) * Math.cos(e)]; };
+      const grow = (o, curl = 0) => {
+        const seen = readHair(pictures(o), place); if (!seen) return null;
+        const { locks } = growHair({ skull, body: null, mid: MID, eyes: 0.024 }, { style: 'none', length: 0, volume: 0, curl, fringe: 1, seed: 3, fine: true, grow: growLike(seen, curl), line: seen.hairs });
+        const all = locks.flatMap((l) => l.c), light = (want) => { let s = 0, n = 0; for (const l of locks) l.c.forEach((p, i) => { if (want(p)) { s += l.tint[i][0]; n++; } }); return s / n; };
+        // How much a lock turns on its way, all in all.
+        const turn = locks.reduce((s, l) => { for (let i = 2; i < l.c.length; i++) { const a = [0, 1, 2].map((k) => l.c[i - 1][k] - l.c[i - 2][k]), b = [0, 1, 2].map((k) => l.c[i][k] - l.c[i - 1][k]), q = Math.hypot(...a) * Math.hypot(...b); if (q) s += Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / q))); } return s; }, 0) / locks.length;
+        return {
+          tight: seen.tight, many: locks.length > 300, finite: all.every((p) => p.every(Number.isFinite)), low: Math.min(...all.map((p) => p[1])), high: Math.max(...all.map((p) => p[1])), turn,
+          // Points before the face, where the picture shows none.
+          face: all.filter((p) => p[2] > 0.045 && p[1] < 0.35 && Math.abs(p[0]) < 0.05).length / all.length, back: all.some((p) => p[2] < -0.09), light: [light((p) => p[0] < -0.03 && p[2] > 0.03), light((p) => p[0] > 0.03 && p[2] > 0.03)],
+          coloured: !!hairGeometry(locks, { skull }).getAttribute('color'), all: JSON.stringify(all.slice(0, 900)),
+        };
+      };
+      const plain = growHair({ skull, body: null, mid: MID, eyes: 0 }, { style: 'crop', length: 0.4, volume: 0.4, curl: 0, fringe: 0, seed: 3 });
+      const short = grow({}), twice = grow({}), cases = { short, long: grow({ long: 0.13 }), curly: grow({ thick: 0.05 }, 0.8), cropped: grow({ thick: 0.012, knots: true }) };
+      const same = short.all === twice.all; Object.values(cases).forEach((q) => delete q.all);
+      return { ...cases, same, none: [grow({ bald: true }), grow({ cap: false })], made: !!hairGeometry(plain.locks, { skull }).getAttribute('color') };
+    });
+    const { short, long, curly, cropped } = out;
+    for (const q of [short, long, curly, cropped]) {
+      expect([q.many, q.finite, q.back, q.coloured]).toEqual([true, true, true, true]);
+      expect(q.face).toBeLessThan(0.01);
+      expect(q.high).toBeGreaterThan(0.402); expect(q.high).toBeLessThan(0.48);
+      expect(q.light[0]).toBeGreaterThan(q.light[1] * 1.2);
+    }
+    expect(short.low).toBeGreaterThan(0.17);
+    expect(long.low).toBeGreaterThan(0.10); expect(long.low).toBeLessThan(0.17);
+    expect(curly.turn).toBeGreaterThan(short.turn * 1.5);
+    // Close, tight curls, which are not measured as curls.
+    expect([cropped.tight, short.tight]).toEqual([true, false]);
+    expect(cropped.turn).toBeGreaterThan(short.turn * 1.5);
+    expect(out.same).toBe(true);
+    // Too little to tell: its picture is worn as it is. And made hair has no colours of its own.
+    expect([out.none, out.made]).toEqual([[null, null], false]);
+  });
+
   test('long hair closes behind the neck, and hair on the shoulders does not', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const { behindOf } = await import('/avatar/photo-hair.js'), S = 420, mask = new Uint8Array(S * S), put = (x0, x1, y0, y1) => { for (let y = y0; y < y1; y++) mask.fill(255, y * S + x0, y * S + x1); };
@@ -243,6 +334,32 @@ test.describe('the fitted head', () => {
       return [at(210, 80), at(210, 200), at(210, 295), at(210, 330), at(40, 330), at(80, 200)];
     });
     expect(out).toEqual([255, 255, 255, 0, 255, 0]);
+  });
+
+  test('a head wears that hair, lit and drawn, and the front picture alone where there is no more', async ({ page }) => {
+    const wrong = []; page.on('console', (m) => { if (/shader|WebGL|THREE/i.test(m.text()) && m.type() === 'error') wrong.push(m.text().slice(0, 200)); });
+    const out = await page.evaluate(async () => {
+      const { codec, head } = sitter, { BOX, discAt } = await import('/avatar/photo-hair.js'), { SIDE, HAIR: S, HIGH, layOut } = await import('/avatar/photo.js');
+      const part = (on) => { const pixels = new Uint8ClampedArray(4 * S * S); for (let o = 0; o < S * S; o++) pixels.set([20, 190, 40, on((o % S + 0.5) / S, (Math.floor(o / S) + 0.5) / S) ? 255 : 0], 4 * o); return { pixels }; };
+      const front = part((u, v) => { const x = BOX.x + u * BOX.side, y = BOX.y - v * BOX.side; return (y > 0.36 && Math.hypot(x / 0.105, (y - 0.3) / 0.125) < 1) || (y <= 0.36 && y > 0.14 && Math.abs(x) > 0.078 && Math.abs(x) < 0.115); });
+      const all = part((u, v) => { const d = discAt(2 * u - 1, 2 * v - 1); return d[1] > 0.62 || (d[2] < 0.3 && d[1] > -0.4); }), skin = new Uint8ClampedArray(4 * SIDE * SIDE).fill(170);
+      const photo = async (cap, style) => {
+        const c = document.createElement('canvas'); c.width = SIDE; c.height = HIGH; c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(layOut(skin, front, cap)), SIDE, HIGH), 0, 0);
+        const jpeg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
+        return codec.encodePhoto({ identity: new Array(32).fill(0), habit: {}, jpeg, style, thick: cap && new Uint8Array(1600).fill(50) }, codec.restingShapes(head));
+      };
+      const wear = async (style, cap) => {
+        const r = FaceAvatar.createRenderer({ seed: 'p', style, width: 320, height: 240 });
+        r.setTraits(lookalike.text({})); r.setPhoto({ id: 'x', bytes: await photo(cap, style === 'me' ? 'natural' : style.slice(3)) }); await r.ready3d();
+        r.push(FaceAvatar.decodeFrame(FaceAvatar.encodeFrame({ seq: 1, present: true, shapes: new Array(52).fill(0), q: [0, 0, 0, 1], t: [0, 0, -50] }))); r._settle();
+        const px = r.canvas.getContext('2d').getImageData(0, 0, 320, 240).data; let green = 0, low = 0;
+        for (let i = 0; i < 320 * 240; i++) if (px[4 * i + 1] > px[4 * i] + 12 && px[4 * i + 1] > px[4 * i + 2] + 12) { green++; low = Math.floor(i / 320); }
+        r.destroy(); return [green > 1500, low > 140];
+      };
+      return { me: await wear('me', all), comic: await wear('me-comic', all), alone: await wear('me', null) };
+    });
+    expect(out).toEqual({ me: [true, true], comic: [true, true], alone: [true, true] });
+    expect(wrong).toEqual([]);
   });
 
   test('a head wears it, takes it off, and does without one it cannot read', async ({ page }) => {

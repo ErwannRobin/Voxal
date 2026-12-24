@@ -46,10 +46,10 @@ const FLAT = {
 // of its canvas's pixels one printed dot takes }, set at every draw.
 export function drawnStuff(look, size) {
   const key = KEY_DIR.clone().normalize();
-  // o: MeshBasicMaterial's own, shade: 0-1, how much of the style's shadows it takes
-  function stuff({ shade = 1, rig = false, shine = 0, ...o }) {
+  // o: MeshBasicMaterial's own, shade: 0-1, how much of the style's shadows it takes, hair: it swings
+  function stuff({ shade = 1, rig = false, hair = false, shine = 0, ...o }) {
     const mat = new THREE.MeshBasicMaterial({ toneMapped: false, ...o });
-    if (rig) mat.defines = { VX_RIG: 1 };
+    if (rig) mat.defines = hair ? { VX_RIG: 1, VX_HAIR: 1 } : { VX_RIG: 1 };
     mat.userData.kind = 'flat-' + look.flat;
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, { vxKeyDir: { value: key }, vxDot: size, vxShade: { value: shade }, vxShine: { value: shine } });
@@ -68,9 +68,9 @@ export function drawnStuff(look, size) {
     return mat;
   }
   // The outline: the same surface, a little larger, seen from inside.
-  function hull({ rig = false, wide = 1 } = {}) {
+  function hull({ rig = false, hair = false, wide = 1 } = {}) {
     const mat = new THREE.MeshBasicMaterial({ color: look.line || '#17121a', side: THREE.BackSide, toneMapped: false });
-    if (rig) mat.defines = { VX_RIG: 1 };
+    if (rig) mat.defines = hair ? { VX_RIG: 1, VX_HAIR: 1 } : { VX_RIG: 1 };
     mat.userData.kind = 'hull';
     mat.onBeforeCompile = (sh) => {
       sh.uniforms.vxInk = { value: look.ink * wide };

@@ -63,6 +63,10 @@ alone, and people did not look like themselves. Now:
    mean of several is a blur. The landmarks pull the skin onto the exact place.
    The slope of the room's light is taken off. Hair, clothes and the wall are kept out,
    and what nobody saw is filled from the skin around it.
+   **The forehead** (`cleanForehead()`): what is darker than the skin around it *and* reaches in from
+   the hair is its shade or its first thin strands. It is dropped and filled like unseen skin: the
+   hair is drawn as locks, which move away when the head turns, and it would stay as a stain. A mole
+   or a crease does not touch the hair and stays; with glasses on (or not known yet) their place is left alone.
    **The lips** are painted from a closed mouth (`cleanLips()`): teeth, the dark between them and
    the shade at their edge go, and what is missing is filled from the lips themselves.
 5. **Hair**, cut out of every picture by the Hair Segmenter, in two parts (`photo-hair.js` has the
@@ -72,8 +76,11 @@ alone, and people did not look like themselves. Now:
      light of the pictures is made equal first. It is laid out on a disc: the crown in the middle,
      the forehead below, the nape at the edge. The picture of the bowed head gives the top. What
      nobody saw (the back) is **invented**: pieces of the seen hair are woven on.
-   - **From the front** (`bakeHair()`): that picture strand by strand, on two sheets, one over the
-     skull and one behind the neck, for locks that hang and the exact hairline.
+   - **From the front** (`bakeHair()`): that picture strand by strand, for locks that hang and the
+     exact hairline.
+
+   These pictures are not worn: a picture laid on a head is a helmet, and tears where the head
+   turns. Whoever draws the head **grows real locks from them** (below).
 6. **Style** (`photo-style.js`, drawn by the same worker through `photo-styler.js`). The skin and
    the hair are drawn over: flat steps of light and ink (comic, manga, pop art), a few simple
    shapes (clear line, yellow cartoon), strokes (painted), pencil, stripes (blue), stone. A skin
@@ -152,13 +159,29 @@ With a photo (`photoSkin()` in `gnm-head.js`) the skin is a mesh of its own with
 on it, part of it shown whatever the light (`glow` of its style in `photo-look.js`), since a
 photo already has a face's small shadows; a drawn style is flat colour with an outline. Its
 brows, beard and glasses are in the picture; the two simple drawings (clear line, yellow
-cartoon) leave the glasses out of it and wear drawn ones. The hair is the picture's too
-(`photoLocks()` in `gnm-wear.js`): a surface all around the skull, small locks that stand out of
-it so that its outline is not a helmet's, and the two front sheets. GNM's mouth does not close by
+cartoon) leave the glasses out of it and wear drawn ones. GNM's mouth does not close by
 itself at rest, and its lips can go through each other: `lips.js` closes it whenever the tracker
 says that it is shut. Clothes are those of the other heads. On an Apple M5 a head with a photo took 4.7 ms a frame, one without 6.0 ms, both
 with a read-back that a call does not have (measured before the hair of `hair.js`, which
 costs more, and before the larger picture and its hair, front and all around).
+
+**The hair of a photo** is grown as locks, like that of the made avatars (`growHair()` in `hair.js`),
+in every style but *anime*. `src/avatar/photo-locks.js` only says where and how:
+
+- `readHair()` reads the two pictures and the thickness (25 to 75 ms, once per head): where there is
+  hair (the front one has holes: well above the hairline the other counts too), the hairline,
+  where it parts, how far down it hangs on each side, its inner and outer edge beside the face,
+  which way the strands lie, and its colour at each place.
+- `growLike()` grows locks inside that: brushed up when the forehead is free to its corners,
+  else down from the parting; beside the face along the edge that the picture shows, never over it.
+  Curls (measured in the traits) become waves, coiled locks, or for a big head of curls and for
+  close-cropped tight ones many small coils.
+- Under them lies the same hair on the skull, thinner and darker (`underLocks()` in `gnm-wear.js`),
+  or skin would show between the locks.
+
+Nothing about it is on the wire: a photo is the same as before, an older build draws it the old way, and
+this one draws an older build's photo with locks. Where there is too little to read (`null`: no hair
+all around, or almost none), the pictures themselves are worn (`photoLocks()`).
 
 ## Checked on real people
 
@@ -166,6 +189,15 @@ costs more, and before the larger picture and its hair, front and all around).
 app's own picking, worker and drawing: camera, skin, and the head from three sides. Of 21
 clips, 19 gave a photo; two have no usable face. Look at them: they are people one would recognise.
 The styles were looked at on the same clips, light and dark skin, glasses, beards, long hair.
+The grown hair was set on eight of these clips, then looked at on eleven others, before and
+after, straight on and turned: better on most, by far where it is long or curly. Two men with
+short straight hair look about as before from the front; a knitted hat now becomes hair; a headscarf is
+as it was, pieces of it beside the forehead.
+
+It costs more. In software rendering (640 x 360, four people), drawing went from 90 to 115 ms to
+145 to 300 ms, 220,000 to 360,000 triangles for 140,000 to 160,000; the made avatars take 120 to 190 ms.
+Making a head takes 0.1 to 0.2 s longer. A computer found slow draws the simpler hair by itself, as for
+every head: 70 to 105 ms for two of them. **Not measured on a real graphics chip or a phone**.
 In numbers: the shape of one person across clips differs by 0.4 to 1.3 mm, of different people
 mostly by 2 to 5 mm (the clips of one person are probably from one shoot). Painting takes 0.1 to 1.5 s in
 the worker. Also between three browsers with a clip as the camera: the photo reached
@@ -181,11 +213,13 @@ replaced another (two pairs), the new one was there within about 1.5 s.
 Known limits of the photo:
 
 - What is in front of the face is painted on it: a headset's microphone, a hand, the
-  frame of thin glasses. Faint hair stains can stay under the hairline.
+  frame of thin glasses.
 - A yellow lamp or a window to one side is only partly taken off.
 - The neck and the ears from most sides are plain skin.
-- The back of the hair is invented, and without the set-up its sides and top too: then short hair
-  ends in a straight line at the temple, and a headset's band can leave faint lines.
+- The back of the hair is invented, and without the set-up its sides and top too. Short hair can be
+  too long at the nape.
+- Loose waves come out nearly straight: the measured curl is low for them. A ponytail or a bun is
+  short hair. Between the first locks at a parting some of the darker hair under them can show.
 - Long hair is short of depth behind the shoulders: from behind there is a gap (a call does not
   show that side). Hair cut off by the camera's picture is missing: the set-up asks to move back.
 - The set-up was driven end to end by a 3D head before a fake camera, and by its test: not yet
@@ -213,5 +247,6 @@ real measuring, format and drawing. `tests/e2e/mesh-lookalike.spec.js`: between 
 peers, with a late guest, a new face and a new host, traits and photo.
 `tests/e2e/unit-avatar-photo.spec.js`: heads of a known shape are drawn flat, then
 fitted, painted, drawn over in each style, sent, worn, and refused when they are not what they
-should be; hair all around with and without a picture from above; lips that close; and the set-up: its advice, its steps with the real capture and worker, what is kept
+should be; hair all around with and without a picture from above; locks grown from it, straight, long,
+curly and cropped; the hair's shade off the forehead, a mole and glasses kept; lips that close; and the set-up: its advice, its steps with the real capture and worker, what is kept
 and what is deleted.
