@@ -559,5 +559,14 @@
   "js.setup_top": "Acum arată creștetul capului: apleacă-l încet până auzi un sunet",
   "js.setup_unfit": "Aceste fotografii nu au mers. Să mai încercăm.",
   "js.setup_up": "Ridică bărbia",
-  "js.setup_use": "Folosește acest avatar"
+  "js.setup_use": "Folosește acest avatar",
+  "js.avatar_hair_open": "Schimbă-mi părul",
+  "js.setup_hair": "Alege-ți părul",
+  "js.setup_hair_back": "Înapoi la păr",
+  "js.setup_hair_mine": "Părul meu",
+  "js.setup_hair_my_colour": "Culoarea mea",
+  "js.setup_hair_near": "Cea mai apropiată tunsoare",
+  "js.setup_hair_same": "Ca părul",
+  "js.setup_hair_save": "Salvează",
+  "js.setup_next": "Înainte: stilul"
 }

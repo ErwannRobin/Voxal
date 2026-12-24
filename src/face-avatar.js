@@ -414,7 +414,7 @@ var FaceAvatar = (function () {
   }
 
   // Watches `rawStream` and calls onFrame(encoded, frame, extras) for every frame
-  // worth sending; extras is { hands, tongueSide, tongueUp, traits }, each as it goes on the wire, null
+  // worth sending; extras is { hands, tongueSide, tongueUp, traits, cut }, each as it goes on the wire, null
   // with no hand in view, with no tongue to one side or up, and between two sendings of
   // what the sender looks like (for the avatar that does), and photo: { id, bytes }
   // beside the traits once there is one (null then means: not, or not any more). Hands and
@@ -437,6 +437,9 @@ var FaceAvatar = (function () {
   // of "looks like me" is made from them. ME_KEY only says that there are some, and
   // tells the other window.
   var ME_KEY = 'avatar-me', ME_DB = 'voxal-avatar', ME_STORE = 'me';
+  // The haircut chosen for them in place of the pictures' own hair (avatar/haircut.js),
+  // as it travels. Absent: their own.
+  var CUT_KEY = 'avatar-hair';
   var _me = null, _meState = '';   // '' | 'reading' | 'read': what _me is worth
   function meStore(mode, fn) {
     return new Promise(function (resolve, reject) {
@@ -481,16 +484,29 @@ var FaceAvatar = (function () {
       return true;
     }, function (e) { console.warn('[Avatar] your pictures could not be kept:', e && e.message ? e.message : e); return false; }).then(function (kept) { syncPickers(); return kept; });
   }
+  function readCut() {
+    try {
+      var text = localStorage.getItem(CUT_KEY) || '';
+      return text.length <= 32 && /^[A-Za-z0-9+/]+=*$/.test(text) ? text : '';
+    } catch (e) { return ''; }
+  }
+  // '' for their own hair. What runs reads it at its next picture (startTracker).
+  function saveCut(text) {
+    try { if (text) localStorage.setItem(CUT_KEY, text); else localStorage.removeItem(CUT_KEY); } catch (e) { return false; }
+    return true;
+  }
   // When the database keeps them after all, they are not said to be gone.
   function forgetMe() {
-    var had = null;
+    var had = null, cut = readCut();
     _me = null; _meState = 'read';
     try { had = localStorage.getItem(ME_KEY); localStorage.removeItem(ME_KEY); } catch (e) { /* nothing there */ }
+    saveCut('');
     syncPickers();
     return meStore('readwrite', function (s) { return s.delete('me'); }).then(function () { return true; }, function (e) {
       console.warn('[Avatar] your pictures could not be deleted:', e && e.message ? e.message : e);
       _meState = '';
       try { if (had) localStorage.setItem(ME_KEY, had); } catch (err) { /* nor kept */ }
+      saveCut(cut);
       syncPickers();
       return false;
     });
@@ -773,11 +789,11 @@ var FaceAvatar = (function () {
         if (encodedHands) stats.handBytes += 1 + hands.length * HAND_BYTES;
         var encodedSide = encodeTongueSide(points.side), encodedUp = encodeTongueUp(points.up);
         // What the avatar worn is made from: at once when it is new, then again and again.
-        var worn = avatarById(readStyle()), made = worn.own ? traits : worn.custom ? readRecipe() : null;
-        var now = performance.now(), withTraits = made && (made !== traitsSent || now - traitsSentAt >= TRAITS_EVERY_MS) ? made : null;
-        if (withTraits) { traitsSentAt = now; traitsSent = made; stats.traitBytes += withTraits.length * 3 / 4; }
+        var worn = avatarById(readStyle()), made = worn.own ? traits : worn.custom ? readRecipe() : null, cut = worn.own ? readCut() : '';
+        var now = performance.now(), withTraits = made && (made + cut !== traitsSent || now - traitsSentAt >= TRAITS_EVERY_MS) ? made : null;
+        if (withTraits) { traitsSentAt = now; traitsSent = made + cut; stats.traitBytes += (made + cut).length * 3 / 4; }
         _watching.forEach(function (fn) { try { fn(frame); } catch (e) { /* as below */ } });
-        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide, encodedUp), { hands: encodedHands, tongueSide: encodedSide, tongueUp: encodedUp, traits: withTraits, photo: withTraits && photo && worn.own && photo.like === worn.like ? photo : null }); } catch (e) { /* a consumer's bug must not stop tracking */ }
+        try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide, encodedUp), { hands: encodedHands, tongueSide: encodedSide, tongueUp: encodedUp, traits: withTraits, cut: withTraits && cut || null, photo: withTraits && photo && worn.own && photo.like === worn.like ? photo : null }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
       schedule(interval - (performance.now() - t0));
     }
@@ -1102,6 +1118,7 @@ var FaceAvatar = (function () {
     // for good if it cannot: draw() then paints the cartoon.
     var head3d = null;
     var traitsText = null;      // what the avatar is made from, for one that needs it (`p`)
+    var cutText = '';           // and the haircut put on it (`c`, avatar/haircut.js); '': their own hair
     var photoWorn = null;       // and the photo of the one that looks like its sender, { id, bytes } (avatar/photo.js)
     var style = null, variant = 0, styleGen = 0, ready3d = Promise.resolve(false);
 
@@ -1188,10 +1205,12 @@ var FaceAvatar = (function () {
     }
 
     // What the sender looks like, as it came off the wire. Another head is made
-    // only when it changed and that avatar is worn. False: not taken.
-    function setTraits(text) {
-      if (destroyed || typeof text !== 'string' || text === traitsText) return false;
-      traitsText = text;
+    // only when it changed and that avatar is worn. cut: their haircut, none: their own
+    // hair. False: not taken.
+    function setTraits(text, cut) {
+      cut = typeof cut === 'string' ? cut : '';
+      if (destroyed || typeof text !== 'string' || (text === traitsText && cut === cutText)) return false;
+      traitsText = text; cutText = cut;
       var avatar = AVATAR_BY_ID[style];
       if (onTheWire(avatar)) ready3d = loadHead3d(++styleGen, avatar);
       return true;
@@ -1220,12 +1239,14 @@ var FaceAvatar = (function () {
         if (onTheWire(avatar) && !traits && !recipe) return null;
         if (traits) {
           ['skin', 'hair', 'shirt'].forEach(function (k) { colors[k] = toHex(traits[k]); });
+          var cut = mod.decodeCut(cutText);
+          if (cut && cut.hair) colors.hair = cut.hair;
           var skin = photoWorn && wearsPhoto(avatar) ? mod.openPhoto(photoWorn.bytes).catch(function () { return null; }) : Promise.resolve(null);
           return skin.then(function (photo) {
             if (destroyed || gen !== styleGen) { if (photo) photo.picture.close(); return null; }
             // One drawn for the style before this one: the right one is on its way.
             if (photo && photo.style !== avatar.like) { photo.picture.close(); photo = null; }
-            return mod.createLike(traits, avatar.like, Object.assign(how, { photo: photo }));
+            return mod.createLike(traits, avatar.like, Object.assign(how, { photo: photo, cut: cut }));
           });
         }
         if (recipe) {
@@ -2102,6 +2123,7 @@ var FaceAvatar = (function () {
       setPhoto: setPhoto,
       photo: function () { return photoWorn ? photoWorn.id : ''; },
       traits: function () { return traitsText; },
+      cut: function () { return cutText; },
       style: function () { return style; },
       roll: function () { return variant; },
       // What is behind the head: '' (the plain backdrop) or the wire's text,
@@ -2141,7 +2163,7 @@ var FaceAvatar = (function () {
     function started() { clearInterval(waiting); }
     var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
       // What you look like, for the avatar that does: drawn here, sent to nobody.
-      if (extras && extras.traits) { renderer.setTraits(extras.traits); renderer.setPhoto(extras.photo); }
+      if (extras && extras.traits) { renderer.setTraits(extras.traits, extras.cut); renderer.setPhoto(extras.photo); }
     }, {
       hz: isComputer() ? 30 : SEND_HZ,
       hands: true,               // your real ones, to put back in front of the head
@@ -2186,7 +2208,7 @@ var FaceAvatar = (function () {
     var stopped = false;
     // Through the public object, so a test (or a future tracker) can stand in.
     var tracker = api.startTracker(rawStream, function (encoded, frame, extras) {
-      if (extras && extras.traits) { renderer.setTraits(extras.traits); renderer.setPhoto(extras.photo); }
+      if (extras && extras.traits) { renderer.setTraits(extras.traits, extras.cut); renderer.setPhoto(extras.photo); }
       renderer.setTurn(currentTurn());
       renderer.push(frame);
       if (opts.onFrame) opts.onFrame(encoded, frame, extras);
@@ -2543,12 +2565,17 @@ var FaceAvatar = (function () {
     again.className = 'btn btn-secondary btn-sm avatar-setup-open';
     gone.className = 'btn btn-ghost btn-sm avatar-setup-forget';
     again.addEventListener('click', function () { openSetup(opts); });
+    var hair = document.createElement('button');
+    hair.type = 'button';
+    hair.className = 'btn btn-secondary btn-sm avatar-hair-open';
+    hair.addEventListener('click', function () { openSetup(opts, true); });
     gone.addEventListener('click', function () {
       // Without them this avatar would take new ones by itself: another is worn.
       forgetMe();
       if (avatarById(readStyle()).own) { setStyle(DEFAULT_AVATAR); if (opts.onPick) opts.onPick(readChoice()); }
     });
     more.appendChild(like);
+    more.appendChild(hair);
     more.appendChild(again);
     more.appendChild(gone);
     more.appendChild(studio);
@@ -2582,7 +2609,9 @@ var FaceAvatar = (function () {
       });
       again.classList.toggle('hidden', !(worn && worn.own));
       gone.classList.toggle('hidden', !hasMe());
+      hair.classList.toggle('hidden', !(worn && worn.own && hasMe()));
       if (typeof tr === 'function') {
+        hair.textContent = tr('js.avatar_hair_open', 'Change my hair');
         again.textContent = hasMe() ? tr('js.avatar_setup_again', 'Take my pictures again') : tr('js.avatar_setup_open', 'Take my pictures');
         gone.textContent = tr('js.avatar_setup_forget', 'Delete my pictures');
       }
@@ -2622,12 +2651,13 @@ var FaceAvatar = (function () {
     return _studio;
   }
 
-  // The guided set-up of "looks like me" (avatar/setup.js). opts: as openStudio()'s.
+  // The guided set-up of "looks like me" (avatar/setup.js). opts: as openStudio()'s;
+  // hair: only another haircut, for the pictures there are.
   var _setup = null;
-  function openSetup(opts) {
+  function openSetup(opts, hair) {
     if (_setup) return _setup;
     _setup = import(new URL('avatar/setup.js', document.baseURI).href).then(function (mod) {
-      return mod.openSetup(api, { camera: opts && opts.camera, worn: readStyle(), onSave: function (choice) { choose(choice); if (opts && opts.onPick) opts.onPick(choice); }, onClose: function () { _setup = null; } });
+      return mod.openSetup(api, { camera: opts && opts.camera, worn: readStyle(), hair: hair === true, onSave: function (choice) { choose(choice); if (opts && opts.onPick) opts.onPick(choice); }, onClose: function () { _setup = null; } });
     }).catch(function (e) {
       _setup = null;
       console.warn('[Avatar] the set-up cannot open:', e && e.message ? e.message : e);
@@ -2715,6 +2745,9 @@ var FaceAvatar = (function () {
     readMe: readMe,
     saveMe: saveMe,
     forgetMe: forgetMe,
+    CUT_KEY: CUT_KEY,
+    readCut: readCut,
+    saveCut: saveCut,
     photoId: photoId,
     tracking: function () { return _trackers > 0; },
     watch: watch,

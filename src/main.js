@@ -92,7 +92,7 @@
  *   chat-history { messages:[...] }             host -> joiner (reply to hello) — the transcript so far
  *   chat-react   { msgId, emoji }               peer -> host; relayed to all as { msgId, emoji, peerId }
  *   chat-typing  { active }                     peer -> host; relayed to all others as { peerId, active }
- *   avatar-frame { peerId, f, h?, b?, t?, u?, a?, p?, i?, s?, v?} peer -> host; host relays to all others with peerId =
+ *   avatar-frame { peerId, f, h?, b?, t?, u?, a?, p?, i?, c?, s?, v?} peer -> host; host relays to all others with peerId =
  *                  the SOURCE connection (≤ AVATAR_RELAY_MAX_PER_S a second per source). PROTOTYPE,
  *                  opt-in (avatar-mode): the sender's camera publishes no video; `f` is one
  *                  FaceAvatar frame (base64, 70 bytes: blendshapes + head pose), and each receiver
@@ -109,7 +109,9 @@
  *                  say it: what the sender looks like, some 90 measured numbers and no picture
  *                  (src/avatar/traits.js), or the avatar they made (src/avatar/recipe.js). `i` beside
  *                  it, only with 'me' and 'me-<style>' and once there is one, names their photo in
- *                  that style (avatar-photo below).
+ *                  that style (avatar-photo below). `c` beside it, only with those and a haircut chosen
+ *                  in place of their own, is that haircut (src/avatar/haircut.js); an older host or
+ *                  receiver drops it and shows the photo's own hair.
  *                  `s`, only with the random 3D face ('3d'), is the face the sender rolled (a uint32);
  *                  absent = the one from the peer id. Older builds ignore or drop it.
  *                  `v`, only with `b` and while the sender's phone (or hand) turns that scene, is
@@ -18499,6 +18501,7 @@ var AVATAR_HANDS_CHARS = [96, 188];    // one hand, two hands (FaceAvatar.encode
 var AVATAR_BACKDROP_CHARS = 32;        // the scene behind it (FaceAvatar.currentBackdrop)
 var AVATAR_ID_CHARS = 16;              // the avatar worn, `a` (an id of FaceAvatar.AVATARS)
 var AVATAR_TRAITS_CHARS = 256;         // what the avatar is made from, `p` (src/avatar/traits.js, recipe.js)
+var AVATAR_CUT_CHARS = 32;             // the haircut put on it, `c` (src/avatar/haircut.js)
 var AVATAR_TRAITS_MS = 2000;           // a receiver remakes that head at most this often
 var AVATAR_PHOTO_BYTES = 131072;        // their photo, `d` of avatar-photo (src/avatar/photo.js)
 var AVATAR_PHOTO_ID_CHARS = 16;
@@ -18623,6 +18626,7 @@ function sendAvatarFrame(encoded, extras) {
     msg.p = extras.traits;
     if (FaceAvatar.wearsPhoto(wearing)) _avatarPhotoMine = extras.photo || null;
     if (_avatarPhotoMine) msg.i = _avatarPhotoMine.id;
+    if (extras.cut) msg.c = extras.cut;
   }
   if (isHost) {
     connections.forEach(function(c) { if (c.data) sendDataIfOpen(c.data, msg); });
@@ -18655,7 +18659,7 @@ function avatarStats() {
 // Host: a joiner's frame. Relayed under the connection it came in on — a peer
 // only ever speaks for itself — and rate-limited per source, since a frame
 // costs every receiver a decode and a redraw.
-function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v, i, u) {
+function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v, i, u, c) {
   if (typeof f !== 'string' || f.length !== AVATAR_FRAME_CHARS) return;
   var sec = Math.floor(Date.now() / 1000);
   var r = _avatarRelayRate.get(sourceId);
@@ -18670,17 +18674,18 @@ function relayAvatarFrameAtHost(sourceId, f, h, b, t, a, p, s, v, i, u) {
   if (typeof a === 'string' && a.length <= AVATAR_ID_CHARS) msg.a = a;
   if (typeof p === 'string' && p.length <= AVATAR_TRAITS_CHARS) msg.p = p;
   if (msg.p && isAvatarPhotoId(i)) msg.i = i;
+  if (msg.p && typeof c === 'string' && c.length <= AVATAR_CUT_CHARS) msg.c = c;
   if (Number.isInteger(s) && s > 0 && s <= 0xffffffff) msg.s = s;
   if (Number.isInteger(v) && v >= 0 && v <= 0xffffffff) msg.v = v;
   connections.forEach(function(c, id) {
     if (id !== sourceId && c.data) sendDataIfOpen(c.data, msg);
   });
-  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i, msg.u); // the host watches too
+  handleAvatarFrame(sourceId, f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i, msg.u, msg.c); // the host watches too
 }
 
 // Receiver: the first frame from a peer creates its avatar; every later one
 // moves it.
-function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v, i, u) {
+function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v, i, u, c) {
   if (!peerId || (peer && peerId === peer.id) || typeof FaceAvatar === 'undefined') return;
   if (!connections.get(peerId)) return;
   var frame = FaceAvatar.decodeFrame(f, h, t, u);
@@ -18696,7 +18701,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v, i, u) {
       entry.renderer.setStyle(wears, roll);
     }
     // They come again every second: one that is too soon is not lost.
-    if (p && now - entry.traitsAt >= AVATAR_TRAITS_MS && entry.renderer.setTraits(p)) entry.traitsAt = now;
+    if (p && now - entry.traitsAt >= AVATAR_TRAITS_MS && entry.renderer.setTraits(p, c)) entry.traitsAt = now;
     if (p) wearAvatarPhoto(entry.renderer, peerId, i);
     entry.renderer.setBackdrop(b);
     entry.renderer.setTurn(v);
@@ -18705,7 +18710,7 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v, i, u) {
   }
   var renderer = FaceAvatar.createRenderer({ seed: peerId, style: FaceAvatar.avatarById(a).id, roll: s });
   if (!renderer.stream) { renderer.destroy(); return; }
-  renderer.setTraits(p);
+  renderer.setTraits(p, c);
   if (p) wearAvatarPhoto(renderer, peerId, i);
   renderer.setBackdrop(b);
   renderer.setTurn(v);
@@ -20870,7 +20875,7 @@ function handleJoinerDataConnection(dataConn) {
     if (!msg || typeof msg !== 'object') return; // ignore malformed packets
     notePeerHeartbeat(joinerId, msg.at ? msg.at : Date.now());
     // The one message that arrives ~24 times a second: out of the chain early.
-    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i, msg.u); return; }
+    if (msg.type === 'avatar-frame') { relayAvatarFrameAtHost(joinerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i, msg.u, msg.c); return; }
     if (msg.type === 'avatar-photo') { handleAvatarPhoto(joinerId, msg); return; }
     if (msg.type === 'avatar-photo-need') { serveAvatarPhoto(joinerId, dataConn, msg); return; }
     if (msg.type === 'hello') {
@@ -21276,7 +21281,7 @@ function handleHostMessage(msg) {
     }
   }
   if (msg.type === 'heartbeat') return;
-  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i, msg.u); return; }
+  if (msg.type === 'avatar-frame') { handleAvatarFrame(msg.peerId, msg.f, msg.h, msg.b, msg.t, msg.a, msg.p, msg.s, msg.v, msg.i, msg.u, msg.c); return; }
   if (msg.type === 'avatar-photo') { handleAvatarPhoto(msg.peerId, msg); return; }
   if (msg.type === 'avatar-photo-need') { serveAvatarPhoto('host', (connections.get(roomCode) || {}).data, msg); return; }
   if (msg.type === 'audio-check-request') {

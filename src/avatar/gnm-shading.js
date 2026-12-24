@@ -387,25 +387,28 @@ function patch(material, kind, uniforms) {
 
 // The same scalp on another skin, one with a picture and a light of its own
 // (photoSkin() in gnm-head.js): edits its shader. Attributes: vxRest, vxOver.
-export function scalpOver(shader, hair, cap) {
+// deep: how much of the light gets down to it, between locks.
+export function scalpOver(shader, hair, cap, deep) {
   const vert = edit(shader.vertexShader, [
     ['#include <common>', '#include <common>\nattribute vec3 vxRest; attribute float vxOver;\nvarying vec3 vVxRest; varying float vVxCap;\n'],
     ['#include <begin_vertex>', '#include <begin_vertex>\nvVxRest = vxRest; vVxCap = vxOver;'],
   ]);
   const frag = edit(shader.fragmentShader, [
-    ['#include <common>', '#include <common>\nvarying float vVxCap; uniform vec3 vxHairC; uniform float vxCap;\n' + NOISE],
+    ['#include <common>', '#include <common>\nvarying float vVxCap; uniform vec3 vxHairC; uniform float vxCap, vxDeep; float vxUnder = 1.0;\n' + NOISE],
+    ['#include <opaque_fragment>', 'outgoingLight *= vxUnder;\n#include <opaque_fragment>'],
     ['#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   {
     vec3 p = vVxRest;
     float px = length(fwidth(p));
     ${SCALP}
     totalEmissiveRadiance *= 1.0 - bristle;
+    vxUnder = mix(1.0, vxDeep, bristle);
   }`],
   ]);
   if (!vert || !frag) { console.warn('[Avatar] this Three.js cannot take the scalp'); return; }
   shader.vertexShader = vert;
   shader.fragmentShader = frag;
-  Object.assign(shader.uniforms, { vxHairC: { value: hair }, vxCap: { value: cap } });
+  Object.assign(shader.uniforms, { vxHairC: { value: hair }, vxCap: { value: cap }, vxDeep: { value: deep } });
 }
 
 // The lids' edges, found once in a head file: per eye, the skin vertex at the

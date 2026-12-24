@@ -559,5 +559,14 @@
   "js.setup_top": "Ahora enseña la parte de arriba de la cabeza: inclínala despacio hasta oír un sonido",
   "js.setup_unfit": "Estas fotos no han servido. Probemos otra vez.",
   "js.setup_up": "Levanta la barbilla",
-  "js.setup_use": "Usar este avatar"
+  "js.setup_use": "Usar este avatar",
+  "js.avatar_hair_open": "Cambiar mi pelo",
+  "js.setup_hair": "Elige tu pelo",
+  "js.setup_hair_back": "Volver al pelo",
+  "js.setup_hair_mine": "Mi propio pelo",
+  "js.setup_hair_my_colour": "Mi propio color",
+  "js.setup_hair_near": "Peinado más parecido",
+  "js.setup_hair_same": "Como el pelo",
+  "js.setup_hair_save": "Guardar",
+  "js.setup_next": "Siguiente: el estilo"
 }

@@ -46,18 +46,26 @@ const FLAT = {
 // of its canvas's pixels one printed dot takes }, set at every draw.
 export function drawnStuff(look, size) {
   const key = KEY_DIR.clone().normalize();
-  // o: MeshBasicMaterial's own, shade: 0-1, how much of the style's shadows it takes, hair: it swings
-  function stuff({ shade = 1, rig = false, hair = false, shine = 0, ...o }) {
+  // o: MeshBasicMaterial's own, shade: 0-1, how much of the style's shadows it takes, hair: it
+  // swings, scalp: { hair: a colour, cap: 0-1 }: that much of it above the hairline (vxOver)
+  function stuff({ shade = 1, rig = false, hair = false, shine = 0, scalp = null, ...o }) {
     const mat = new THREE.MeshBasicMaterial({ toneMapped: false, ...o });
     if (rig) mat.defines = hair ? { VX_RIG: 1, VX_HAIR: 1 } : { VX_RIG: 1 };
+    if (scalp) mat.defines = { ...mat.defines, VX_SCALP: 1 };
     mat.userData.kind = 'flat-' + look.flat;
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, { vxKeyDir: { value: key }, vxDot: size, vxShade: { value: shade }, vxShine: { value: shine } });
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vVxN;').replace('#include <begin_vertex>', `#include <begin_vertex>
-        ${TURNED} vVxN = normalMatrix * vxNn;`);
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vVxN; uniform vec3 vxKeyDir; uniform float vxDot, vxShade, vxShine;')
+      Object.assign(sh.uniforms, { vxKeyDir: { value: key }, vxDot: size, vxShade: { value: shade }, vxShine: { value: shine } }, scalp && { vxHairC: { value: scalp.hair }, vxCap: { value: scalp.cap } });
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vVxN;' + SCALP).replace('#include <begin_vertex>', `#include <begin_vertex>
+        ${TURNED} vVxN = normalMatrix * vxNn;
+        #ifdef VX_SCALP
+          vVxCap = vxOver;
+        #endif`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vVxN; uniform vec3 vxKeyDir; uniform float vxDot, vxShade, vxShine;' + SCALP.replace(/attribute[^;]*;/, 'uniform vec3 vxHairC; uniform float vxCap;'))
         .replace('#include <opaque_fragment>', `{
           vec3 n = normalize(vVxN) * (gl_FrontFacing ? 1.0 : -1.0), c = outgoingLight; float l = dot(n, vxKeyDir);
+          #ifdef VX_SCALP
+            c = mix(c, vxHairC, smoothstep(-1.0, 1.0, vVxCap) * min(vxCap, 1.0));
+          #endif
           vec2 at = mat2(0.7071, -0.7071, 0.7071, 0.7071) * gl_FragCoord.xy / vxDot;
           ${FLAT[look.flat]}
           c = mix(c, vec3(1.0), vxShine * smoothstep(0.955, 0.965, dot(n, normalize(vxKeyDir + vec3(0.0, 0.0, 1.0)))));
@@ -82,6 +90,7 @@ export function drawnStuff(look, size) {
   }
   return { stuff, hull: look.ink ? hull : null, look };
 }
+const SCALP = '\n#ifdef VX_SCALP\nattribute float vxOver; varying float vVxCap;\n#endif\n';
 const TURNED = `vec3 vxNn = normal;
         #ifdef VX_RIG
           vxNn = mix(normal, mat3(vxTurn) * normal, aFree.y);

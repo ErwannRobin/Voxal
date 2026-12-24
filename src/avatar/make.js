@@ -4,6 +4,7 @@ import { whole } from './recipe.js';
 import { createToonHead } from './toon-head.js';
 import { createHead } from './gnm-head.js';
 import { recipeFromTraits } from './likeness.js';
+import { putOn } from './haircut.js';
 import { decor } from './decor.js';
 import { PHOTO_STYLES } from './photo.js';
 export { decodeRecipe, encodeRecipe, randomRecipe, whole } from './recipe.js';
@@ -12,6 +13,7 @@ export { recipeFromTraits } from './likeness.js';
 export { READY } from './catalogue.js';
 export { openPhoto } from './gnm-head.js';
 export { drawPhoto } from './photo-styler.js';
+export { encodeCut, decodeCut, wholeCut, closestCut } from './haircut.js';
 
 // The styles worn on one's own photo head. The others are drawn from the traits alone.
 export { PHOTO_STYLES };
@@ -30,10 +32,11 @@ const UNTIL = { clear: ['comic'], yellow: ['comic', { skin: '#ffd62e', lips: '#d
 
 // Somebody measured by traits-capture.js, in one of the STYLES or the PHOTO_STYLES. With
 // opts.photo, that head in that style. Without, in the natural one a head shaped from
-// the traits themselves, which say more than a recipe; else a drawn one.
+// the traits themselves, which say more than a recipe; else a drawn one. With opts.cut
+// (haircut.js), that haircut in place of their own.
 export async function createLike(traits, style, opts) {
   style = style || 'natural';
-  const [as, colours] = UNTIL[style] || [style], r = Object.assign(recipeFromTraits(traits, as), colours);
+  const [as, colours] = UNTIL[style] || [style], r = putOn(Object.assign(recipeFromTraits(traits, as), colours), opts.cut);
   if (opts.photo && opts.photo.style === style) return before(await createHead(Object.assign({}, opts, { traits, style })), { style, back: r.back });
   return r.style === 'natural' ? before(await createHead(Object.assign({}, opts, { traits, photo: null })), r) : createAny(r, opts);
 }

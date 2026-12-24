@@ -559,5 +559,14 @@
   "js.setup_top": "Agora mostre o topo da cabeça: incline-a devagar até ouvir um som",
   "js.setup_unfit": "Estas fotos não deram certo. Vamos tentar de novo.",
   "js.setup_up": "Levante o queixo",
-  "js.setup_use": "Usar este avatar"
+  "js.setup_use": "Usar este avatar",
+  "js.avatar_hair_open": "Mudar meu cabelo",
+  "js.setup_hair": "Escolha o seu cabelo",
+  "js.setup_hair_back": "Voltar ao cabelo",
+  "js.setup_hair_mine": "Meu próprio cabelo",
+  "js.setup_hair_my_colour": "Minha própria cor",
+  "js.setup_hair_near": "Corte mais parecido",
+  "js.setup_hair_same": "Como o cabelo",
+  "js.setup_hair_save": "Salvar",
+  "js.setup_next": "Próximo: o estilo"
 }

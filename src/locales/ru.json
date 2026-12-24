@@ -561,5 +561,14 @@
   "js.setup_top": "Теперь покажи макушку: медленно наклоняй голову, пока не услышишь звук",
   "js.setup_unfit": "Эти снимки не подошли. Попробуем ещё раз.",
   "js.setup_up": "Поднимите подбородок",
-  "js.setup_use": "Использовать этот аватар"
+  "js.setup_use": "Использовать этот аватар",
+  "js.avatar_hair_open": "Изменить мои волосы",
+  "js.setup_hair": "Выберите волосы",
+  "js.setup_hair_back": "Назад к волосам",
+  "js.setup_hair_mine": "Мои волосы",
+  "js.setup_hair_my_colour": "Мой цвет",
+  "js.setup_hair_near": "Самая похожая причёска",
+  "js.setup_hair_same": "Как волосы",
+  "js.setup_hair_save": "Сохранить",
+  "js.setup_next": "Далее: стиль"
 }

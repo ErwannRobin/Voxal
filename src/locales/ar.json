@@ -565,5 +565,14 @@
   "js.setup_top": "أظهر الآن أعلى رأسك: اخفضه ببطء حتى تسمع صوتًا",
   "js.setup_unfit": "لم تنجح هذه الصور. لنحاول مرة أخرى.",
   "js.setup_up": "ارفع ذقنك",
-  "js.setup_use": "استخدم هذا الأفاتار"
+  "js.setup_use": "استخدم هذا الأفاتار",
+  "js.avatar_hair_open": "تغيير شعري",
+  "js.setup_hair": "اختر شعرك",
+  "js.setup_hair_back": "العودة إلى الشعر",
+  "js.setup_hair_mine": "شعري",
+  "js.setup_hair_my_colour": "لوني",
+  "js.setup_hair_near": "أقرب تسريحة",
+  "js.setup_hair_same": "مثل الشعر",
+  "js.setup_hair_save": "حفظ",
+  "js.setup_next": "التالي: الأسلوب"
 }

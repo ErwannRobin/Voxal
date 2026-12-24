@@ -20,6 +20,7 @@ import { dress } from './traits-head.js';
 import { takeStage, dropStage, live, frameHead, handsFrom, paint, KEY_DIR } from './stage.js';
 import { dressGnm } from './gnm-wear.js';
 import { whole } from './recipe.js';
+import { putOn } from './haircut.js';
 import { traitsOf, recipeFromTraits, recipeFromSeed, fitTo } from './likeness.js';
 import { film } from './film.js';
 import { lookOf, drawnStuff, moonShape, ballEyes } from './photo-look.js';
@@ -168,11 +169,16 @@ function toneOf(pm, picture) {
   return new THREE.Color().setRGB(...s, THREE.SRGBColorSpace);
 }
 
+// Haircuts of which short hairs are most.
+const SHAVEN = ['buzz', 'mohawk', 'undercut'];
+
 // Skin with a picture on it. Its points are the head's, those on the seam at the
 // back twice. By the head's own points: hidden(a, b, c): is that triangle under the
 // clothes, rest(i): coordinate i of the template, cap: how far above the hairline.
-// scalp: how much of it shows as hair, hair: in which colour, as it is to be lit.
-function photoSkin(pm, picture, { hidden, rest, cap, scalp, hair, shadows, look, drawn }) {
+// scalp: how much of it shows as hair, hair: in which colour, as it is to be lit,
+// deep: how light it is there: between locks it lies in their shade, bare: no hair of
+// a photo is drawn over it.
+function photoSkin(pm, picture, { hidden, rest, cap, scalp, hair, deep, bare, shadows, look, drawn }) {
   const at = pm.a.skinVertex, n = at.length, geo = new THREE.BufferGeometry();
   const p = new Float32Array(n * 3), q = new Float32Array(n * 3);
   geo.setAttribute('position', new THREE.BufferAttribute(p, 3).setUsage(THREE.DynamicDrawUsage));
@@ -190,13 +196,13 @@ function photoSkin(pm, picture, { hidden, rest, cap, scalp, hair, shadows, look,
   map.repeat.set(1, -1); map.offset.set(0, 1);
   map.needsUpdate = true;
   // Partly its own light: a photo already has the small shadows of a face in it.
-  const mat = drawn ? drawn.stuff({ map }) : look.stone ? new THREE.MeshPhysicalMaterial({ map, roughness: 0.42, sheen: 0, clearcoat: 0.25, clearcoatRoughness: 0.35 })
+  const mat = drawn ? drawn.stuff({ map, scalp: bare && scalp ? { hair, cap: scalp } : null }) : look.stone ? new THREE.MeshPhysicalMaterial({ map, roughness: 0.42, sheen: 0, clearcoat: 0.25, clearcoatRoughness: 0.35 })
     : new THREE.MeshPhysicalMaterial({ map, roughness: look.film ? 0.48 : 0.6, sheen: 0.15, sheenRoughness: 0.5, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: look.glow });
   if (!drawn && !look.stone) mat.color.setScalar(PAINT * (1 - look.glow));
   // The stage's tone curve takes the darkest channel down, which on dark skin is
   // most of it. A photo has been through a camera's curve already.
   if (!drawn && !look.stone) mat.onBeforeCompile = (sh) => {
-    scalpOver(sh, hair, scalp);
+    scalpOver(sh, hair, scalp, deep);
     sh.fragmentShader = sh.fragmentShader.replace(...OWN_CURVE);
   };
   // It casts, on the neck of its clothes and into its mouth, and takes none: a
@@ -273,6 +279,7 @@ const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
 //   opts.photo: { identity, habit: their head's shape and resting face
 //   (photo-fit.js), picture: ImageBitmap of its skin, closed with the head }; hair,
 //   eyes and clothes are still drawn from the traits;
+//   opts.cut: a haircut (haircut.js) in place of theirs;
 //   opts.material: 'clay' or 'wire', nobody (skin, shirt: its colours);
 //   else a face from a seed: opts.seed, skin, hair, shirt: '#rrggbb', look:
 //   overrides of lookFor(seed).
@@ -294,7 +301,8 @@ function build(m, mine, opts, photo, pm) {
   const look = Object.assign(lookFor(given ? given.seed * 7919 : opts.seed), opts.look, own && { identity: [] });
   // A made avatar has a face of its own under its sliders, a mild one.
   if (given) look.identity = look.identity.map((w) => w * (given.style === 'film' ? 0.35 : 0.6));
-  const r = bare ? null : given || (own ? recipeFromTraits(shown, 'natural') : recipeFromSeed(opts.seed, look, opts));
+  const cut = own && opts.cut || null;
+  const r = bare ? null : given || (own ? putOn(recipeFromTraits(shown, 'natural'), cut) : recipeFromSeed(opts.seed, look, opts));
   const cartoon = !!r && r.style === 'film';
   // A photo head in a drawn style (photo-look.js).
   const dot = { value: 8 }, drawing = manner && manner.flat ? drawnStuff(manner, dot) : null, ball = !!manner && manner.eye === 'ball';
@@ -321,7 +329,7 @@ function build(m, mine, opts, photo, pm) {
   const calm = (c, k) => { const g = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; return c.lerp(new THREE.Color(g, g, g), k); };
   const seen = own && ownColours(own), vivid = given ? (cartoon ? 0.06 : 0.12) : 0.22;
   if (own) { calm(seen.skin, 0.2).multiplyScalar(1.1); seen.lips.lerp(seen.skin, 0.12); calm(seen.shirt, 0.15); }
-  const skin = own ? seen.skin : calm(col(r ? r.skin : opts.skin), vivid), hair = own ? calm(seen.hair, 0.12) : calm(col(r ? r.hair : opts.hair), vivid);
+  const skin = own ? seen.skin : calm(col(r ? r.skin : opts.skin), vivid), hair = own && !(cut && cut.hair) ? calm(seen.hair, 0.12) : calm(col(r ? r.hair : opts.hair), vivid);
   const iris = own ? seen.iris : col(r ? r.eyes : look.eyes), shirt = own ? seen.shirt : calm(col(r ? r.wear : opts.shirt), vivid), brow = own ? seen.brow : r ? calm(col(r.brow), vivid) : hair;
   const lip = own ? seen.lips : given ? col(r.lips).lerp(skin, cartoon ? 0.25 : 0.35) : skin.clone().lerp(col('#a8323c').multiplyScalar(0.4 + skin.r), 0.42).multiplyScalar(0.85);
   if (manner) {
@@ -358,15 +366,17 @@ function build(m, mine, opts, photo, pm) {
   // --- What it wears: hair, clothes, glasses ---
   const fine = !bare && opts.fine !== false && !drawing, deepEyes = fine && !(manner && manner.stone);
   const tone = (x) => own ? x.clone().multiplyScalar(PAINT) : x;
+  // A colour that was chosen is none a camera saw, and a statue's hair is stone.
+  const stone = !!manner && !!manner.stone, strands = cut && stone ? col(manner.skin).multiplyScalar(0.8) : cut && cut.hair ? hair : tone(hair);
   let outfit = null;
   if (r) {
-    const reach = own ? fitTo(own) : null;
+    const reach = own && !cut ? fitTo(own) : null;
     outfit = dressGnm(m, base, joints, reach ? Object.assign({}, r, { fit: reach }) : r, {
-      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, drawn: drawing, photoHair: photo && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)),
+      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, matte: stone, drawn: drawing, photoHair: photo && !cut && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)),
         gloss: manner && manner.stone ? 0.08 : 0.45,
         // Colour is the room's as much as the hair's, and its shine is drawn on top.
         colour: ([r, g, b]) => { const l = 0.3 * r + 0.59 * g + 0.11 * b; return drawing ? new THREE.Color(r, g, b) : new THREE.Color(...[r, g, b].map((v) => 1.55 * (l + (v - l) * 0.55))); } },
-      colours: { hair: tone(hair), tips: own ? tone(hair) : calm(col(r.tips), vivid), wear: tone(shirt), wear2: tone(calm(col(r.wear2), vivid)) },
+      colours: { hair: strands, tips: own && (stone || !(cut && cut.tips)) ? strands : calm(col(r.tips), vivid), wear: tone(shirt), wear2: tone(calm(col(r.wear2), vivid)) },
     });
   }
 
@@ -432,7 +442,7 @@ function build(m, mine, opts, photo, pm) {
     for (let i = 0; i < rest.length; i++) rest[i] = a.position[i] * m.positionScale;
     addNormals(rest, restN, a.index, 0, a.index.length);
     if (!m.lids) m.lids = lidEdges(rest, a.index, a.cls, m.groups.skin, m.joints);
-    shaded = fineMaterials({ iris: given ? iris : iris.clone(), pure: !!given, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids, hair: tone(hair), cap: scalp, film: cartoon || !!(manner && manner.film), freckles: !!r && r.marks.includes('freckles'), big: drawnUp ? drawnUp.eyes : 1, dim: photo ? 0.8 : 1, wideIris: photo && !manner.film ? 1.1 : 1 });
+    shaded = fineMaterials({ iris: given ? iris : iris.clone(), pure: !!given, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids, hair: strands, cap: scalp, film: cartoon || !!(manner && manner.film), freckles: !!r && r.marks.includes('freckles'), big: drawnUp ? drawnUp.eyes : 1, dim: photo ? 0.8 : 1, wideIris: photo && !manner.film ? 1.1 : 1 });
     for (const k of ['skin', 'hair']) materials[k].dispose();
     Object.assign(materials, { skin: shaded.skin, hair: shaded.fur, brows: shaded.brows });
     if (deepEyes) { materials.eyes.dispose(); materials.eyes = shaded.eyes; } else shaded.eyes.dispose();
@@ -467,7 +477,7 @@ function build(m, mine, opts, photo, pm) {
   mesh.castShadow = mesh.receiveShadow = fine;
   const root = new THREE.Group();
   root.add(mesh);
-  const face = photo ? photoSkin(pm, photo.picture, { hidden, cap, scalp, hair: tone(hair), rest: (i) => a.position[i] * m.positionScale, shadows: fine, look: manner, drawn: drawing }) : null;
+  const face = photo ? photoSkin(pm, photo.picture, { hidden, cap, scalp, hair: strands, bare: !!cut, deep: cut && SHAVEN.includes(r.hairStyle) ? 1 : 0.3, rest: (i) => a.position[i] * m.positionScale, shadows: fine, look: manner, drawn: drawing }) : null;
   if (face) root.add(face.mesh);
   if (outfit) root.add(outfit.root);
   // How far forward the face goes at a place: where round eyes stand.

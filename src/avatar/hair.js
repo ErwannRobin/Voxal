@@ -198,6 +198,9 @@ export function growHair(where, o) {
   const everywhere = () => 1;
   const isFront = (r) => Math.abs(r.az) < 62;
 
+  // Degrees above the hairline, wherever a lock has come to.
+  const above = (p) => { const x = p[0] - mid[0], y = p[1] - mid[1], z = p[2] - mid[2], a = Math.abs(Math.atan2(x, z) / DEG); return Math.atan2(y, Math.hypot(x, z)) / DEG - line(a); };
+
   // Hair combed down round the head to a height: long hair, bobs.
   function hang(f) {
     const part = parted(f.part || 0), end = f.end;
@@ -208,6 +211,9 @@ export function growHair(where, o) {
       const flow = (p, n, s) => {
         let v = lerp(unit(part(p)), DOWN, smooth(0.35, -0.02, (p[1] - 0.30 - U * 0.5) / 0.1));
         if (p[2] > 0.02 && p[1] < 0.345 + U) v = add(v, [side * smooth(open + 0.006, open - 0.02, Math.abs(p[0])) * 2.2, 0, -0.35]);
+        // Thin locks follow the hairline round the forehead: one that crosses it is seen
+        // alone, with skin on both sides.
+        if (K) { const k = smooth(5, 0, above(p)) * smooth(0.0, 0.03, p[2]) * smooth(0.29 + U * 0.5, 0.32 + U, p[1]); if (k) v = lerp(unit(v), [side * 0.80, -0.36, -0.33], k); }
         return v;
       };
       const layer = 0.0005 + 0.006 * V * smooth(0, 80, r.el);
@@ -220,7 +226,7 @@ export function growHair(where, o) {
   // Straight across the forehead, down to a height.
   function bangs(f = {}) {
     const end = (f.end || 0.304) + U, half = f.half || 50;
-    row(f.n || 11, -half, half, (az) => mix(58, 46, Math.abs(az) / half), (r) => {
+    row((f.n || 11) * (K ? 2 : 1), -half, half, (az) => mix(58, 46, Math.abs(az) / half) - (K ? 9 * rand() : 0), (r) => {
       r.layer = 0.004;
       const drift = f.sweep || 0;
       return { len: 0.16, until: (p) => p[1] < end + 0.004 * r2() * (f.ragged || 1) + Math.abs(p[0]) * (f.arch || 0), flow: (p) => [r.p[0] * 3.2 + drift, -1, 0.5], rise: 0.3, lift: [0.003, 0.006 + 0.005 * V], cling: 0.5,

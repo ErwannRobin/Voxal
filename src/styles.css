@@ -5189,6 +5189,8 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
 }
 .avatar-swatch.is-active,
 .avatar-tile.is-active { box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent); }
+/* A colour that is theirs: as wide as two, so that it is seen to be another kind. */
+.avatar-swatch-mine { width: 46px; border-radius: 999px; }
 .avatar-swatch-own { -webkit-appearance: none; appearance: none; overflow: hidden; background: conic-gradient(#f55, #fd5, #5d5, #5dd, #55f, #d5d, #f55); }
 .avatar-swatch-own::-webkit-color-swatch-wrapper { padding: 7px; }
 .avatar-swatch-own::-webkit-color-swatch { border: 1px solid #fff; border-radius: 50%; }
@@ -5303,7 +5305,11 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
 .avatar-setup-dots .is-skipped { background: var(--text-muted); }
 .avatar-setup-choice { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 18px; align-items: start; }
 .avatar-setup-head { display: block; width: 100%; aspect-ratio: 1; border-radius: 14px; object-fit: cover; transform: scaleX(-1); }
+.avatar-setup-stage { position: sticky; top: 0; z-index: 1; background: var(--bg-surface); }
 .avatar-setup-stage .settings-hint { margin: 8px 0 0; text-align: center; }
+.avatar-setup-stage .settings-hint:empty { display: none; }
+.avatar-setup-hair { display: grid; gap: 14px; padding: 2px; }
+.avatar-setup-two { display: grid; grid-template-columns: repeat(2, minmax(0, 132px)); gap: 8px; }
 .avatar-setup-side .avatar-setup-ask { margin-bottom: 10px; text-align: start; }
 .avatar-setup-styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; padding: 2px; }
 .avatar-setup-pic { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; background: var(--bg); }
@@ -5315,7 +5321,8 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   .avatar-setup-body { display: flex; flex: 1 0 auto; flex-direction: column; }
   .avatar-setup-actions { margin: auto -16px 0; padding-inline: 16px; }
   .avatar-setup-choice { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .avatar-setup-head { width: min(100%, 38dvh); margin: 0 auto; }
+  .avatar-setup-stage { padding-bottom: 8px; }
+  .avatar-setup-head { width: min(100%, 36dvh); margin: 0 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .avatar-setup-arrow, .avatar-setup-mirror.is-taken::after, .avatar-setup-card.is-waiting .avatar-setup-pic { animation: none !important; }
