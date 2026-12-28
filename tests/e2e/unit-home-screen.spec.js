@@ -467,3 +467,14 @@ test.describe('relay configuration', () => {
     expect(await callFn(page, 'countRelayServers', null)).toBe(0);
   });
 });
+
+test('a long message stays on a phone’s screen, on several lines; a short one is as wide as its text', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto('/');
+  const box = (text) => page.evaluate((t) => { showCopyToast(t); const r = document.getElementById('copy-toast').getBoundingClientRect(); return { left: r.left, right: r.right, height: r.height, width: r.width }; }, text);
+  const short = await box('Copied!'), long = await box('Fais glisser pour regarder autour de ton avatar. Toi seul·e le vois.');
+  expect(short.width).toBeLessThan(120);
+  expect(long.left).toBeGreaterThanOrEqual(8);
+  expect(long.right).toBeLessThanOrEqual(367);
+  expect(long.height).toBeGreaterThan(short.height * 1.5);
+});
