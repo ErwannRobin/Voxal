@@ -377,12 +377,19 @@ body {
   color: var(--bg);
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.35;
   padding: 6px 16px;
-  border-radius: 99px;
+  border-radius: 16px;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.2s, transform 0.2s;
-  white-space: nowrap;
+  /* As wide as its text, on several lines where the window is narrower. */
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 24px));
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
   z-index: 9999;
 }
 .copy-toast.visible {
