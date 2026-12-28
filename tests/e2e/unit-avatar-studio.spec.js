@@ -132,6 +132,7 @@ test.describe('studio', () => {
 
   for (const [path, where] of Object.entries(picker)) {
     test(`${path}: made, saved and worn; opened again it is still the same; Cancel changes nothing`, async ({ page }) => {
+      test.setTimeout(90_000);       // draws a head at every choice; slow without a graphics chip
       await page.goto(path);
       // Nothing made yet: its chip opens the studio.
       await page.evaluate((s) => document.querySelector(s + ' [data-avatar="custom"]').click(), where);

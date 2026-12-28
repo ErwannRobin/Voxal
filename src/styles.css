@@ -2369,6 +2369,8 @@ body.video-stage-immersive #screen-room.active {
 body.video-stage-immersive #screen-room #video-stage-grid .video-tile-flip,
 body.video-stage-immersive #screen-room #video-stage-grid .video-tile-bg,
 body.video-stage-immersive #screen-room #video-stage-grid .video-tile-avatar,
+body.video-stage-immersive #screen-room #video-stage-grid .video-tile-walk,
+body.video-stage-immersive #screen-room #video-stage-focus .video-tile-walk,
 body.video-stage-immersive #screen-room #video-stage-focus .video-tile-avatar,
 body.video-stage-immersive #screen-room #video-stage-focus .video-tile-flip,
 body.video-stage-immersive #screen-room #video-stage-focus .video-tile-bg {
@@ -4983,7 +4985,8 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
    because that tile gets moved between the stage grid and the minimized
    badge. */
 .video-tile-bg,
-.video-tile-avatar {
+.video-tile-avatar,
+.video-tile-walk {
   position: absolute;
   top: 6px;
   right: 42px;
@@ -5001,11 +5004,14 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   cursor: pointer;
 }
 .video-tile-bg svg,
-.video-tile-avatar svg { display: block; }
+.video-tile-avatar svg,
+.video-tile-walk svg { display: block; }
 .video-tile-self.video-tile-camera .video-tile-bg.available,
-.video-tile-self.video-tile-camera .video-tile-avatar.available { display: flex; }
+.video-tile-self.video-tile-camera .video-tile-avatar.available,
+.video-tile-self.video-tile-camera .video-tile-walk.available { display: flex; }
 .video-tile-bg.is-on,
-.video-tile-avatar.is-on { background: var(--accent); }
+.video-tile-avatar.is-on,
+.video-tile-walk.is-on { background: var(--accent); }
 /* With no flip button to sit beside — a laptop with one camera — take its slot
    rather than leaving a gap. */
 .video-tile-self.video-tile-camera .video-tile-flip:not(.available) ~ .video-tile-bg { right: 6px; }
@@ -5017,6 +5023,11 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
 .video-tile-flip:not(.available) ~ .video-tile-avatar,
 .video-tile-bg:not(.available) ~ .video-tile-avatar { right: 42px; }
 .video-tile-flip:not(.available) ~ .video-tile-bg:not(.available) ~ .video-tile-avatar { right: 6px; }
+/* Fourth, in the same way. The badge has none: a drag there moves the badge. */
+.video-tile-walk { right: 114px; }
+.video-tile-flip:not(.available) ~ .video-tile-walk,
+.video-tile-bg:not(.available) ~ .video-tile-walk { right: 78px; }
+.video-tile-flip:not(.available) ~ .video-tile-bg:not(.available) ~ .video-tile-walk { right: 42px; }
 #video-stage-self .video-tile-avatar { width: 26px; height: 26px; top: 4px; right: 64px; }
 #video-stage-self .video-tile-flip:not(.available) ~ .video-tile-avatar,
 #video-stage-self .video-tile-bg:not(.available) ~ .video-tile-avatar { right: 34px; }

@@ -10,7 +10,7 @@ import * as THREE from '../assets/three/three.min.js';
 import { clamp, mix, smooth, gradient, outside, headField, bodyField, HEAD_MID } from './shape.js';
 import { growHair, hairGeometry, hairline, createSwing } from './hair.js';
 import { createFace, FACE_R, FACE_BOX } from './toon-face.js';
-import { takeStage, dropStage, live, frameHead, handsFrom, paint, KEY_DIR } from './stage.js';
+import { takeStage, dropStage, live, frameHead, handsFrom, walkRound, paint, seenKey, KEY_DIR } from './stage.js';
 import { createHands, loadHand } from './hands.js';
 import { dressBody, collarParts, clothAt } from './wear.js';
 import { props } from './props.js';
@@ -184,7 +184,7 @@ export function createToonHead(r, opts) {
   const root = new THREE.Group();
   const uni = {
     uTurn: { value: new THREE.Matrix4() }, uSwing: { value: new THREE.Vector3() }, uTime: { value: 0 }, uJaw: { value: new THREE.Vector4() }, uPuff: { value: new THREE.Vector2() },
-    uPixel: { value: new THREE.Vector2() }, uKey: { value: KEY_DIR.clone().normalize() }, uRamp: { value: new THREE.Vector4(...look.ramp) }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uDot: { value: 5 }, uExpose: { value: 1 }, uOrigin: { value: new THREE.Vector2() }, uLine: { value: 1 }, uShift: { value: new THREE.Vector3() },
+    uPixel: { value: new THREE.Vector2() }, uKey: { value: seenKey }, uRamp: { value: new THREE.Vector4(...look.ramp) }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uDot: { value: 5 }, uExpose: { value: 1 }, uOrigin: { value: new THREE.Vector2() }, uLine: { value: 1 }, uShift: { value: new THREE.Vector3() },
   };
 
   // --- Colours, and each one in shadow ---
@@ -427,6 +427,7 @@ export function createToonHead(r, opts) {
           }).catch((err) => console.warn('[Avatar] 3D hands unavailable:', err && err.message ? err.message : err));
         }
       }
+      if (st.around) walkRound(mine, st.around);
       paint(mine, ctx, w, h, { root, others, scale, shadows: false, light: null });
       return true;
     },

@@ -2,7 +2,7 @@
 // it, its eyes and its ink. The picture itself is drawn over on the sender's device
 // (photo-style.js). docs/avatar-lookalike.md
 import * as THREE from '../assets/three/three.min.js';
-import { KEY_DIR } from './stage.js';
+import { seenKey } from './stage.js';
 import { smooth } from './shape.js';
 
 // flat: a drawing, lit by nothing but its own rule (see FLAT); ink: the width of its
@@ -45,7 +45,6 @@ const FLAT = {
 // The materials of a drawing, for whatever the head is made of. size: { value: how many
 // of its canvas's pixels one printed dot takes }, set at every draw.
 export function drawnStuff(look, size) {
-  const key = KEY_DIR.clone().normalize();
   // o: MeshBasicMaterial's own, shade: 0-1, how much of the style's shadows it takes, hair: it
   // swings, scalp: { hair: a colour, cap: 0-1 }: that much of it above the hairline (vxOver)
   function stuff({ shade = 1, rig = false, hair = false, shine = 0, scalp = null, ...o }) {
@@ -54,7 +53,7 @@ export function drawnStuff(look, size) {
     if (scalp) mat.defines = { ...mat.defines, VX_SCALP: 1 };
     mat.userData.kind = 'flat-' + look.flat;
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, { vxKeyDir: { value: key }, vxDot: size, vxShade: { value: shade }, vxShine: { value: shine } }, scalp && { vxHairC: { value: scalp.hair }, vxCap: { value: scalp.cap } });
+      Object.assign(sh.uniforms, { vxKeyDir: { value: seenKey }, vxDot: size, vxShade: { value: shade }, vxShine: { value: shine } }, scalp && { vxHairC: { value: scalp.hair }, vxCap: { value: scalp.cap } });
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vVxN;' + SCALP).replace('#include <begin_vertex>', `#include <begin_vertex>
         ${TURNED} vVxN = normalMatrix * vxNn;
         #ifdef VX_SCALP

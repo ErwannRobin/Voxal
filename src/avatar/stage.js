@@ -7,11 +7,14 @@ import * as THREE from '../assets/three/three.min.js';
 
 export const EXPOSURE = 0.92;
 export const KEY_DIR = new THREE.Vector3(-0.6, 0.75, 1.0);   // toward the main light
+// The same as the camera sees it, for the drawn heads' own shaders: the light stays
+// in the room when the camera walks round the head.
+export const seenKey = KEY_DIR.clone().normalize();
 
 const SLOW_MS = 110;
 
 let stage = null, heads = 0;
-const v = new THREE.Vector3(), w3 = new THREE.Vector3(), c = new THREE.Color();
+const v = new THREE.Vector3(), w3 = new THREE.Vector3(), c = new THREE.Color(), quat = new THREE.Quaternion();
 
 function createStage() {
   const canvas = document.createElement('canvas');
@@ -79,6 +82,7 @@ export function frameHead(s, root, st, w, h, { neck, origin, turn }) {
   let scale = Math.min(1.3, Math.max(0.7, 50 / dist)) * 0.98;
   if (st.over) scale = st.over.scale;
   root.scale.setScalar(scale);
+  seenKey.copy(KEY_DIR).normalize();
   if (st.over) {
     const [fw, fh, x, y, vw, vh] = st.over.view;
     v.set(...origin).sub(w3.set(...neck)).applyQuaternion(turn).add(w3).multiplyScalar(scale);
@@ -110,6 +114,22 @@ export function frameHead(s, root, st, w, h, { neck, origin, turn }) {
 // head having turned on its neck, in the picture's space.
 export function handsFrom(root, scale, { neck, anchor, turn }) {
   return v.set(...anchor).sub(w3.set(...neck)).applyQuaternion(turn).add(w3).multiplyScalar(scale).add(root.position);
+}
+
+// Walks the camera round the middle of the head, which stays where it was in the
+// picture. around: { yaw, pitch (radians, as VideoScenes.viewMatrix: a positive yaw
+// shows the head's side that is on the left of the picture, a positive pitch looks up
+// at it), zoom: how far away, 1 = where frameHead() put it }.
+// After hands are placed: those are where the front camera sees them.
+const PIVOT = 1.0, eul = new THREE.Euler();     // frameHead()'s distance
+export function walkRound({ camera }, around) {
+  w3.set(0, 0, -PIVOT).applyQuaternion(camera.quaternion).add(camera.position);
+  camera.quaternion.multiply(quat.setFromEuler(eul.set(around.pitch, around.yaw, 0, 'YXZ')));
+  camera.position.set(0, 0, PIVOT * (around.zoom || 1)).applyQuaternion(camera.quaternion).add(w3);
+  // Near the crown, seen from above, the usual one cuts into the hair.
+  if (around.zoom < 1 && camera.near > 0.05) { camera.near = 0.05; camera.updateProjectionMatrix(); }
+  camera.updateMatrixWorld();
+  seenKey.applyQuaternion(quat.copy(camera.quaternion).invert());
 }
 
 // Draws what is given and copies it to the head's own canvas. light: { exposure,

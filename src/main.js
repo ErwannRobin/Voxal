@@ -2589,13 +2589,13 @@ function isMicDeniedError(err) {
 
 var _copyToastTimer = null;
 
-function showCopyToast(message) {
+function showCopyToast(message, ms) {
   var toast = $('copy-toast');
   if (!toast) return;
   toast.textContent = message || tr('ui.copied', 'Copied!');
   toast.classList.add('visible');
   clearTimeout(_copyToastTimer);
-  _copyToastTimer = setTimeout(function() { toast.classList.remove('visible'); }, 1500);
+  _copyToastTimer = setTimeout(function() { toast.classList.remove('visible'); }, ms || 1500);
 }
 
 function copyTextToClipboard(text, toastMessage) {
@@ -13151,8 +13151,25 @@ function _buildVideoTile(tile) {
     av.addEventListener('pointerdown', function(e) { e.stopPropagation(); });
     el.appendChild(av);
 
+    // Look at your own avatar from the side: while this is on, the drag is yours alone.
+    var walk = document.createElement('button');
+    walk.type = 'button';
+    walk.className = 'video-tile-walk';
+    walk.setAttribute('aria-pressed', 'false');
+    walk.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M6.5 13C4 13.7 2.500 14.800 2.500 16c0 2.200 4.200 4 9.500 4s9.500-1.800 9.500-4c0-1.200-1.500-2.300-4-3"/><polyline points="9.500 17.500 12 20 9.500 22.500"/></svg>';
+    walk.addEventListener('click', function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelfWalk(el, !_selfWalk, true);
+    });
+    walk.addEventListener('pointerdown', function(e) { e.stopPropagation(); });
+    el.appendChild(walk);
+
     // Dragging your own picture turns the scene behind you (computers).
     wireBackgroundOrbit(el);
+    wireSelfWalk(el);
+  } else if (tile.kind === 'camera') {
+    wireAvatarWalk(el, tile.peerId);
   }
 
   var bar = document.createElement('div');
@@ -13232,7 +13249,10 @@ function _syncVideoTile(el, tile) {
       av.title = avatarModeEnabled() ? tr('js.avatar_on', 'Avatar: on') : tr('js.use_an_avatar', 'Use an avatar');
       av.setAttribute('aria-label', av.title);
     }
+    syncSelfWalk(el);
   }
+
+  if (!tile.self && tile.kind === 'camera') syncAvatarWalk(el, tile.peerId);
 
   var hasStream = !!tile.stream;
   if (vid) vid.classList.toggle('hidden', !hasStream);
@@ -15677,6 +15697,11 @@ function onBackgroundOrbit(v) {
   }
 }
 
+function selfTileMirrored(el) {
+  var v = el.querySelector('video');
+  try { return new DOMMatrixReadOnly(getComputedStyle(v).transform).a < 0; } catch (e) { return false; }
+}
+
 function wireBackgroundOrbit(el) {
   if (!keyedApi('attachOrbit')) return;
   if (_backgroundOrbit) {
@@ -15689,13 +15714,10 @@ function wireBackgroundOrbit(el) {
   }
   _backgroundOrbitEl = el;
   _backgroundOrbit = VideoEffects.attachOrbit(el, {
-    enabled: function() { return backgroundOrbitWanted() && !el.closest('#video-stage-self'); },
+    enabled: function() { return !_selfWalk && backgroundOrbitWanted() && !el.closest('#video-stage-self'); },
     // The self-view is shown mirrored; the published frame is not. A drag must
     // follow the hand on what is on screen.
-    mirrored: function() {
-      var v = el.querySelector('video');
-      try { return new DOMMatrixReadOnly(getComputedStyle(v).transform).a < 0; } catch (e) { return false; }
-    },
+    mirrored: function() { return selfTileMirrored(el); },
     // A finger turns it on a phone (a tap still toggles the room's chrome: a
     // drag's click is swallowed).
     touch: IS_MOBILE_DEVICE,
@@ -15725,7 +15747,7 @@ function syncBackgroundOrbit() {
   // something.
   if (_backgroundOrbitEl) {
     _backgroundOrbitEl.classList.toggle('orbit-touch',
-      IS_MOBILE_DEVICE && wanted && !_backgroundOrbitEl.closest('#video-stage-self'));
+      IS_MOBILE_DEVICE && (wanted || _selfWalk) && !_backgroundOrbitEl.closest('#video-stage-self'));
   }
   if (wanted) return;
   // No scene, or no camera: hand the picture back, straight.
@@ -18584,6 +18606,7 @@ function startAvatarSend(rawStream) {
   }));
   if (!session.stream) { session.stop(); return null; }
   _avatarSend = session;
+  if (session.renderer && session.renderer.onHead) session.renderer.onHead(scheduleStageRelayout);
   session.ready.catch(function(e) { avatarTrackingFailed(session, e); });
   var out = session.stream;
   // stopStreamTracks() releases the real camera through this, as it does for
@@ -18714,11 +18737,102 @@ function handleAvatarFrame(peerId, f, h, b, t, a, p, s, v, i, u, c) {
   if (p) wearAvatarPhoto(renderer, peerId, i);
   renderer.setBackdrop(b);
   renderer.setTurn(v);
+  renderer.setAround(_avatarWalks.get(peerId));
+  renderer.onHead(scheduleStageRelayout);   // only a 3D head can be walked round
   renderer.push(frame);
   _avatarReceivers.set(peerId, { renderer: renderer, changedAt: performance.now(), traitsAt: p ? performance.now() : -AVATAR_TRAITS_MS });
   armAvatarStaleCheck();
   scheduleStageRelayout();
   updatePeerList();
+}
+
+// --- Walking round somebody's avatar ---------------------------------------------
+//
+// Every device draws the avatars it sees, so each viewer has a camera of their own:
+// drag a peer's tile to walk round their head and the scene behind it, wheel or
+// pinch to come nearer, double-click (two taps) to stand in front again. Nothing is
+// sent, and nobody else sees it. Your own tile keeps its drag, which turns the scene
+// for everybody (wireBackgroundOrbit), until its own button (setSelfWalk) gives the hand
+// to a walk round yourself, as private as the others.
+
+var _avatarWalks = new Map();          // peerId -> { yaw, pitch, zoom }, while not in front
+
+function avatarWalkable(el, peerId) {
+  var entry = _avatarReceivers.get(peerId);
+  if (!entry || !entry.renderer.is3d()) return false;
+  // In a strip a finger or the wheel scrolls to the next person.
+  return !el.closest('#video-stage-ribbon, .video-stage.has-focus .video-stage-grid');
+}
+
+function wireAvatarWalk(el, peerId) {
+  if (!keyedApi('attachOrbit')) return;
+  // A rebuilt tile starts in front; so must the head in it.
+  walkAvatar(peerId, null);
+  el._avatarWalk = VideoEffects.attachOrbit(el, {
+    around: true,
+    enabled: function() { return avatarWalkable(el, peerId); },
+    touch: IS_MOBILE_DEVICE,
+    onChange: function(v) { walkAvatar(peerId, v); },
+    ignore: 'button, a'
+  });
+}
+
+function walkAvatar(peerId, v) {
+  if (v) _avatarWalks.set(peerId, v); else _avatarWalks.delete(peerId);
+  var entry = _avatarReceivers.get(peerId);
+  if (entry) entry.renderer.setAround(v);
+}
+
+function syncAvatarWalk(el, peerId) {
+  var can = avatarWalkable(el, peerId);
+  el.classList.toggle('orbit-touch', IS_MOBILE_DEVICE && can);
+  // Put into a strip, where it cannot be turned back by hand.
+  if (!can && el._avatarWalk && el._avatarWalk.moved() && _avatarReceivers.has(peerId) && _avatarReceivers.get(peerId).renderer.is3d()) el._avatarWalk.reset(false);
+  var title = can && !IS_MOBILE_DEVICE ? tr('js.drag_to_look_around_this_avatar_scroll_to_come', 'Drag to look around this avatar · scroll to come closer · double-click to recentre') : '';
+  if (el.title !== title) el.title = title;
+}
+
+var _selfWalk = false;                 // the drag on your own tile walks round your avatar
+
+function selfWalkable(el) {
+  return !!(_avatarSend && _avatarSend.renderer && _avatarSend.renderer.is3d()) &&
+    !el.closest('#video-stage-self, #video-stage-ribbon, .video-stage.has-focus .video-stage-grid');
+}
+
+function wireSelfWalk(el) {
+  _selfWalk = false;
+  if (!keyedApi('attachOrbit')) return;
+  el._avatarWalk = VideoEffects.attachOrbit(el, {
+    around: true,
+    enabled: function() { return _selfWalk && selfWalkable(el); },
+    mirrored: function() { return selfTileMirrored(el); },
+    touch: IS_MOBILE_DEVICE,
+    onChange: function(v) { if (_avatarSend && _avatarSend.renderer) _avatarSend.renderer.setAround(v); },
+    ignore: 'button, a'
+  });
+}
+
+// Off is in front again: what you see is then what the others see.
+function setSelfWalk(el, on, byHand) {
+  _selfWalk = !!on && !!el._avatarWalk && selfWalkable(el);
+  if (!_selfWalk && el._avatarWalk) el._avatarWalk.reset(!!byHand);
+  if (_selfWalk && byHand) showCopyToast(tr('js.drag_to_look_around_your_avatar_only_you_see', 'Drag to look around your avatar. Only you see it.'), 4000);
+  syncBackgroundOrbit();
+  syncSelfWalk(el);
+}
+
+function syncSelfWalk(el) {
+  var can = !!el._avatarWalk && selfWalkable(el);
+  if (_selfWalk && !can) { setSelfWalk(el, false); return; }
+  // A camera started again has a new renderer, which knows of no walk.
+  if (_selfWalk) _avatarSend.renderer.setAround(el._avatarWalk.view());
+  var btn = el.querySelector('.video-tile-walk');
+  if (!btn) return;
+  btn.classList.toggle('available', can);
+  btn.classList.toggle('is-on', _selfWalk);
+  btn.setAttribute('aria-pressed', String(_selfWalk));
+  btn.title = tr('js.look_around_your_avatar', 'Look around your avatar');
+  btn.setAttribute('aria-label', btn.title);
 }
 
 // --- The photo of the avatar that looks like its sender (docs/avatar-lookalike.md).
@@ -18790,6 +18904,7 @@ function dropAvatarReceiver(peerId) {
 
 function resetAvatarReceivers() {
   Array.from(_avatarReceivers.keys()).forEach(dropAvatarReceiver);
+  _avatarWalks.clear();
   if (_avatarStaleTimer) { clearInterval(_avatarStaleTimer); _avatarStaleTimer = null; }
 }
 
