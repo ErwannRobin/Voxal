@@ -15,7 +15,10 @@
 // picture of its own, drawn a little larger than what shows (OVERSCAN), and
 // between two redraws that picture is moved to where the phone has got to: the
 // room follows at the avatar's own rate, however rare the redraws are.
-/* global VideoScenes */
+//
+// Who looks at an avatar can walk round it (`around`, face-avatar.js): the scene
+// then has a picture of its own too, seen from where that viewer stands.
+/* global VideoScenes, VideoEffects */
 
 const W = 640, H = 480;            // the avatar's own canvas size
 const PHONE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1);
@@ -25,6 +28,9 @@ const MAX_SCENES = PHONE ? 2 : 4;  // different scenes alive at once
 const MAX_VIEWS = 8;               // different scene + light pairs: a peer names them, so they are bounded
 const UNUSED_MS = 5000;            // a picture nobody drew for this long is let go
 const MOVING_MS = 66;              // instead of REDRAW_MS, while a picture is OFF or more behind its phone
+const WALKING_MS = 33;             // the same while the viewer walks round the avatar: the hand feels a delay
+const WALKING_SHARE = 3;           // ... and CPU_SHARE's part then
+const AWAY = 0.9;                  // metres from the scene's camera to the avatar it is walked round
 const OFF = 0.01;                  // radians: moving a flat picture further than this shows at its edges
 const OVERSCAN = 1.12;             // about 3 degrees of turn on every side
 const STILL_TAN = 0.49;            // half a still picture's height, as an angle's tangent (the scenes' 52 degrees)
@@ -94,19 +100,38 @@ function sweep(s, now) {
 export function moveBetween(a, b) {
   const A = VideoScenes.viewMatrix(a), B = VideoScenes.viewMatrix(b);
   const m = (i, j) => B[i * 3] * A[j * 3] + B[i * 3 + 1] * A[j * 3 + 1] + B[i * 3 + 2] * A[j * 3 + 2];
-  return { x: -m(0, 2) / m(2, 2), y: m(1, 2) / m(2, 2), roll: -Math.atan2(m(1, 0), m(0, 0)) };
+  // Beyond a quarter turn the old centre is behind: far off, on the side it left by.
+  const ahead = Math.max(0.1, m(2, 2));
+  return { x: -m(0, 2) / ahead, y: m(1, 2) / ahead, roll: -Math.atan2(m(1, 0), m(0, 0)) };
 }
 
 function behind(v) {
   if (v.at === v.turn) return 0;
-  const d = moveBetween(v.at, v.turn);
-  return Math.hypot(d.x, d.y) + Math.abs(d.roll);
+  const d = moveBetween(v.at, v.turn), zoom = (t) => (t && t.around ? t.around.zoom : 1);
+  return Math.hypot(d.x, d.y) + Math.abs(d.roll) + Math.abs(zoom(v.at) - zoom(v.turn)) * 0.2;
+}
+
+// How the scene is seen: turned by its sender's phone, and walked round by who
+// looks, as far as they like. A scene that ends somewhere (`walk` in the catalogue)
+// never passes that end, both together: to the sides it swings out to it and is in
+// front again when the viewer is behind the head, so that it never jumps, however
+// many times they go round; up and down it slows down on the way there.
+export function seenFrom(id, turn, around) {
+  if (!around) return turn;
+  const t = turn || { yaw: 0, pitch: 0, roll: 0 }, most = VideoEffects.WALK_LIMIT;
+  const scene = VideoScenes.byId(id), ends = (scene && scene.walk) || {}, rad = (deg) => deg * Math.PI / 180;
+  const both = (a, b, lo, hi) => Math.min(Math.max(hi, a), Math.max(Math.min(lo, a), a + b));
+  const side = ends.side && rad(ends.side), yaw = side ? both(t.yaw, side * Math.sin(around.yaw), -side, side) : t.yaw + around.yaw;
+  const end = around.pitch < 0 ? ends.above : ends.below, slow = end && rad(end);
+  const pitch = both(t.pitch, slow ? slow * Math.tanh(around.pitch / slow) : around.pitch, -(ends.above ? rad(ends.above) : most.down), ends.below ? rad(ends.below) : most.up);
+  return { yaw, pitch, roll: t.roll, around: { yaw: yaw - t.yaw, pitch: pitch - t.pitch, zoom: around.zoom || 1, far: AWAY } };
 }
 
 // One redraw at most: of the view that has waited longest, one that is behind
 // its phone counting for more (twice as much a degree).
 function redraw(s, now) {
-  if (now - s.last < Math.max(MOVING_MS, s.cost * CPU_SHARE)) return;
+  const walked = [...s.views.values()].some((v) => v.turn && v.turn.around && now - v.used < 100 && behind(v) > 0.001);
+  if (now - s.last < (walked ? Math.max(WALKING_MS, s.cost * WALKING_SHARE) : Math.max(MOVING_MS, s.cost * CPU_SHARE))) return;
   sweep(s, now);
   let next = null, most = -1, moving = false;
   s.views.forEach((v) => {
@@ -114,7 +139,7 @@ function redraw(s, now) {
     // Nobody looks at it now: an avatar that turns, or no longer does, left it.
     if (!sc || !sc.r || now - v.used > 1000) return;
     const off = behind(v), need = (now - v.drawn) * (1 + off * 60);
-    if (off > OFF) moving = true;
+    if (off > OFF || (walked && off > 0)) moving = true;
     if (need > most) { most = need; next = v; }
   });
   if (!next || (!moving && now - s.last < REDRAW_MS)) return;
@@ -166,18 +191,20 @@ function cover(ctx, img, iw, ih, w, h, { flip, zoom = 1, move, tan, soft } = {})
   ctx.restore();
 }
 
-// -> { draw(ctx, w, h, spec, turn) -> 'scene' | 'still' | false, dispose() }
+// -> { draw(ctx, w, h, spec, turn, around) -> 'scene' | 'still' | false, dispose() }
 // spec: { id: a built-in scene's, light: { exposure, tint } or null, key }
 // turn: { yaw, pitch, roll } of the sender's phone (radians), or null for a
 // camera that stands still. A new object whenever it changes.
+// around: { yaw, pitch, zoom }, where the viewer walked to, or null: in front. Same.
 export function createBackdrop() {
   users++;
   const own = '#' + (++born);      // the view of this avatar alone, while it turns
-  let disposed = false, last = null;
+  let disposed = false, last = null, was = {};
   return {
-    draw(ctx, w, h, spec, turn) {
-      turn = turn || null;
+    draw(ctx, w, h, spec, turn, around) {
       if (disposed) return false;
+      if (was.id !== spec.id || was.turn !== turn || was.around !== around) was = { id: spec.id, turn, around, seen: seenFrom(spec.id, turn || null, around || null) };
+      turn = was.seen;
       if (!stage) stage = createStage();
       const s = stage, now = performance.now();
       if (s.usable) {

@@ -55,7 +55,10 @@ move one at a time.
 3. `scene.update(k, state, t, look)`.
 4. Camera: the scene's base orientation × the phone/mouse turn, jittered by the
    resolve's sub-pixel offset (`setViewOffset`), vertical FOV widened for an
-   upright picture (`fovFor()`: the old FOCAL rule).
+   upright picture (`fovFor()`: the old FOCAL rule). With `view.around`
+   (`{ yaw, pitch, zoom, far }`, the part of the turn that is a walk) the camera
+   also moves, on a circle about a point `far` metres ahead: a viewer walking
+   round an avatar (`docs/avatar-camera.md`).
 5. Render into a half-float target with a depth texture.
 6. `restoreState()`, then the scene's **post passes**, if it has any (below).
 7. The **output pass** (raw GL) into the pipeline's

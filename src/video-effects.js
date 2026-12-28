@@ -9213,6 +9213,12 @@ var VideoEffects = (function () {
   // draws the scene themselves, and what you set must be what they see. Past the
   // knee it rolls off instead of stopping dead.
   var ORBIT_LIMIT = { yaw: 28 * Math.PI / 180, pitch: 14 * Math.PI / 180 };
+  // Walking round an avatar (opts.around): nobody else sees it, so there is no end
+  // to the sides. Over the top the picture would be upside down, and from further
+  // below the body is hollow (docs/avatar-camera.md).
+  var WALK_LIMIT = { yaw: Infinity, up: 45 * Math.PI / 180, down: 80 * Math.PI / 180 };
+  var WALK_TURN = 200 * Math.PI / 180;   // a drag of the picture's whole width
+  var WALK_NEAREST = 0.5;     // of the usual distance, which is the furthest: the bust ends at the picture's edge
   var ORBIT_KNEE = 0.6;
   var ORBIT_WIND = 1.5;       // how far past the limit the hand may wind up
   var ORBIT_SPAN = 0.6;       // a drag of this share of the picture's width = the whole yaw range
@@ -9237,13 +9243,23 @@ var VideoEffects = (function () {
   //   touch       — also turn on a finger (default false: a phone has its sensor
   //                 and a finger on a tile is a scroll or a pin)
   //   keys        — arrow keys turn it while `el` has focus
+  //   around      — walk round who is in the picture instead of turning the room:
+  //                 the hand holds the head, all the way round and up and down as far
+  //                 as WALK_LIMIT; the wheel, or two fingers, come nearer. The view then has a `zoom` too: the share
+  //                 of the usual distance.
   // }
   // Returns { view(), moved(), reset(animate), destroy() }.
   function attachOrbit(el, opts) {
     opts = opts || {};
-    var raw = { yaw: 0, pitch: 0 };
+    var raw = { yaw: 0, pitch: 0, zoom: 1 };
     var shown = null;
     var drag = null;
+    var pinch = null;
+    var walk = !!opts.around;
+    var max = walk ? WALK_LIMIT : { yaw: ORBIT_LIMIT.yaw, up: ORBIT_LIMIT.pitch, down: ORBIT_LIMIT.pitch };
+    function pitchMax(v) { return v < 0 ? max.down : max.up; }
+    // The same place, as a turn of half a circle at most.
+    function wrap(a) { return Math.abs(a) <= Math.PI ? a : Math.atan2(Math.sin(a), Math.cos(a)); }
     var swallow = 0;
     var anim = 0;
     var hover = false;
@@ -9253,14 +9269,19 @@ var VideoEffects = (function () {
       try { return opts.enabled ? !!opts.enabled() : true; } catch (e) { return false; }
     }
     function publish() {
-      var v = { yaw: orbitSoften(raw.yaw, ORBIT_LIMIT.yaw), pitch: orbitSoften(raw.pitch, ORBIT_LIMIT.pitch), roll: 0 };
-      shown = (v.yaw || v.pitch) ? v : null;
+      var v = { yaw: walk ? wrap(raw.yaw) : orbitSoften(raw.yaw, max.yaw), pitch: orbitSoften(raw.pitch, pitchMax(raw.pitch)), roll: 0 };
+      if (walk) v.zoom = raw.zoom;
+      shown = (v.yaw || v.pitch || raw.zoom !== 1) ? v : null;
       if (opts.onChange) { try { opts.onChange(shown); } catch (e) { /* a listener must not break the drag */ } }
     }
     function wind(v, max) { var m = max * ORBIT_WIND; return Math.min(m, Math.max(-m, v)); }
     function setRaw(yaw, pitch) {
-      raw.yaw = wind(yaw, ORBIT_LIMIT.yaw);
-      raw.pitch = wind(pitch, ORBIT_LIMIT.pitch);
+      raw.yaw = wind(yaw, max.yaw);
+      raw.pitch = wind(pitch, pitchMax(pitch));
+      publish();
+    }
+    function setZoom(z) {
+      raw.zoom = Math.min(1, Math.max(WALK_NEAREST, z));
       publish();
     }
     function mirror() {
@@ -9270,20 +9291,30 @@ var VideoEffects = (function () {
 
     function reset(animate) {
       cancelAnim();
-      if (!raw.yaw && !raw.pitch) return;
-      if (!animate || typeof requestAnimationFrame !== 'function') { setRaw(0, 0); return; }
-      var from = { yaw: raw.yaw, pitch: raw.pitch };
+      if (!raw.yaw && !raw.pitch && raw.zoom === 1) return;
+      if (!animate || typeof requestAnimationFrame !== 'function') { raw.zoom = 1; setRaw(0, 0); return; }
+      // The short way back, however many times round.
+      var from = { yaw: walk ? wrap(raw.yaw) : raw.yaw, pitch: raw.pitch, zoom: raw.zoom };
       var t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
       (function step() {
         var now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
         var t = Math.min(1, (now - t0) / ORBIT_RECENTRE_MS);
         var k = 1 - Math.pow(1 - t, 3);
+        raw.zoom = 1 - (1 - from.zoom) * (1 - k);
         setRaw(from.yaw * (1 - k), from.pitch * (1 - k));
         anim = t < 1 ? requestAnimationFrame(step) : 0;
       })();
     }
 
+    function fingersApart() { return Math.max(1, Math.hypot(pinch.x - drag.at.x, pinch.y - drag.at.y)); }
+
     function onDown(e) {
+      if (drag && walk && !pinch && e.pointerType === 'touch' && drag.touch && e.pointerId !== drag.id) {
+        pinch = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        pinch.k = raw.zoom * fingersApart();
+        drag.active = true;      // two fingers are never a tap
+        return;
+      }
       if (drag) return;
       if (e.pointerType === 'touch' && !opts.touch) return;
       if (e.button !== undefined && e.button !== 0) return;
@@ -9293,6 +9324,7 @@ var VideoEffects = (function () {
       cancelAnim();
       drag = {
         id: e.pointerId, x: e.clientX, y: e.clientY, active: false,
+        touch: e.pointerType === 'touch', at: { x: e.clientX, y: e.clientY },
         yaw: raw.yaw, pitch: raw.pitch,
         w: Math.max(1, r.width), h: Math.max(1, r.height),
         sign: mirror() ? -1 : 1
@@ -9302,7 +9334,15 @@ var VideoEffects = (function () {
       window.addEventListener('pointercancel', onCancel);
     }
     function onMove(e) {
+      if (drag && pinch) {
+        var finger = e.pointerId === pinch.id ? pinch : e.pointerId === drag.id ? drag.at : null;
+        if (!finger) return;
+        finger.x = e.clientX; finger.y = e.clientY;
+        setZoom(pinch.k / fingersApart());
+        return;
+      }
       if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+      drag.at.x = e.clientX; drag.at.y = e.clientY;
       var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.active) {
         if (Math.abs(dx) < ORBIT_SLOP && Math.abs(dy) < ORBIT_SLOP) return;
@@ -9315,8 +9355,9 @@ var VideoEffects = (function () {
       // The room follows the hand. Positive yaw is the camera turned RIGHT (the
       // room slides left, as when a phone is turned that way), so pulling the
       // picture right is a smaller yaw.
-      setRaw(drag.yaw - drag.sign * dx * (2 * ORBIT_LIMIT.yaw) / (ORBIT_SPAN * drag.w),
-             drag.pitch + dy * (2 * ORBIT_LIMIT.pitch) / (ORBIT_SPAN * drag.h));
+      // Walking, the head's front follows the hand: pulled down, it is seen from above.
+      setRaw(drag.yaw - drag.sign * dx * (walk ? WALK_TURN : 2 * max.yaw / ORBIT_SPAN) / drag.w,
+             drag.pitch + (walk ? -1 : 1) * dy * (max.up + max.down) / (ORBIT_SPAN * drag.h));
     }
     function end() {
       window.removeEventListener('pointermove', onMove);
@@ -9324,8 +9365,12 @@ var VideoEffects = (function () {
       window.removeEventListener('pointercancel', onCancel);
       el.classList.remove('orbit-drag');
       try { if (drag) el.releasePointerCapture(drag.id); } catch (err) { /* already released */ }
+      pinch = null;
     }
+    // Another finger's, or another button's: not the end of this.
+    function foreign(e) { return !!(e && drag && e.pointerId !== undefined && e.pointerId !== drag.id && !(pinch && e.pointerId === pinch.id)); }
     function onUp(e) {
+      if (foreign(e)) return;
       var was = drag && drag.active;
       end();
       drag = null;
@@ -9341,9 +9386,10 @@ var VideoEffects = (function () {
       // the flag expires on its own.
       if (was) { swallow = setTimeout(function () { swallow = 0; }, 60); }
     }
-    function onCancel() {
+    function onCancel(e) {
+      if (foreign(e)) return;
       // A cancelled gesture hands the picture back rather than leave it half-turned.
-      if (drag && drag.active) { setRaw(drag.yaw, drag.pitch); }
+      if (drag && drag.active && !pinch) { setRaw(drag.yaw, drag.pitch); }
       end();
       drag = null;
     }
@@ -9355,11 +9401,21 @@ var VideoEffects = (function () {
       e.preventDefault();
     }
     function onDbl() { if (on()) reset(true); }
+    // A touchpad's pinch comes as a wheel too, with ctrlKey and small steps.
+    function onWheel(e) {
+      if (!on()) return;
+      e.preventDefault();
+      cancelAnim();
+      var px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      setZoom(raw.zoom * Math.exp(Math.max(-100, Math.min(100, px)) * (e.ctrlKey ? 0.01 : 0.0015)));
+    }
     function onHover(e) {
       if (drag) return;
       if (e.pointerType === 'touch' && !opts.touch) return;
       var now = on();
-      if (now !== hover) { hover = now; el.classList.toggle('orbit-ready', now); }
+      // Said again at every move: another orbit on this element may just have let go of it.
+      if (now) el.classList.add('orbit-ready'); else if (hover) el.classList.remove('orbit-ready');
+      hover = now;
     }
     function onLeave() { if (hover) { hover = false; el.classList.remove('orbit-ready'); } }
     function onKey(e) {
@@ -9383,6 +9439,7 @@ var VideoEffects = (function () {
     el.addEventListener('click', onClick, true);
     el.addEventListener('dblclick', onDbl);
     el.addEventListener('keydown', onKey);
+    if (walk) el.addEventListener('wheel', onWheel, { passive: false });
 
     return {
       view: function () { return shown; },
@@ -9398,6 +9455,7 @@ var VideoEffects = (function () {
         el.removeEventListener('click', onClick, true);
         el.removeEventListener('dblclick', onDbl);
         el.removeEventListener('keydown', onKey);
+        el.removeEventListener('wheel', onWheel);
         el.classList.remove('orbit-ready', 'orbit-drag');
       }
     };
@@ -10914,6 +10972,7 @@ var VideoEffects = (function () {
     sceneLightLabel: sceneLightLabel,
     renderSceneLight: renderSceneLight,
     ORBIT_LIMIT: ORBIT_LIMIT,
+    WALK_LIMIT: WALK_LIMIT,
     getCustomImage: getCustomImage,
     setCustomImage: setCustomImage,
     clearCustomImage: clearCustomImage,

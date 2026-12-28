@@ -551,9 +551,11 @@ class SceneRenderer {
     this.camera.position.fromArray(cam.pos || [0, 0, 0]);
     this.camera.lookAt(new THREE.Vector3().fromArray(cam.target || [0, 0, -1]));
     this.baseQuat = this.camera.quaternion.clone();
+    this.basePos = this.camera.position.clone();
     this.fov = cam.fov || 50;
     this.nearness = def.nearness || [1, 12];
     this._q = new THREE.Quaternion();
+    this._v = new THREE.Vector3();
     this.shadowDirty = true;
     this.U = {
       uTime: { value: 0 },
@@ -830,6 +832,15 @@ void main() {
     if (j) cam.setViewOffset(w, h, j[0] * L.m, -j[1], w, h);
     else cam.clearViewOffset();
     cam.updateProjectionMatrix();
+    // Walked round somebody standing `far` metres ahead (view.around): the part
+    // of the turn that is the walk also moves the camera, on a circle about them.
+    cam.position.copy(this.basePos);
+    const a = view && view.around;
+    if (a) {
+      const v = this._v.set(0, 0, -a.far).applyQuaternion(this.baseQuat);
+      cam.position.add(v);
+      cam.position.sub(v.set(0, 0, -a.far * (a.zoom || 1)).applyQuaternion(viewQuat(a, L.m, this._q)).applyQuaternion(this.baseQuat));
+    }
     cam.quaternion.copy(this.baseQuat).multiply(viewQuat(view, L.m, this._q));
     cam.updateMatrixWorld();
     if (this.shadowDirty) { r.shadowMap.needsUpdate = true; this.shadowDirty = false; }

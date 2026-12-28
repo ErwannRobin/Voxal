@@ -1130,6 +1130,12 @@ var FaceAvatar = (function () {
 
     function setTurn(v) { turnTo = parseTurn(v); }
 
+    // Where the one who looks walked to: { yaw, pitch, zoom } (VideoEffects.attachOrbit's
+    // `around`), or null: in front. Theirs alone, never sent. The cartoon has only a front.
+    var around = null, aroundDrawn = null;
+    function setAround(v) { around = v || null; }
+    function aroundNow() { return head3d && !over ? around : null; }
+
     // How far there is to go, in radians.
     function turnLeft() {
       if (!turn && !turnTo) return 0;
@@ -1169,13 +1175,20 @@ var FaceAvatar = (function () {
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false;
-      try { ok = backdrop.draw(ctx, W, H, backdropSpec, turn); } catch (e) { /* the plain one */ }
+      try { ok = backdrop.draw(ctx, W, H, backdropSpec, turn, aroundNow()); } catch (e) { /* the plain one */ }
       ctx.restore();
       return ok;
     }
 
+    // Tells whoever asked (onHead) that is3d() may say something else now.
+    var headTold = null, headTimer = 0;
+    function headChanged() {
+      if (!headTold || headTimer) return;
+      headTimer = setTimeout(function () { headTimer = 0; if (!destroyed) headTold(); }, 0);
+    }
+
     function dropHead() {
-      if (head3d) { head3d.dispose(); head3d = null; }
+      if (head3d) { head3d.dispose(); head3d = null; headChanged(); }
       _headCosts.delete(cost);
     }
 
@@ -1259,6 +1272,7 @@ var FaceAvatar = (function () {
         if (destroyed || gen !== styleGen) { head.dispose(); return false; }
         dropHead();
         head3d = head;
+        headChanged();
         pal = colors;
         return true;
       }).catch(function (e) {
@@ -1279,7 +1293,7 @@ var FaceAvatar = (function () {
       ctx.save();
       if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
       var ok = false, t0 = performance.now();
-      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, tongueUp: cur.tongueUp, hands: liveHands(), room: room, time: hairClock(), light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
+      try { ok = head3d.draw(ctx, W, H, { shapes: cur.shapes, shape: S, q: cur.q, t: cur.t, tongueSide: cur.tongueSide, tongueUp: cur.tongueUp, hands: liveHands(), room: room, around: aroundNow(), time: hairClock(), light: backdropDrawn && backdropSpec ? backdropSpec.light : null }); } catch (e) { /* the cartoon */ }
       ctx.restore();
       if (!ok) { dropHead(); return false; }
       var ms = drawMs = performance.now() - t0, before = _headCosts.get(cost);
@@ -1322,6 +1336,7 @@ var FaceAvatar = (function () {
     function liveHands() { return hands.filter(Boolean); }
 
     function moving() {
+      if (aroundDrawn !== aroundNow()) return true;
       if (hands[0] || hands[1] || (room > 0 && room < 0.99)) return true;
       for (var i = 0; i < cur.shapes.length; i++) if (Math.abs(cur.shapes[i] - target.shapes[i]) > 0.002) return true;
       if (Math.abs(cur.tongueSide - target.tongueSide) > 0.01 || Math.abs(cur.tongueUp - target.tongueUp) > 0.01) return true;
@@ -1605,6 +1620,7 @@ var FaceAvatar = (function () {
           ctx.fillRect(0, 0, W, H);
         }
       }
+      aroundDrawn = aroundNow();
       if (!draw3d()) drawCartoon();
 
       // Nobody in front of the camera: the head stays, dimmed.
@@ -2094,6 +2110,7 @@ var FaceAvatar = (function () {
       // Resolves once the style is settled: true = the 3D head is drawing.
       ready3d: function () { return ready3d; },
       is3d: function () { return !!head3d; },
+      onHead: function (fn) { headTold = fn; if (head3d) headChanged(); },
       // A newer frame replaces the target; an older or repeated one (the
       // sequence wraps at 16 bits) is dropped. Returns whether it was taken.
       push: function (frame) {
@@ -2118,6 +2135,8 @@ var FaceAvatar = (function () {
       setBackdrop: setBackdrop,
       setTurn: setTurn,
       turn: function () { return turn; },
+      setAround: setAround,
+      around: aroundNow,
       setStyle: applyStyle,
       setTraits: setTraits,
       setPhoto: setPhoto,

@@ -80,6 +80,10 @@ var VideoScenes = (function () {
   //         to look less.
   // module: (optional) the scene is a Three.js world in src/scenes/<id>.js
   //         (see docs/scene-engine.md), not a fragment shader in this file.
+  // walk:   (optional) { side, above, below }, degrees: how far the scene can be looked
+  //         at to either side, from above and from below, for one that has nothing to
+  //         show further on. Whoever walks round an avatar further than that
+  //         (seenFrom() in src/avatar/backdrop.js) turns it by less than the head.
   // bloom:  (optional) how much of the picture's own glow the resolve adds back:
   //         the lit parts of the redraw, blurred through its coarse mip levels.
   //         Absent or 0: none, and the resolve is byte-for-byte what it was.
@@ -122,28 +126,28 @@ var VideoScenes = (function () {
       thumb: 'assets/scenes/cybercafe.jpg',
       best: 'a warm, dim room, evening',
       load: 'Moderate to heavy: the busiest to draw, redrawn 15 times a second; about 480 kb/s.',
-      kbps: [480, 470], shadow: 0.45, wrap: 0.42, res: 1.0, hz: [15, 8], module: true,
+      kbps: [480, 470], shadow: 0.45, wrap: 0.42, res: 1.0, hz: [15, 8], module: true, walk: { below: 15 },
       swatch: 'linear-gradient(120deg,#2a1714 0%,#5a2a3c 50%,#1d3550 100%)' },
     { id: 'mountain', label: 'Mountain', name: 'Dolomites lake',
       blurb: 'A glassy emerald lake under limestone spires on a September morning: golden larches, a boathouse on stilts, mist on the far water.',
       thumb: 'assets/scenes/mountain.jpg',
       best: 'a bright, neutral room',
       load: 'Moderate: every tree is drawn bough by bough; about 370–460 kb/s.',
-      kbps: [370, 460], shadow: 0, wrap: 0.28, res: 0.70, hz: [10, 5], module: true,
+      kbps: [370, 460], shadow: 0, wrap: 0.28, res: 0.70, hz: [10, 5], module: true, walk: { side: 24, above: 25 },
       swatch: 'linear-gradient(180deg,#8fb4d9 0%,#e6eef5 45%,#5f7387 70%,#2f4a35 100%)' },
     { id: 'countryside', label: 'Countryside', name: 'Val d’Orcia',
       blurb: 'Golden wheat on rolling Tuscan hills on a June evening: cypresses up to a stone farmhouse, an umbrella pine, hill towns in the haze.',
       thumb: 'assets/scenes/countryside.jpg',
       best: 'a bright room, or warm evening light',
       load: 'Moderate: about 310–570 kb/s.',
-      kbps: [570, 310], shadow: 0, wrap: 0.28, res: 0.80, hz: [10, 5], module: true,
+      kbps: [570, 310], shadow: 0, wrap: 0.28, res: 0.80, hz: [10, 5], module: true, walk: { side: 27, above: 25 },
       swatch: 'linear-gradient(180deg,#9cc4e6 0%,#dceaf2 45%,#86a957 65%,#4f7a2c 100%)' },
     { id: 'penthouse', label: 'Neon rain', name: 'Neon rain',
       blurb: 'A penthouse high over a harbour city at night under a storm: rain on the glass, neon, a floor polished to a mirror.',
       thumb: 'assets/scenes/penthouse.jpg',
       best: 'a dark room at night',
       load: 'Heavy: drawn at full size with a glow, about 450–830 kb/s. Choose it on a recent computer.',
-      kbps: [830, 450], shadow: 0.40, wrap: 0.40, res: 1.0, hz: [12, 6], bloom: 0.45, module: true,
+      kbps: [830, 450], shadow: 0.40, wrap: 0.40, res: 1.0, hz: [12, 6], bloom: 0.45, module: true, walk: { side: 57 },
       swatch: 'linear-gradient(120deg,#0b1020 0%,#3a1a45 45%,#0f4a66 100%)' }
   ];
 

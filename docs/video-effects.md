@@ -1380,7 +1380,8 @@ frame**, which also makes it exactly synchronous with the person it belongs to.
 
 A computer has no motion sensor, so the same turn comes from the hand; a phone
 has both.
-`VideoEffects.attachOrbit(el, opts)` is the one implementation, used twice.
+`VideoEffects.attachOrbit(el, opts)` is the one implementation, used twice here, and
+with `around: true` to walk round a peer's avatar (`docs/avatar-camera.md`).
 
 * **On your own picture, in a call** (`wireBackgroundOrbit()` in `main.js`, from
   `_buildVideoTile()`): drag the self-view and the room follows the hand,

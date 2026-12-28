@@ -17,7 +17,7 @@ import { coarseNet } from './coarse.js';
 import { fineMaterials, lidEdges, scalpOver } from './gnm-shading.js';
 import { createHands, loadHand } from './hands.js';
 import { dress } from './traits-head.js';
-import { takeStage, dropStage, live, frameHead, handsFrom, paint, KEY_DIR } from './stage.js';
+import { takeStage, dropStage, live, frameHead, handsFrom, walkRound, paint, KEY_DIR } from './stage.js';
 import { dressGnm } from './gnm-wear.js';
 import { whole } from './recipe.js';
 import { putOn } from './haircut.js';
@@ -645,7 +645,8 @@ function build(m, mine, opts, photo, pm) {
     deform,
     // st: { shapes, shape(name), q, t (cm, camera space), tongueSide: -1 to 1, tongueUp: 0-1, hands: [{ right, a, p,
     // pts }] (see FaceAvatar), room: 0-1, how far the picture opens, light:
-    // { exposure, tint } of the scene behind, or null, time: ms (now), over: draw it where the
+    // { exposure, tint } of the scene behind, or null, around: see walkRound() in stage.js,
+    // or null, time: ms (now), over: draw it where the
     // tracker saw it in the picture instead of framing it: { tan (of half the
     // camera's vertical field of view), scale, view: [picture width, height, and
     // the x, y, width, height of the part this canvas shows] } }. False = nothing was
@@ -656,6 +657,7 @@ function build(m, mine, opts, photo, pm) {
       dot.value = Math.max(3, h / 92);
       const { scale, dist } = frameHead(mine, root, st, w, h, { neck, origin, turn: qh });
       placeHands(st, scale, dist);
+      if (st.around) walkRound(mine, st.around);
       const simple = !opts.full && (opts.light || mine.slow);
       if (outfit) outfit.simple(simple);
       paint(mine, ctx, w, h, { root, others: hands ? [hands.root] : [], scale, shadows: fine && !simple, light: st.light });

@@ -333,6 +333,50 @@ moves too, less far.
 **Not tried on a real phone**: the direction and size of the turn were checked with made-up
 sensor events and rendered pictures only.
 
+### Walking round an avatar
+
+Drag a peer's tile to walk round their 3D head and the scene behind it: all the way
+round, as many times as you like, up to 80° from above and 45° from below (over the top the
+picture would be upside down, from further below the body is hollow). The wheel (or two
+fingers) comes nearer, to half the distance; a double-click or two taps stand in front again. Each device draws
+the avatars it sees, so this camera is **each viewer's own**: nothing is sent, nobody
+else sees it, and any sender will do, an older build's too.
+
+- **Where not**: camera video, *Only your head* and the pixelated face (flat pictures), the
+  cartoon (a flat drawing), and tiles in a strip, where a drag scrolls.
+- **Your own avatar**: dragging your own tile still turns the scene for everybody. The *Look around
+  your avatar* button on it gives the drag to a walk round yourself instead (`setSelfWalk()`),
+  seen by you alone; pressed again, you are in front again. It needs a 3D avatar on the stage: the
+  small self-view badge has no button (its drag moves it), so pin yourself first.
+- **By hand**: `VideoEffects.attachOrbit()` with `around: true` (`WALK_LIMIT`), wired by
+  `wireAvatarWalk()` in `main.js`, kept per peer in `_avatarWalks`, handed to the renderer
+  with `setAround({ yaw, pitch, zoom })`.
+- **The head**: `walkRound()` in `src/avatar/stage.js` moves the camera on a circle about
+  the head, after the hands are placed (they are placed for the front camera). The light stays
+  in the room, also for the drawn styles (`seenKey`).
+- **The scene**: `seenFrom()` in `src/avatar/backdrop.js` adds the walk to the sender's phone
+  turn, and `view.around` in `src/scenes/engine.js` moves the scene's camera round a point 0.9 m
+  ahead, so near things pass before far ones. Redrawn up to 30 times a second while the hand
+  moves. A scene drawn by its old shader, or a still picture, only turns.
+- **Scenes that end somewhere** never show it: `walk: { side, above, below }` in the catalogue
+  is how far they can be looked at. To the sides such a scene swings out to its end and is
+  in front again when the viewer is behind the head (a sine: no jump, however many turns); up
+  and down it slows down on the way to its end.
+
+| Scene | All the way round | Limit | Missing |
+|---|---|---|---|
+| Island | yes | none | nothing |
+| Office | yes | none | bare walls behind (#320) |
+| Cyber café | yes | 15° from below: the camera goes under the table | bare and dark behind (#321) |
+| Neon rain | no | 57° to the side | the back of the room is black (#319) |
+| Mountain | no | 24° to the side, 25° from above | no land behind (#317) |
+| Countryside | no | 27° to the side, 25° from above | no land behind (#318) |
+
+The back of a photo's hair (*Looks like me*) is partly invented, and has not been looked at with
+a real photo.
+
+Looked at in pictures from software rendering. **Not tried** on a real graphics chip or phone.
+
 ## Only your head (`avatar-head-only`)
 
 *Only replace my head*, in the avatar picker of the call and in **Settings → Video**,
@@ -572,6 +616,9 @@ a file that does not load, up and down in four styles. `3D head: the further out
 `tests/e2e/unit-avatar-studio.spec.js`: recipes on the wire, the custom avatar here and at a
 receiver, when its recipe goes out, *Looks like me* in every style, and the studio in both
 documents (saving, cancelling, keys, starting from a face, whose camera it uses).
+
+`tests/e2e/unit-avatar-walk.spec.js`: walking round a peer's avatar with a mouse, the wheel
+and two fingers, which way head and room go, where it is off, and that nothing is sent.
 
 The `3D head` group covers the name table against the baked file, movement and
 side, the single shared context and its release, both fallbacks and the opt-in.
