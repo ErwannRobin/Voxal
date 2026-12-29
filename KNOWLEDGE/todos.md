@@ -25,6 +25,7 @@ Opt-in (the mask button on your own picture, Settings → Video → Avatar, or `
   - Measure on a real GPU and a phone (`node scripts/avatar-preview.mjs --gpu`): in software rendering a natural head costs about twice what it did. Several of them on a phone.
   - Skin, brows, lashes and eyes after the project Nobody: done. Open: look at them on a real screen and phone; lower lashes; the beard as single hairs (still a shell); lashes on a photo head; the hands' skin.
   - The studio on a real phone, and *Start from my face* with a real webcam.
+  - Single hairs (`src/avatar/strands.js`): look at them on a real GPU, and see whether a good phone can have them. Still weak: ringlets (ribbon-like), afro (rings show), a bare spot at some partings. Next for realism: softer light under the skin, then small wrinkles that move.
   - Looks: `crop` seen from behind, a headset over big hair; more clothes and accessories (add at the END of the lists in `src/avatar/recipe.js`, then `node scripts/avatar-thumbs.mjs --studio`).
 
 ## 🧪 BackgroundMattingV2 experiment (`docs/bgm-evaluation.md`)

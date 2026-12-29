@@ -679,7 +679,7 @@ function build(m, mine, opts, photo, pm) {
       placeHands(st, scale, dist);
       if (st.around) walkRound(mine, st.around);
       const simple = !opts.full && (opts.light || mine.slow);
-      if (outfit) outfit.simple(simple);
+      if (outfit) { outfit.simple(simple); outfit.size(st.over ? h * st.over.view[1] / st.over.view[5] : h, mine.camera.fov); }
       paint(mine, ctx, w, h, { root, others: hands ? [hands.root] : [], scale, shadows: fine && !simple, light: st.light });
       return true;
     },

@@ -116,7 +116,7 @@ const SKIN_SHINE = /* glsl */`
 const SCALP = /* glsl */`
     if (vVxCap > -9.0) {
     float grain = vxNoise(p * 1500.0) * vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
-    float cap = smoothstep(-4.0, 8.0, vVxCap + 1.0 * tuft + 1.6 * grain + 2.4 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
+    float cap = smoothstep(-5.0, 10.0, vVxCap + 1.4 * tuft + 2.2 * grain + 0.9 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
     float bristle = cap * clamp(vxCap * (0.92 + 0.35 * grain), 0.0, 1.0);
     diffuseColor.rgb = mix(diffuseColor.rgb, vxHairC * (0.85 + 0.35 * grain + 0.25 * tuft), bristle);
     roughnessFactor = mix(roughnessFactor, 0.85, cap);
@@ -182,6 +182,8 @@ const HAIR_LIGHT = /* glsl */`
   float vxLit = saturate(dotNLraw * 1.4 + 0.25);
   vec3 vxTint = material.diffuseContribution / (0.05 + max3(material.diffuseContribution));
   reflectedLight.directSpecular += vxLit * directLight.color * vxGloss * (0.035 * pow(vxS1, 90.0) + 0.10 * vxTint * pow(vxS2, 16.0) * (0.25 + max3(material.diffuseContribution)));
+  // With the light behind it a hair lights up, in its own colour.
+  reflectedLight.directSpecular += directLight.color * vxGloss * 0.22 * vxTint * material.diffuseContribution * vxS2 * pow(saturate(-dot(directLight.direction, geometryViewDir)), 3.0);
   // Strands scatter: the dark side of a head of hair is never as dark as a ball's.
   float vxDiff = mix(saturate(dotNLraw), saturate((dotNLraw + 0.35) / 1.35), 0.7);
   reflectedLight.directDiffuse += vxDiff * directLight.color * BRDF_Lambert(material.diffuseContribution);`;
@@ -295,21 +297,27 @@ const STRAND_DETAIL = /* glsl */`
   {
     float s = vVxLock.y, x = vVxLock.x;
     vec3 hair = texture2D(vxStrands, vec2(x * 0.16 + vVxLock.w * 7.3, s * 0.45 + vVxLock.w * 3.1)).rgb * 2.0 - 1.0;
-    float cover = 1.0 - smoothstep(0.35, 1.05, abs(x) + 0.42 * hair.g + 0.20 * hair.b) * smoothstep(0.02, 0.2, s);
-    cover *= 1.0 - smoothstep(0.62, 1.0, s + 0.30 * hair.g + 0.14 * hair.b) * 0.9;
+    // Under single hairs a lock only fills them: they are its ragged edge, and they
+    // begin the hairline alone.
+    float torn = 1.0 - 0.65 * vxUnder;
+    float cover = 1.0 - smoothstep(0.35, 1.05, abs(x) + torn * (0.42 * hair.g + 0.20 * hair.b)) * smoothstep(0.02, 0.2, s);
+    cover *= 1.0 - smoothstep(0.62, 1.0, s + torn * (0.30 * hair.g + 0.14 * hair.b)) * 0.9;
+    cover -= vxUnder * (0.30 * abs(x) + 0.7 * smoothstep(0.55, 1.0, s) + (1.0 - vVxEdge) * 0.9 * (1.0 - smoothstep(0.05, 0.30, s)));
     // Half covered at a strand's edge: smooth, with the picture's own antialiasing.
     diffuseColor.a = clamp((cover - 0.40) / max(fwidth(cover), 0.10) + 0.5, 0.0, 1.0);
     if (diffuseColor.a < 0.04) discard;
     float shade = 0.34 * hair.r + 0.42 * hair.g + 0.30 * hair.b;
     float t = smoothstep(1.0 - vxMix * 1.15, 1.25 - vxMix * 0.9, s + (vVxLock.w - 0.5) * 0.22) * step(0.01, vxMix);
-    diffuseColor.rgb = mix(vxA, vxB, t) * vVxLock.z * (1.0 + shade) * mix(0.55, 1.0, smoothstep(0.0, 0.30, s)) * mix(0.86, 1.12, vVxLock.w);
+    diffuseColor.rgb = mix(vxA, vxB, t);
+    // Fair hair passes light on: deep down it is lighter and warmer than dark hair is.
+    diffuseColor.rgb *= pow(vec3(vVxLock.z), 1.0 - 0.55 * sqrt(min(diffuseColor.rgb, 1.0))) * (1.0 + shade) * mix(0.55, 1.0, smoothstep(0.0, 0.30, s)) * mix(0.86, 1.12, vVxLock.w) * mix(1.0, 0.7, vxUnder);
     #ifdef USE_COLOR
     diffuseColor.rgb *= vColor.rgb;
     #endif
     if (!gl_FrontFacing) diffuseColor.rgb *= 0.72;
     vxTangent = normalize(vVxT);
     vxShift = 0.10 * hair.g + 0.16 * (vVxLock.w - 0.5);
-    vxGloss = vxShine * (0.75 + 0.7 * smoothstep(-0.4, 0.6, shade));
+    vxGloss = vxShine * (0.75 + 0.7 * smoothstep(-0.4, 0.6, shade)) * (1.0 - 0.6 * vxUnder);
   }`;
 
 function strandPicture() {
@@ -369,32 +377,44 @@ export function rigged(material, uniforms, kind) {
   return material;
 }
 
-// o: { a, b: colours at the root and the tip, mix: how much of the tip's, gloss, tinted:
-// the locks have colours of their own on top }
-export function strandMaterial(uniforms, o) {
-  const material = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.62, side: THREE.DoubleSide, vertexColors: !!o.tinted });
-  Object.assign(material, { alphaToCoverage: true, premultipliedAlpha: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
-  const mine = Object.assign({ vxA: { value: o.a }, vxB: { value: o.b }, vxMix: { value: o.mix }, vxShine: { value: o.gloss }, vxShade: { value: SHADE.hair }, vxStrands: { value: strandPicture() } }, uniforms);
-  material.addEventListener('dispose', () => mine.vxStrands.value.dispose());
+// What hair is lit like, whatever it is drawn as. shape: { pars: the fragment shader's
+// declarations, detail: its colour, tangent (vxTangent), shift and gloss, vertex: edits }
+export function hairMaterial(name, uniforms, { pars, detail, vertex }, more) {
+  const material = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.62, side: THREE.DoubleSide, ...more });
+  Object.assign(material, { premultipliedAlpha: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
   material.onBeforeCompile = (shader) => {
     const light = edit(THREE.ShaderChunk.lights_physical_pars_fragment, [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
     const frag = light && lights && edit(shader.fragmentShader, [
-      ['#include <lights_physical_pars_fragment>', SHADOW + 'varying vec4 vVxLock; varying vec3 vVxT; uniform vec3 vxA, vxB; uniform float vxMix, vxShine; uniform sampler2D vxStrands;\nvec3 vxTangent; float vxShift, vxGloss;\n' + light],
-      ['#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + STRAND_DETAIL],
+      ['#include <lights_physical_pars_fragment>', SHADOW + pars + 'vec3 vxTangent; float vxShift, vxGloss;\n' + light],
+      ['#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + detail],
       ['#include <lights_fragment_begin>', lights],
     ]);
-    const vert = edit(shader.vertexShader, [
-      ['#include <common>', '#define VX_HAIR 1\n#include <common>\n' + RIG_PARS + 'attribute vec3 aTangent; varying vec4 vVxLock; varying vec3 vVxT;\n'],
-      ['#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RIG_NORMAL + 'vVxT = normalMatrix * mat3(vxTurn) * aTangent; vVxLock = aLock;\n'],
-      ['#include <begin_vertex>', '#include <begin_vertex>\n' + RIG_POINT],
-    ]);
-    Object.assign(shader.uniforms, mine);
+    const vert = edit(shader.vertexShader, vertex);
+    Object.assign(shader.uniforms, { vxShade: { value: SHADE.hair } }, uniforms);
     if (!vert) return;
     shader.vertexShader = vert;
     if (frag) shader.fragmentShader = frag; else console.warn('[Avatar] this Three.js cannot take the hair');
   };
-  material.customProgramCacheKey = () => 'vx-strand';
+  material.customProgramCacheKey = () => 'vx-hair-' + name;
+  return material;
+}
+
+// o: { a, b: colours at the root and the tip, mix: how much of the tip's, gloss, tinted:
+// the locks have colours of their own on top }. userData.under: 1 while single hairs
+// (strands.js) lie over it
+export function strandMaterial(uniforms, o) {
+  const mine = Object.assign({ vxA: { value: o.a }, vxB: { value: o.b }, vxMix: { value: o.mix }, vxShine: { value: o.gloss }, vxStrands: { value: strandPicture() }, vxUnder: { value: 0 } }, uniforms);
+  const material = hairMaterial('lock', mine, {
+    pars: 'varying vec4 vVxLock; varying vec3 vVxT; varying float vVxEdge; uniform vec3 vxA, vxB; uniform float vxMix, vxShine, vxUnder; uniform sampler2D vxStrands;\n', detail: STRAND_DETAIL,
+    vertex: [
+      ['#include <common>', '#define VX_HAIR 1\n#include <common>\n' + RIG_PARS + 'attribute vec3 aTangent; attribute float aEdge; varying vec4 vVxLock; varying vec3 vVxT; varying float vVxEdge;\n'],
+      ['#include <beginnormal_vertex>', '#include <beginnormal_vertex>' + RIG_NORMAL + 'vVxT = normalMatrix * mat3(vxTurn) * aTangent; vVxLock = aLock; vVxEdge = aEdge;\n'],
+      ['#include <begin_vertex>', '#include <begin_vertex>\n' + RIG_POINT],
+    ],
+  }, { alphaToCoverage: true, vertexColors: !!o.tinted });
+  material.addEventListener('dispose', () => mine.vxStrands.value.dispose());
+  material.userData.under = mine.vxUnder;
   return material;
 }
 

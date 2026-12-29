@@ -57,7 +57,7 @@ const dirOf = (az, el) => [Math.sin(az * DEG) * Math.cos(el * DEG), Math.sin(el 
 //   locks, shape(locks, skull, gradient): a last
 //   change to them, grow(tools): grows them instead of a style, line(az): another
 //   hairline (both photo-locks.js) }
-// → { locks: [{ c: points, w, h: half width and thickness at each, tint: a colour at each or null, tone, rand, sway }], ties, cap: 0-1 }
+// → { locks: [{ c: points, w, h: half width and thickness at each, tint: a colour at each or null, tone, rand, sway, edge: less than 1 near the hairline, dense: how many single hairs it has, 1 = as most }], ties, cap: 0-1 }
 export function growHair(where, o) {
   const rand = rng((o.seed || 1) * 7919 + 13), r2 = () => rand() * 2 - 1;
   const { skull, mid } = where, L = clamp(o.length), V = clamp(o.volume), C = clamp(o.curl);
@@ -122,6 +122,12 @@ export function growHair(where, o) {
   function lock(root, f) {
     const raw = f.path || grow(root, f);
     if (raw.length < 3) return;
+    // Thin hair does not turn a corner: eased, and kept outside what it lies on.
+    if (K && !f.path) for (let k = 0; k < 10; k++) {
+      let last = raw[0];
+      for (let i = 1; i < raw.length - 1; i++) { const p = raw[i]; raw[i] = lerp(p, lerp(last, raw[i + 1], 0.5), 0.6); last = p; }
+      if (k % 3 === 0) for (let i = 1; i < raw.length; i++) { const D = solid(...raw[i]); if (D < 0.0015) raw[i] = add(raw[i], gradient(solid, ...raw[i]), 0.0015 - D); }
+    }
     // A curl drawn with too few points is a zigzag: six a turn at least on a thin
     // lock, and no more turns than that allows.
     let segs = f.segs || (K ? 12 : 11), rate = 1;
@@ -129,7 +135,7 @@ export function growHair(where, o) {
     if (K && often) {
       let far = 0;
       for (let i = 1; i < raw.length; i++) far += len(sub(raw[i], raw[i - 1]));
-      segs = Math.max(segs, Math.min(36, Math.ceil(far * often * 6)));
+      segs = Math.max(segs, Math.min(44, Math.ceil(far * often * 6)));
       rate = Math.min(1, segs / (far * often * 6 || 1));
     }
     const c = even(raw, segs), w = [], h = [], phase = f.phase === undefined ? rand() * 6.28 : f.phase;
@@ -153,7 +159,7 @@ export function growHair(where, o) {
         if (coil) { const a = phase + s * f.coilRate * rate * 6.28; c[i] = add(add(c[i], side, Math.cos(a) * coil * grown), out, (1 + Math.sin(a)) * coil * grown); }
       }
     }
-    locks.push({ c, w, h, tint: f.tint ? c.map(f.tint) : null, tone: (f.tone || 1) * (1 + 0.07 * r2()), rand: rand(), sway: f.sway === undefined ? 1 : f.sway, flat: f.flat || 0, tie: f.tie || null });
+    locks.push({ c, w, h, tint: f.tint ? c.map(f.tint) : null, tone: (f.tone || 1) * (1 + 0.07 * r2()), rand: rand(), sway: f.sway === undefined ? 1 : f.sway, flat: f.flat || 0, tie: f.tie || null, edge, dense: f.dense || 1 });
   }
 
   // Roots spread evenly over a part of the scalp. inside(az, el) → 0-1: how likely.
@@ -205,10 +211,12 @@ export function growHair(where, o) {
   function hang(f) {
     const part = parted(f.part || 0), end = f.end;
     spread((f.n || 92) * 1.35, (az, el) => f.where ? f.where(az, el) : 1, (r) => {
-      const a = Math.abs(r.az), front = a < 58, side = Math.sign(r.p[0] - (f.part || 0)) || 1;
+      const a = Math.abs(r.az), front = a < 58, from = Math.sign(r.p[0] - (f.part || 0)) || 1;
       // Beside the face, never over it.
       const open = f.open === undefined ? 0.066 : f.open;
       const flow = (p, n, s) => {
+        // One that began at the parting goes on where it went, or it turns back over the forehead.
+        const side = K && s > 0.012 && Math.abs(r.p[0]) < 0.03 ? Math.sign(p[0] - (f.part || 0)) || 1 : from;
         let v = lerp(unit(part(p)), DOWN, smooth(0.35, -0.02, (p[1] - 0.30 - U * 0.5) / 0.1));
         if (p[2] > 0.02 && p[1] < 0.345 + U) v = add(v, [side * smooth(open + 0.006, open - 0.02, Math.abs(p[0])) * 2.2, 0, -0.35]);
         // Thin locks follow the hairline round the forehead: one that crosses it is seen
@@ -219,7 +227,7 @@ export function growHair(where, o) {
       const layer = 0.0005 + 0.006 * V * smooth(0, 80, r.el);
       r.layer = layer;
       return Object.assign({ len: 0.55, until: (p) => p[1] < end + (f.ragged || 0.012) * r2() * 0.8 + (front ? f.frontUp || 0 : 0), flow, rise: 0.25, lift: [0.002, 0.005 + 0.011 * V], over: 0.05, cling: 0.35,
-        w: 0.0125, h: 0.0046, root: 0.95, segs: K ? 16 : 15 }, f.lock, typeof f.each === 'function' ? f.each(r) : null);
+        w: 0.0125, h: 0.0046, root: 0.95, segs: K ? 26 : 15 }, f.lock, typeof f.each === 'function' ? f.each(r) : null);
     });
   }
 
@@ -230,7 +238,7 @@ export function growHair(where, o) {
       r.layer = 0.004;
       const drift = f.sweep || 0;
       return { len: 0.16, until: (p) => p[1] < end + 0.004 * r2() * (f.ragged || 1) + Math.abs(p[0]) * (f.arch || 0), flow: (p) => [r.p[0] * 3.2 + drift, -1, 0.5], rise: 0.3, lift: [0.003, 0.006 + 0.005 * V], cling: 0.5,
-        w: f.w || 0.0095, h: 0.0038, root: 0.7, tip: f.tip || 0, sway: 0.45, wave: f.wave, phase: r.az * 0.06 };
+        w: f.w || 0.0095, h: 0.0038, root: 0.7, tip: f.tip || 0, sway: 0.45, wave: f.wave, phase: r.az * 0.06, dense: 2.6 };
     });
   }
 
@@ -238,7 +246,7 @@ export function growHair(where, o) {
   function frame(f = {}) {
     for (const side of [-1, 1]) row(f.n || 2, side * 56, side * 66, 34, (r) => {
       r.layer = 0.005;
-      return { len: 0.4, until: (p) => p[1] < (f.end || 0.215) + 0.008 * r2(), flow: (p) => [side * smooth(0.082, 0.064, Math.abs(p[0])) * 1.2, -1, 0.35 * smooth(0.03, 0.06, 0.075 - p[2])], rise: 0.3, lift: [0.004, 0.008], w: f.w || 0.0085, h: 0.004, wave: f.wave, phase: side };
+      return { len: 0.4, until: (p) => p[1] < (f.end || 0.215) + 0.008 * r2(), flow: (p) => [side * smooth(0.082, 0.064, Math.abs(p[0])) * 1.2, -1, 0.35 * smooth(0.03, 0.06, 0.075 - p[2])], rise: 0.3, lift: [0.004, 0.008], w: f.w || 0.0085, h: 0.004, wave: f.wave, phase: side, dense: 1.6 };
     });
   }
 
@@ -447,7 +455,7 @@ export function growHair(where, o) {
     },
     wavy() {
       const A = mix(0.0045, 0.0095, C);
-      hang({ part: 0.026, end: mix(0.17, 0.05, L), n: 92, ragged: 0.03, lock: { w: 0.0135, h: 0.0062, wave: [A, 14], lift: [0.003, 0.010 + 0.015 * V], segs: 20 }, each: (r) => ({ phase: r.az * 0.045 + rand() * 0.8 }) });
+      hang({ part: 0.026, end: mix(0.17, 0.05, L), n: 92, ragged: 0.03, lock: { w: 0.0135, h: 0.0062, wave: [A, 14], lift: [0.003, 0.010 + 0.015 * V], segs: K ? 26 : 20 }, each: (r) => ({ phase: r.az * 0.045 + rand() * 0.8 }) });
     },
     ringlets() {
       hang({ part: 0.014, end: mix(0.19, 0.07, L), n: 98, ragged: 0.035, lock: { w: 0.0075, h: 0.0062, root: 0.8, tip: 0.6, coil: mix(0.006, 0.0105, C), coilRate: 26, lift: [0.004, 0.012 + 0.022 * V], segs: K ? 30 : 30 } });
@@ -535,18 +543,35 @@ export function growHair(where, o) {
   return { locks, ties, cap, cover };
 }
 
+// How much light gets to a place in the hair (0-1), by how deep it lies: the outermost
+// lock in every direction from the middle of the head, and how far under it one is.
+export function lightIn(locks, mid) {
+  const U = 36, V = 20, far = new Float32Array(U * V);
+  const cell = (p) => { const v = sub(p, mid), l = len(v) || 1e-6; return [(Math.atan2(v[0], v[2]) / (2 * Math.PI) + 0.5) * U, (Math.asin(v[1] / l) / Math.PI + 0.5) * V, l]; };
+  for (const l of locks) for (const p of l.c) {
+    const [u, v, r] = cell(p), i = Math.floor(u) % U, j = Math.min(V - 1, Math.floor(v));
+    far[j * U + i] = Math.max(far[j * U + i], r);
+  }
+  const at = (i, j) => far[Math.max(0, Math.min(V - 1, j)) * U + (i % U + U) % U];
+  return (p) => {
+    const [u, v, r] = cell(p), i = Math.floor(u - 0.5), j = Math.floor(v - 0.5), a = u - 0.5 - i, b = v - 0.5 - j;
+    return mix(1, 0.28, smooth(0.001, 0.020, mix(mix(at(i, j), at(i + 1, j), a), mix(at(i, j + 1), at(i + 1, j + 1), a), b) - r));
+  };
+}
+
 // Locks → one geometry. `ring`: how many points round a lock; 0: a curved
-// ribbon, for the thin ones. `few`: every how manieth lock is in a second,
+// ribbon, for the thin ones. `mid`: the middle of the head: darker deep in the hair. `few`: every how manieth lock is in a second,
 // shorter list at the end of the index (userData: { all, few }: their lengths). Attributes, all at rest:
 //   position, normal, tangent (along the lock, away from the root),
 //   lock: across (-1 to 1), along (0-1), tone, random
 //   free: how far it swings, how much it follows the head
+//   edge: a ribbon's, less than 1 near the hairline
 //   color: only if the locks have a tint
 export function hairGeometry(locks, o) {
-  const ring = o.ring || 0, across = ring || 3, { skull, mould = 0.5 } = o;
+  const ring = o.ring || 0, across = ring || 3, { skull, mould = 0.5 } = o, light = o.mid ? lightIn(locks, o.mid) : null;
   let nv = 0, ni = 0;
   for (const l of locks) { const s = l.c.length; nv += s * (ring ? across + 1 : across); ni += (s - 1) * (ring ? across : across - 1) * 6; }
-  const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), tan = new Float32Array(nv * 3), at = new Float32Array(nv * 4), free = new Float32Array(nv * 2);
+  const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), tan = new Float32Array(nv * 3), at = new Float32Array(nv * 4), free = new Float32Array(nv * 2), edge = ring ? null : new Float32Array(nv);
   let index = new Uint32Array(ni);
   const marks = [], tint = locks.some((l) => l.tint) ? new Float32Array(nv * 3).fill(1) : null;
   let v = 0, k = 0;
@@ -567,6 +592,7 @@ export function hairGeometry(locks, o) {
       // partly as the ball it lies on.
       const loose = l.tie ? Math.max(0.02, len(sub(c, l.tie))) : Math.max(0, D - 0.008) * 1.6 + Math.max(0, run - 0.05) * 0.35;
       const swing = Math.min(1, l.sway * loose / 0.13), follow = 1 - 0.55 * smooth(0.235, 0.09, c[1]);
+      const lit = light ? light(c) : 1;
       for (let j = 0; j < (ring ? across + 1 : across); j++) {
         let x, y, nx, ny;
         if (ring) { const a = j / across * 2 * Math.PI; x = Math.cos(a); y = Math.sin(a); nx = x / (l.w[i] + 1e-5); ny = y / (l.h[i] + 1e-5); if (y < 0) y *= 0.55; const q = Math.hypot(nx, ny) || 1; nx /= q; ny /= q; }
@@ -575,7 +601,7 @@ export function hairGeometry(locks, o) {
         const m = unit(lerp([B[0] * nx + N[0] * ny, B[1] * nx + N[1] * ny, B[2] * nx + N[2] * ny], g, ring && ny < 0 ? mould * 0.3 : mould));
         for (let q = 0; q < 3; q++) { pos[v * 3 + q] = p[q]; nor[v * 3 + q] = m[q]; tan[v * 3 + q] = T[q]; }
         if (l.tint) tint.set(l.tint[i], v * 3);
-        at[v * 4] = ring ? x : x; at[v * 4 + 1] = i / (n - 1); at[v * 4 + 2] = l.tone; at[v * 4 + 3] = l.rand;
+        at[v * 4] = ring ? x : x; at[v * 4 + 1] = i / (n - 1); at[v * 4 + 2] = l.tone * lit; at[v * 4 + 3] = l.rand; if (edge) edge[v] = l.edge === undefined ? 1 : l.edge;
         free[v * 2] = swing; free[v * 2 + 1] = l.tie ? 1 - 0.4 * smooth(0.22, 0.08, c[1]) : follow;
         v++;
       }
@@ -603,6 +629,7 @@ export function hairGeometry(locks, o) {
   geo.setAttribute('aTangent', new THREE.BufferAttribute(tan, 3));
   geo.setAttribute('aLock', new THREE.BufferAttribute(at, 4));
   geo.setAttribute('aFree', new THREE.BufferAttribute(free, 2));
+  if (edge) geo.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
   if (tint) geo.setAttribute('color', new THREE.BufferAttribute(tint, 3));
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   return geo;
