@@ -40,6 +40,7 @@ scene (see `kit.js`).
 | `src/scenes/clouds.js` | `cumulusAtlas()`: volumetric cumulus, ray-marched once into a texture (below) |
 | `src/scenes/kit.js` | shared generators: sky + IBL bake, planar mirror, water, heightfield terrain, facade windows, rain, glass, foliage, instancing |
 | `src/scenes/<id>.js` | one scene each (`export default { id, camera, nearness, build, update }`) |
+| `src/scenes/penthouse-back.js` | the back of the penthouse, for who walks round an avatar (below) |
 | `src/video-scenes.js` | the catalogue; `createRenderer(gl, id, opts)` loads a `module: true` scene with `import()` |
 
 The pipeline holds a **renderer object** per scene, whatever draws it:
@@ -102,6 +103,22 @@ that keeps its lighting apart: day sun, sky light, evening sun, cover. The sky
 shader reads `cumulusAt(i, l, px)` and mixes the lights for the hour. Island and
 countryside use it. A cloud then costs a redraw one texture read, and holds
 still. `k.quality.clouds` / `cloudSteps` size the bake.
+
+### The back of the penthouse
+
+A viewer who walks round an avatar sees the room from all sides; a call only ever sees the
+front, which pays nothing for the rest (the same picture to the bit, the same triangles):
+
+- The bar, the bookcase, the picture and the rug are built when a camera first leaves its
+  place, a few milliseconds a redraw, or at once if the picture reaches them before that is
+  done. At the usual place none of it is drawn, however far a phone has turned the camera.
+- Its lamps are not Three lights, which would light the front too: the room's shader and the
+  floor's add them up themselves (`BACK_LIGHT`), only while `uBack` is above 0. It rises over
+  the first 30 cm of the walk, so the light never jumps. What glows, and the books, the
+  bottles, the picture and the rug, carry their light in their vertices.
+- It uses programs the front has already, so a first look compiles nothing.
+- Looking away from the glass, the city and the rain are not drawn.
+- The floor's mirror has `follow: true`: it is drawn again as soon as the camera moves.
 
 ### Mirroring is an image flip
 

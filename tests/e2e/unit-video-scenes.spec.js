@@ -736,6 +736,51 @@ test.describe('the penthouse', () => {
     expect(seen.strip).toBeGreaterThan(seen.middle * 1.5);
   });
 
+  // Who walks round an avatar sees the back of the room, which was black. It has light of its
+  // own there, and the front must not get any of it: not a bit of its picture may change.
+  test('the back of the room is lit, and the front does not know it', async ({ page }) => {
+    const seen = await page.evaluate(async () => {
+      const W = 200, H = 150, c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const gl = c.getContext('webgl2', { alpha: false, preserveDrawingBuffer: true });
+      const r = await VideoScenes.createRenderer(gl, 'penthouse'), look = VideoScenes.defaultLook(), px = new Uint8Array(W * H * 4);
+      const at = (yaw, pitch, away) => {
+        const turn = { yaw: yaw * Math.PI / 180, pitch: pitch * Math.PI / 180, roll: 0 };
+        let triangles = Infinity;
+        // (twice: the front draws its mirror every other time)
+        for (let i = 0; i < 2; i++) {
+          r.draw(null, W, H, 37, look, null, away ? Object.assign({ around: Object.assign({ zoom: 1, far: 0.9 }, turn) }, turn) : turn);
+          triangles = Math.min(triangles, r.info().triangles);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        // Cut in tiles: how many are one flat colour.
+        let sum = 0, flat = 0;
+        for (let ty = 0; ty < H; ty += 25) {
+          for (let tx = 0; tx < W; tx += 25) {
+            let lo = 255, hi = 0;
+            for (let y = ty; y < ty + 25; y++) for (let x = tx; x < tx + 25; x++) { const l = window.__luma(px, (y * W + x) * 4); lo = Math.min(lo, l); hi = Math.max(hi, l); sum += l; }
+            if (hi - lo < 4) flat++;
+          }
+        }
+        return { what: `${yaw} ${pitch}`, luma: sum / (W * H), flat, triangles, picture: Array.from(px) };
+      };
+      const fronts = () => [at(0, 0), at(20, 0), at(-20, -9)];
+      const before = fronts(), round = [[75, 0], [135, 0], [180, 0], [-90, 0], [0, -80], [180, 45]].map(([y, p]) => Object.assign(at(y, p, true), { picture: null })), after = fronts();
+      r.dispose();
+      VideoScenes.releaseContext(gl);
+      return { engine: r.engine, round, same: before.map((b, i) => b.picture.every((v, j) => v === after[i].picture[j])), front: [before[0].triangles, after[0].triangles] };
+    });
+    expect(seen.engine).toBe('three');
+    for (const v of seen.round) {
+      expect(v.luma, v.what).toBeGreaterThan(8);    // it was 1 or 2
+      expect(v.luma, v.what).toBeLessThan(70);      // and it is still night
+      expect(v.flat, v.what).toBeLessThan(24);      // of 48
+    }
+    expect(seen.same).toEqual([true, true, true]);
+    expect(seen.front[1]).toBe(seen.front[0]);
+  });
+
   // Not many times dearer than the café, which has a window onto a city too.
   // (Software GL here, so only the ratio means anything; the bound is loose.)
   test('it does not cost much more than the café', async ({ page }) => {
