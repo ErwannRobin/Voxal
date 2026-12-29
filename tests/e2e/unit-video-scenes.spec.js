@@ -460,6 +460,42 @@ test.describe('every scene', () => {
     expect(seen.moving).toBeGreaterThan(seen.still * 1.5);
   });
 
+  // The countryside was a wedge of land in front of the camera: beyond it, and under the
+  // camera, the picture was the sky's one flat colour for the ground.
+  test('the countryside goes all the way round, and what is behind costs the front nothing', async ({ page }) => {
+    const seen = await page.evaluate(async () => {
+      const W = 200, H = 150, c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const gl = c.getContext('webgl2', { alpha: false, preserveDrawingBuffer: true });
+      const r = await VideoScenes.createRenderer(gl, 'countryside'), look = VideoScenes.defaultLook(), px = new Uint8Array(W * H * 4);
+      const at = (yaw, pitch) => {
+        const turn = { yaw: yaw * Math.PI / 180, pitch: pitch * Math.PI / 180, roll: 0 };
+        // (twice: whatever a first look builds is there for the second)
+        for (let i = 0; i < 2; i++) r.draw(null, W, H, 37, look, null, yaw || pitch ? Object.assign({ around: Object.assign({ zoom: 1, far: 0.9 }, turn) }, turn) : null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        // How light the lowest third is.
+        let sum = 0;
+        for (let i = 0; i < W * 50; i++) sum += window.__luma(px, i * 4);
+        return { yaw, pitch, luma: sum / (W * 50), triangles: r.info().triangles, programs: r.info().programs, picture: Array.from(px) };
+      };
+      const before = at(0, 0), round = [[70, 0], [180, 0], [-70, 0], [0, -80], [180, -80], [150, -40]].map(([y, p]) => Object.assign(at(y, p), { picture: null })), after = at(0, 0);
+      r.dispose();
+      VideoScenes.releaseContext(gl);
+      return { round, same: before.picture.every((v, i) => v === after.picture[i]), before, after, behind: round[1] };
+    });
+    for (const v of seen.round) {
+      const what = `${v.yaw} ${v.pitch}`;
+      // A meadow in the evening sun, not the brown that stood there.
+      expect(v.luma, what).toBeGreaterThan(120);
+    }
+    expect(seen.same).toBe(true);
+    expect(seen.after.triangles).toBe(seen.before.triangles);
+    expect(seen.behind.triangles).toBeLessThan(seen.before.triangles);
+    // (no shader of its own: the first look round compiles nothing)
+    expect(seen.after.programs).toBe(seen.before.programs);
+  });
+
   test('a dim subject gets a dim scene', async ({ page }) => {
     const ratio = await page.evaluate(async () => {
       const mean = (r) => {

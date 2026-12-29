@@ -140,7 +140,7 @@ var VideoScenes = (function () {
       thumb: 'assets/scenes/countryside.jpg',
       best: 'a bright room, or warm evening light',
       load: 'Moderate: about 310–570 kb/s.',
-      kbps: [570, 310], shadow: 0, wrap: 0.28, res: 0.80, hz: [10, 5], module: true, walk: { side: 27, above: 25 },
+      kbps: [570, 310], shadow: 0, wrap: 0.28, res: 0.80, hz: [10, 5], module: true,
       swatch: 'linear-gradient(180deg,#9cc4e6 0%,#dceaf2 45%,#86a957 65%,#4f7a2c 100%)' },
     { id: 'penthouse', label: 'Neon rain', name: 'Neon rain',
       blurb: 'A penthouse high over a harbour city at night under a storm: rain on the glass, neon, a floor polished to a mirror.',

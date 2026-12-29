@@ -40,6 +40,7 @@ scene (see `kit.js`).
 | `src/scenes/clouds.js` | `cumulusAtlas()`: volumetric cumulus, ray-marched once into a texture (below) |
 | `src/scenes/kit.js` | shared generators: sky + IBL bake, planar mirror, water, heightfield terrain, facade windows, rain, glass, foliage, instancing |
 | `src/scenes/<id>.js` | one scene each (`export default { id, camera, nearness, build, update }`) |
+| `src/scenes/countryside-back.js` | what the countryside has beside and behind the camera (below) |
 | `src/video-scenes.js` | the catalogue; `createRenderer(gl, id, opts)` loads a `module: true` scene with `import()` |
 
 The pipeline holds a **renderer object** per scene, whatever draws it:
@@ -102,6 +103,22 @@ that keeps its lighting apart: day sun, sky light, evening sun, cover. The sky
 shader reads `cumulusAt(i, l, px)` and mixes the lights for the hour. Island and
 countryside use it. A cloud then costs a redraw one texture read, and holds
 still. `k.quality.clouds` / `cloudSteps` size the bake.
+
+### The countryside behind the camera
+
+A viewer who walks round an avatar sees the scene from all sides; a call only ever sees the
+front, which pays nothing for the rest (the same picture, the same triangles):
+
+- The land behind is built when a camera first leaves its place, a few milliseconds a
+  redraw, or at once if the picture turns past the front's edge before that is done.
+- A mesh that stands round the camera always passes Three's own culling. This land is cut
+  in four wedges of the circle, and `scene.onBeforeRender` shows those the camera looks at.
+  From straight behind, the front's hills are not drawn.
+- Both sides ask the same height function, and the first row of vertices behind are the
+  front's own edge: no seam. It has its own random numbers: the front keeps the ones it had.
+- It uses the front's materials, so the first look compiles no shader. The front's shadow map
+  does not reach it: its long shadows are strips of the land once more, darker.
+- The sky's shader looks for the five clouds behind only once a camera has left its place.
 
 ### Mirroring is an image flip
 
