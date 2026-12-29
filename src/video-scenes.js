@@ -126,7 +126,7 @@ var VideoScenes = (function () {
       thumb: 'assets/scenes/cybercafe.jpg',
       best: 'a warm, dim room, evening',
       load: 'Moderate to heavy: the busiest to draw, redrawn 15 times a second; about 480 kb/s.',
-      kbps: [480, 470], shadow: 0.45, wrap: 0.42, res: 1.0, hz: [15, 8], module: true, walk: { below: 15 },
+      kbps: [480, 470], shadow: 0.45, wrap: 0.42, res: 1.0, hz: [15, 8], module: true,
       swatch: 'linear-gradient(120deg,#2a1714 0%,#5a2a3c 50%,#1d3550 100%)' },
     { id: 'mountain', label: 'Mountain', name: 'Dolomites lake',
       blurb: 'A glassy emerald lake under limestone spires on a September morning: golden larches, a boathouse on stilts, mist on the far water.',

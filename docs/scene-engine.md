@@ -40,6 +40,7 @@ scene (see `kit.js`).
 | `src/scenes/clouds.js` | `cumulusAtlas()`: volumetric cumulus, ray-marched once into a texture (below) |
 | `src/scenes/kit.js` | shared generators: sky + IBL bake, planar mirror, water, heightfield terrain, facade windows, rain, glass, foliage, instancing |
 | `src/scenes/<id>.js` | one scene each (`export default { id, camera, nearness, build, update }`) |
+| `src/scenes/cybercafe-back.js` | the back of the cyber café, for who walks round an avatar (below) |
 | `src/video-scenes.js` | the catalogue; `createRenderer(gl, id, opts)` loads a `module: true` scene with `import()` |
 
 The pipeline holds a **renderer object** per scene, whatever draws it:
@@ -102,6 +103,26 @@ that keeps its lighting apart: day sun, sky light, evening sun, cover. The sky
 shader reads `cumulusAt(i, l, px)` and mixes the lights for the hour. Island and
 countryside use it. A cloud then costs a redraw one texture read, and holds
 still. `k.quality.clouds` / `cloudSteps` size the bake.
+
+### The back of the cyber café
+
+A viewer who walks round an avatar sees the room from all sides; a call only ever sees the
+front, which pays nothing for the rest (the same picture to the bit, the same shader):
+
+- The street door and the square behind it, the bench, the arcade machine and the rest are
+  built when a camera first leaves its place, in slices of a few milliseconds between the
+  redraws. At the usual place none of it is drawn, however far a phone has turned the camera.
+- Its lamps are a sum in the shader, and that shader is a **second program** (`backPatch()`:
+  the room's own code with the back's added), worn by the whole room only while somebody
+  walks. It is compiled beside the page where the driver can, and the room stays as it was
+  until it is ready; then the lights come up (`uBack`). A scene made for a viewer who already
+  stands behind waits for it instead.
+- **The table** is a mesh of its own while somebody walks (the front's vertices are left out
+  with the draw range). It thins out as the camera sinks to its height, 10 to 22 degrees
+  below, since from under it the top would be half of the picture. It is blended by a
+  constant, so its alpha (the shadow weight) stays out of it; its depth is drawn first, so
+  that only the nearest of it shows, and once it is faint pushed away again, so that ambient
+  occlusion does not darken corners that are hardly there.
 
 ### Mirroring is an image flip
 
