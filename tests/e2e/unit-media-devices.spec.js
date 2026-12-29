@@ -348,17 +348,20 @@ test.describe('the camera preview', () => {
     expect(toast.length).toBeGreaterThan(0);
   });
 
-  test('cameraAccessHint separates a blocked camera from a broken one', async ({ page }) => {
+  test('cameraAccessHint separates a blocked camera, a broken one and none at all', async ({ page }) => {
     const seen = await page.evaluate(() => ({
       denied: cameraAccessHint({ name: 'NotAllowedError' }),
       policy: cameraAccessHint({ name: 'SecurityError', message: 'permissions policy' }),
-      other: cameraAccessHint({ name: 'NotFoundError', message: 'no camera' }),
+      other: cameraAccessHint({ name: 'NotReadableError', message: 'in use' }),
+      none: cameraAccessHint({ name: 'NotFoundError', message: 'no camera' }),
       nothing: cameraAccessHint(null),
     }));
     expect(seen.denied).toBe('Camera access was blocked by the browser.');
     expect(seen.policy).toBe('Camera access was blocked by the browser.');
     expect(seen.other).toBe('Camera access failed');
     expect(seen.nothing).toBe('Camera access failed');
+    // Without a camera you can still be seen: the voice avatar.
+    expect(seen.none).toContain('No camera, use my voice');
   });
 });
 

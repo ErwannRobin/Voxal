@@ -240,6 +240,7 @@ export function openSetup(FaceAvatar, opts = {}) {
   }
 
   async function start() {
+    if (FaceAvatar.readCamera && FaceAvatar.readCamera() === 'voice') { intro(tr('js.avatar_voice_no_camera', '“No camera, use my voice” is on, so your camera stays off. Switch it off first.')); return; }
     const live = opts.camera ? opts.camera() : null, mine = ++starting;
     if (live === false) { intro(tr('js.setup_busy', 'Your call is using your camera. Take your pictures from the call’s own window.')); return; }
     show('loading', el('p', 'avatar-setup-lead', tr('js.setup_loading', 'Starting your camera…')), actions(cancel()));

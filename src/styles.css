@@ -5120,6 +5120,7 @@ html[data-theme="light"] .log-consent-text strong { color: #b45309; }
   overflow: hidden auto;
   scrollbar-width: thin;
 }
+.avatar-chip[aria-disabled="true"] { opacity: 0.35; cursor: not-allowed; }
 .avatar-chip[data-avatar="custom"].is-empty { border-style: dashed; }
 .avatar-chip[data-avatar="custom"]:not(.is-empty) .bg-chip-plus { display: none; }
 .avatar-more {

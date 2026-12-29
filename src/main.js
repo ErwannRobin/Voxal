@@ -10946,6 +10946,8 @@ async function onAvatarModeChanged() {
   if (_cameraPreviewStream) {
     try { await startCameraPreview(); } catch (e) { stopCameraPreview(); }
   }
+  // Two keys are written for the voice mode, and another window hears of both.
+  if (avatarByVoice() && avatarCamera() === 'voice') return;
   await restartCamera();
 }
 
@@ -11019,7 +11021,7 @@ async function chooseCameraFacing(facing) {
     var previous = _cameraFacing;
     // Phones may refuse a second camera while the first is held.
     stopCameraPreview();
-    if (localVideoActive) await flipCamera();
+    if (localVideoActive && !avatarByVoice()) await flipCamera();
     else _cameraFacing = facing;
     if (previewing) {
       try { await startCameraPreview(); }
@@ -12279,22 +12281,27 @@ function stopCameraPreview() {
 }
 
 async function startCameraPreview() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  var voice = avatarCamera() === 'voice';
+  if (!voice && (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)) return;
   stopCameraPreview();
-  var rawPreview = await navigator.mediaDevices.getUserMedia({
+  var rawPreview = voice ? null : await navigator.mediaDevices.getUserMedia({
     video: selectedCameraConstraints(),
     audio: false
   });
+  // "No camera, use my voice" chosen while the camera was starting.
+  if (!voice && avatarCamera() === 'voice') { stopStreamTracks(rawPreview); return startCameraPreview(); }
   // In avatar mode the preview is your avatar: the one place to see it on your
   // own, outside a call.
-  if (avatarCamera() === 'full' && typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported()) {
+  if (voice || (avatarCamera() === 'full' && typeof FaceAvatar !== 'undefined' && FaceAvatar.isSupported())) {
     _cameraPreviewAvatar = FaceAvatar.startSelfView(rawPreview, avatarSelfViewOpts({
       seed: (peer && peer.id) || 'preview',
-      captionMirrored: _cameraFacing === 'user'
+      captionMirrored: _cameraFacing === 'user',
+      // Outside a call no microphone is open but the one of "Test", beside it.
+      voice: voice && function() { return sentMicTrack() || (_micTestStream && _micTestStream.getAudioTracks()[0]) || null; }
     }));
     _cameraPreviewAvatar.ready.catch(function() {}); // the caption says so
     _cameraPreviewStream = _cameraPreviewAvatar.stream;
-    _cameraPreviewStream._effectsOriginal = rawPreview;
+    if (rawPreview) _cameraPreviewStream._effectsOriginal = rawPreview;
   } else {
     if (avatarCamera() === 'head') {
       rawPreview = wrapHeadSwap(rawPreview);
@@ -15127,6 +15134,9 @@ function cameraAccessHint(err) {
   if (policyBlocked || name === 'NotAllowedError') {
     return tr('js.camera_access_was_blocked_by_the_browser', 'Camera access was blocked by the browser.');
   }
+  if (name === 'NotFoundError' && avatarOffered()) {
+    return tr('js.no_camera_use_your_voice', 'No camera found. You can still be seen: Settings → Video → Avatar has “No camera, use my voice”.');
+  }
   return tr('js.camera_access_failed', 'Camera access failed');
 }
 
@@ -15217,6 +15227,9 @@ function startVideoShare() {
 }
 
 async function startVideoShareNow(run) {
+  // An avatar that moves with your voice: no camera is opened, nor asked for, and a
+  // computer without one will do.
+  if (avatarCamera() === 'voice') { startAvatarCamera(null); return; }
   var rawStream;
   try {
     rawStream = await navigator.mediaDevices.getUserMedia({
@@ -15224,29 +15237,17 @@ async function startVideoShareNow(run) {
       audio: false
     });
   } catch (e) {
+    if (!run.cancelled && avatarCamera() === 'voice') return startVideoShareNow(run);   // chosen meanwhile
     devLog('[Video] Camera share failed: ' + (e && e.message ? e.message : String(e)), 'warn');
-    if (!run.cancelled) showCopyToast(cameraAccessHint(e));
+    if (!run.cancelled) showCopyToast(cameraAccessHint(e), e && e.name === 'NotFoundError' ? 6000 : undefined);
     return;
   }
   if (run.cancelled) { stopStreamTracks(rawStream); return; }
   // Avatar mode: no video goes out at all, only face frames — and never video
   // as a fallback (see startAvatarSend).
   var camera = avatarCamera();
-  if (camera === 'full') {
-    var avatarStream = startAvatarSend(rawStream);
-    if (!avatarStream) {
-      rawStream.getTracks().forEach(function(t) { t.stop(); });
-      showCopyToast(tr('js.avatar_unavailable_camera_off', 'Your avatar could not start, so your camera stays off.'));
-      return;
-    }
-    localVideoStream = avatarStream;
-    localVideoActive = true;
-    updateVideoModeUI();
-    devLog('[Avatar] camera on as an avatar: face frames, no video');
-    syncBackgroundTilt();
-    probeCameraFlip();
-    return;
-  }
+  if (camera === 'voice') { stopStreamTracks(rawStream); return startVideoShareNow(run); }
+  if (camera === 'full') { startAvatarCamera(rawStream); return; }
   // Only the head replaced: from here on, that picture IS the camera's. The
   // effect, the peers and the relay never see the other one.
   if (camera === 'head') {
@@ -15282,10 +15283,28 @@ async function startVideoShareNow(run) {
   probeCameraFlip();
 }
 
+// rawStream null: the avatar moves with your voice, and there is no camera.
+function startAvatarCamera(rawStream) {
+  var avatarStream = startAvatarSend(rawStream);
+  if (!avatarStream) {
+    stopStreamTracks(rawStream);
+    showCopyToast(tr('js.avatar_unavailable_camera_off', 'Your avatar could not start, so your camera stays off.'));
+    return;
+  }
+  localVideoStream = avatarStream;
+  localVideoActive = true;
+  if (!rawStream) _cameraFlipSupported = false;
+  updateVideoModeUI();
+  devLog('[Avatar] camera on as an avatar: face frames, no video' + (rawStream ? '' : ', from the voice'));
+  syncBackgroundTilt();
+  if (rawStream) probeCameraFlip();
+}
+
 // Fire and forget: the flip button appears a tick later if there is a second
 // camera. Nothing waits on it, so a slow enumerateDevices never delays video.
 function probeCameraFlip() {
   cameraFlipAvailable().then(function(supported) {
+    if (avatarByVoice()) return;   // switched meanwhile: nothing to flip
     if (supported === _cameraFlipSupported) return;
     _cameraFlipSupported = supported;
     updateVideoModeUI();
@@ -15372,7 +15391,7 @@ function flipCamera() {
 // Another camera under a live share. `choose` changes what
 // selectedCameraConstraints() asks for, `revert` takes that back on failure.
 async function swapLiveCamera(choose, revert) {
-  if (!localVideoActive || _cameraFlipInFlight) return;
+  if (!localVideoActive || _cameraFlipInFlight || avatarByVoice()) return;
   _cameraFlipInFlight = true;
   var oldStream = localVideoStream;
   try {
@@ -15474,7 +15493,7 @@ async function chooseCameraDevice(id) {
   var previous = selectedCameraDeviceId();
   if (_videoStarting) await _videoStarting.done;
   if (_cameraFlipInFlight) { refreshRoomCameraPicker(); return; }
-  if (localVideoActive) {
+  if (localVideoActive && !avatarByVoice()) {
     await swapLiveCamera(
       function() { storeCameraDeviceId(id); },
       function() { storeCameraDeviceId(previous); });
@@ -15492,7 +15511,8 @@ async function refreshRoomCameraPicker() {
   var select = document.getElementById('room-camera-select');
   if (!wrap || !select) return;
   var cams = [];
-  if (!IS_MOBILE_DEVICE && videoModeEnabled && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+  // Which camera is no question while none is used.
+  if (!IS_MOBILE_DEVICE && videoModeEnabled && avatarCamera() !== 'voice' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
     try {
       cams = (await navigator.mediaDevices.enumerateDevices())
         .filter(function(d) { return d.kind === 'videoinput' && d.deviceId; });
@@ -15925,9 +15945,11 @@ function toggleAvatarPopover(anchor) {
 
 // What is sent differs with "Only replace my head": say the right one.
 function syncAvatarHints() {
-  var head = FaceAvatar.readHeadOnly() || FaceAvatar.readStyle() === 'pixel';
-  document.getElementById('avatar-hint-full').classList.toggle('hidden', head);
-  document.getElementById('avatar-hint-me').classList.toggle('hidden', head);
+  var voice = FaceAvatar.readCamera() === 'voice';
+  var head = !voice && (FaceAvatar.readHeadOnly() || FaceAvatar.readStyle() === 'pixel');
+  document.getElementById('avatar-hint-voice').classList.toggle('hidden', !voice);
+  document.getElementById('avatar-hint-full').classList.toggle('hidden', head || voice);
+  document.getElementById('avatar-hint-me').classList.toggle('hidden', head || voice);
   document.getElementById('avatar-hint-head').classList.toggle('hidden', !head);
 }
 
@@ -15938,7 +15960,7 @@ function initAvatarControls() {
   var picked = function() { syncAvatarHints(); if (inRoom) updateVideoStage(); };
   // For the avatar studio: a second capture of the same camera would mute the
   // first one on some phones.
-  var camera = function() { return rawCameraStream(localVideoStream || _cameraPreviewStream) || null; };
+  var camera = function() { return avatarCamera() === 'voice' ? null : rawCameraStream(localVideoStream || _cameraPreviewStream) || null; };
   FaceAvatar.renderPicker(document.getElementById('avatar-picker'), { label: label, onPick: picked, camera: camera });
   FaceAvatar.renderPicker(document.getElementById('settings-avatar'), { label: label, onPick: picked, camera: camera });
   FaceAvatar.renderHandsToggle(
@@ -15949,6 +15971,10 @@ function initAvatarControls() {
     { id: 'btn-avatar-tongue', label: tr('ui.avatar_tongue', 'Show my tongue') });
   ['avatar-pixel-size', 'settings-avatar-pixel'].forEach(function(id) {
     FaceAvatar.renderPixelSize(document.getElementById(id), { id: 'btn-' + id });
+  });
+  ['avatar-voice-toggle', 'settings-avatar-voice'].forEach(function(id) {
+    FaceAvatar.renderVoiceToggle(document.getElementById(id),
+      { id: 'btn-' + id, label: tr('ui.avatar_voice', 'No camera, use my voice'), onChange: function() { picked(); positionAvatarPopover(); refreshRoomCameraPicker(); } });
   });
   ['avatar-head-toggle', 'settings-avatar-head'].forEach(function(id) {
     FaceAvatar.renderHeadToggle(document.getElementById(id),
@@ -18515,6 +18541,7 @@ function keyedFrameSeenRecently(peerId) {
 // ?avatar=1 for this page load only (a URL parameter never writes a Settings key).
 var AVATAR_MODE_KEY = 'avatar-mode';
 var AVATAR_HEAD_KEY = 'avatar-head-only'; // FaceAvatar.HEAD_KEY
+var AVATAR_VOICE_KEY = 'avatar-voice';    // FaceAvatar.VOICE_KEY
 var AVATAR_STYLE_KEY = 'avatar-style';    // FaceAvatar.STYLE_KEY
 var AVATAR_STALE_MS = 3000;
 var AVATAR_RELAY_MAX_PER_S = 32;
@@ -18549,7 +18576,8 @@ function avatarModeEnabled() {
 }
 
 // What the camera gives: 'off' (its own picture), 'head' (that picture with the
-// avatar's head in place of yours, sent as video) or 'full' (an avatar, no video).
+// avatar's head in place of yours, sent as video), 'full' (an avatar, no video) or
+// 'voice' (an avatar that moves with your voice: the camera is never opened).
 function avatarCamera() {
   if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readCamera();
   return avatarModeEnabled() ? 'full' : 'off';
@@ -18590,6 +18618,13 @@ function avatarSelfViewOpts(extra) {
 
 function avatarSending() { return !!_avatarSend; }
 
+// The avatar being sent moves with the voice: "camera on", and there is no camera.
+function avatarByVoice() { return !!(_avatarSend && _avatarSend.voice); }
+
+// What the room hears, for the lips: the very track in the senders, which push-to-talk
+// gates with `enabled`. null while there is none ("join muted").
+function sentMicTrack() { return inRoom ? audioTrack : null; }
+
 // Sender. Returns the stream to use as localVideoStream at once — our own
 // avatar, so the self tile shows what the room sees from the first instant
 // ("Loading your avatar…" while the runtime and model arrive; drawn unmirrored
@@ -18597,10 +18632,12 @@ function avatarSending() { return !!_avatarSend; }
 // this device cannot draw one at all. If tracking then fails to start, the
 // camera is switched OFF (avatarTrackingFailed), never sent as video instead:
 // someone who chose an avatar may well have chosen it not to show their face.
+// Without a rawStream it moves with your voice.
 function startAvatarSend(rawStream) {
   if (typeof FaceAvatar === 'undefined' || !FaceAvatar.isSupported()) return null;
   var session = FaceAvatar.startSelfView(rawStream, avatarSelfViewOpts({
     seed: (peer && peer.id) || '',
+    voice: rawStream ? null : sentMicTrack,
     captionMirrored: _cameraFacing === 'user',
     onFrame: function(encoded, frame, extras) { sendAvatarFrame(encoded, extras); }
   }));
@@ -18611,7 +18648,7 @@ function startAvatarSend(rawStream) {
   var out = session.stream;
   // stopStreamTracks() releases the real camera through this, as it does for
   // an effects pipeline.
-  out._effectsOriginal = rawStream;
+  if (rawStream) out._effectsOriginal = rawStream;
   return out;
 }
 
@@ -23323,9 +23360,9 @@ window.addEventListener('DOMContentLoaded', function() {
                           VIDEO_BLUR_STRENGTH_KEY, VIDEO_EDGE_SHARPNESS_KEY,
                           VIDEO_DETECTION_QUALITY_KEY, VIDEO_LIGHT_ADAPT_KEY,
                           VIDEO_REFERENCE_KEY, VIDEO_SUBJECT_ONLY_KEY, VIDEO_FULLHD_KEY,
-                          AVATAR_MODE_KEY, AVATAR_HEAD_KEY, AVATAR_STYLE_KEY];
+                          AVATAR_MODE_KEY, AVATAR_HEAD_KEY, AVATAR_STYLE_KEY, AVATAR_VOICE_KEY];
     if (relevantKeys.indexOf(e.key) === -1) return;
-    if (e.key === AVATAR_MODE_KEY || (e.key === AVATAR_HEAD_KEY && avatarModeEnabled())) {
+    if (e.key === AVATAR_MODE_KEY || ((e.key === AVATAR_HEAD_KEY || e.key === AVATAR_VOICE_KEY) && avatarModeEnabled())) {
       // Avatar mode, flipped in the preferences window: this window holds the camera.
       onAvatarModeChanged();
       return;
