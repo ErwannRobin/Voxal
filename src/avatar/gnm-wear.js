@@ -8,6 +8,7 @@ import { growHair, hairGeometry, hairline, createSwing } from './hair.js';
 import { dressBody, collarParts, clothAt } from './wear.js';
 import { props } from './props.js';
 import { strandMaterial, rigged } from './gnm-shading.js';
+import { singleHairs } from './strands.js';
 import { readHair, growLike } from './photo-locks.js';
 import { depthsOf, sheetsOf, behindOf, onSheet, skullOn, capMesh, locksOn, onDisc, toDisc, discAt, distance, BOX, MID as CAP_MID } from './photo-hair.js';
 
@@ -196,7 +197,7 @@ function photoLocks(m, base, hair, { own, uni, root, ink }) {
 //   no bust (over the camera); paint: how much lighter cloth is painted;
 //   matte: hair without shine
 // → { root, cap: how much of the scalp shows as hair, under(x, y, z): degrees
-//     above the hairline, and no ear, simple(on): fewer locks, hides(x, y, z): under the clothes, move(st, turn: the head's matrix, seconds), dispose() }
+//     above the hairline, and no ear, simple(on): fewer locks, size(the picture's height, the camera's field of view), hides(x, y, z): under the clothes, move(st, turn: the head's matrix, seconds), dispose() }
 export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1, matte = false, photoHair = null, drawn = null }) {
   const root = new THREE.Group(), trash = [], own = (x) => { trash.push(x); return x; };
   const uni = { vxTurn: { value: new THREE.Matrix4() }, vxSwing: { value: new THREE.Vector3() }, vxTime: { value: 0 } };
@@ -214,17 +215,27 @@ export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, 
   if (seen) underLocks(m, base, photoHair, seen, { own, uni, root });
   else if (photoHair) photoLocks(m, base, photoHair, { own, uni, root, ink });
   const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: photoHair ? 'none' : r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: seen ? null : r.fit, grow: seen && growLike(seen, r.curl), line: seen && seen.hairs });
-  let simple = () => {};
+  let simple = () => {}, single = null;
   if (grown.locks.length) {
-    const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mould: 0.72, few: 2 })), { all, few } = geo.userData;
-    geo.setDrawRange(0, all);
+    const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mid: MID, mould: 0.72, few: 2 })), { all, few } = geo.userData;
     const kind = { afro: 0.15, locs: 0.35, curls: 0.55, ringlets: 0.7 }[r.hairStyle] ?? 1, same = seen && photoHair.colour(seen.mean);
+    const look = seen ? { a: same, b: same, mix: 0, gloss: photoHair.gloss, tinted: true } : { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: matte ? 0.08 : kind };
     const hair = add(geo, own(drawn ? rigged(drawn.stuff({ color: same || colours.hair, vertexColors: !!seen, side: THREE.DoubleSide, rig: true, hair: true }), uni, 'worn')
-      : strandMaterial(uni, seen ? { a: same, b: same, mix: 0, gloss: photoHair.gloss, tinted: true } : { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: matte ? 0.08 : kind })));
+      : strandMaterial(uni, look)));
     if (drawn) ink(geo, 'worn', true);
-    hair.onBeforeShadow = () => geo.setDrawRange(all, few);
-    hair.onAfterShadow = () => geo.setDrawRange(0, all);
-    simple = (on) => (on ? geo.setDrawRange(all, few) : geo.setDrawRange(0, all));
+    // Half of the locks: enough for a shadow, and under single hairs.
+    let half = false;
+    const draw = (on) => geo.setDrawRange(on ? all : 0, on ? few : all);
+    hair.onBeforeShadow = () => draw(true);
+    hair.onAfterShadow = () => draw(half);
+    draw(false);
+    // Over them single hairs; a statue's are carved.
+    if (!drawn && !matte && shadows) {
+      single = own(singleHairs(grown.locks, { ...look, skull, mid: MID, uniforms: uni, seed: r.seed, tight: { locs: 1, curls: 0.5, ringlets: 0.6, braids: 0.7 }[r.hairStyle] || 0, fuzz: { afro: 1, curls: 0.4, ringlets: 0.15 }[r.hairStyle] || 0 }));
+      single.mesh.receiveShadow = shadows;
+      root.add(single.mesh);
+    }
+    simple = (on) => { draw(half = on || (!!single && r.hairStyle !== 'afro')); if (single) { single.mesh.visible = !on; hair.material.userData.under.value = on ? 0 : 1; } };
   }
 
   if (!hideTop) {
@@ -254,6 +265,7 @@ export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, 
   const swing = createSwing();
   return {
     root, cap: grown.cap, simple,
+    size(tall, fov) { if (single) single.size(tall, fov); },
     // Skin that the clothes hide, some way in from their edge.
     hides: (x, y, z) => !hideTop && clothAt(r.top, x, y, z) > 7 && (r.top !== 'turtleneck' || y < 0.145),
     under: (x, y, z) => { const h = [x - MID[0], y - MID[1] + 0.004, z - MID[2]], l = Math.hypot(...h); return Math.asin(h[1] / l) * 180 / Math.PI - hairline(Math.atan2(h[0], h[2]) * 180 / Math.PI, true) - 60 * smooth(0.003, 0.007, skull(x, y, z)); },

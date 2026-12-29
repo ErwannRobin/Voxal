@@ -190,7 +190,7 @@ part of the format: **only ever add at their end**.
 
 **Hair** (`hair.js`) is the same for all: locks that grow from the scalp, each following a
 flow (parting, crown, ties), pushed out of the head and shoulders, 26 cuts. The drawn
-heads make thick locks of them, the natural ones a few hundred ribbons with strands.
+heads make thick locks of them, the natural ones a few hundred ribbons with **single hairs** over them (`strands.js`, below).
 It hangs and swings with the head, and moves a little in the air, except for who asked
 their device for less movement (`prefers-reduced-motion`). **Clothes** (`wear.js`) and
 **accessories** (`props.js`) are shared too.
@@ -264,6 +264,13 @@ only what fits a tile in a call was taken, rewritten for WebGL:
 - **Pores** (`vxSlope`): their slope is worked out, not measured between pixels.
 - **Brows and lashes as single hairs** (`src/avatar/brow-lash.js`): 380 a brow and 62 a lid, on
   the skin they grow from. One thinner than a pixel is drawn a pixel wide and fainter.
+- **The hair as single hairs** (`src/avatar/strands.js`): up to 9000 a head, some short at the
+  hairline, some astray. Each follows one lock on a path of its own; the graphics card
+  reads that lock's path from a small texture, so a hair costs the processor nothing.
+  Half of the ribbons stay underneath as filling and still cast the shadow. A smaller picture draws
+  fewer hairs. Deep hair is darker, fair hair less so, and light comes through from behind.
+  *Looks like me* has them in its photo's colours. Not for the drawn styles, the statue, a
+  phone (`light`) or a slow computer: ribbons alone.
 - **The cornea bends the view of the iris** (`EYE_DETAIL`) and gathers the light on its far side.
 
 The skin's part, brows and lashes are for the natural and film avatars and for *Looks like me*
@@ -290,7 +297,9 @@ for the machine's own graphics chip). In **software rendering**, median per head
 That is about twice what a head cost before the new hair (70 and 137 ms at 640x480).
 The skin, hairs and eyes taken from Nobody cost nothing measurable on top: old and new code
 one after the other, 640x480, two rounds: 385 and 412 ms before, 392 and 403 after (a slower machine than
-the table's), plus about 0.5 ms of processor time.
+the table's), plus about 0.5 ms of processor time. The single hairs cost about a quarter more,
+measured the same way: 405 ms before and 511 after at 640x480, 925 and 1150 at 1280x960.
+Making a head takes some 0.1 to 0.2 s longer.
 On a real chip or a phone it is **not measured**. Two things keep it in hand: a
 computer whose draws take over `SLOW_MS` (`stage.js`) drops to fewer locks and
 no shadows, and a phone starts there (`light`).

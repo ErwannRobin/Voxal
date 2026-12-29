@@ -813,6 +813,35 @@ test.describe('3D head', () => {
     expect(out.off).toBe(true);
   });
 
+  test('hair is single hairs over the locks: the same for a seed, fewer in a small picture, none for a slow computer or a statue', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const [{ load }, { dressGnm }, { whole }, THREE] = await Promise.all([import('/avatar/gnm-head.js'), import('/avatar/gnm-wear.js'), import('/avatar/recipe.js'), import('/assets/three/three.min.js')]);
+      const m = await load(), base = Float32Array.from(m.a.position, (v) => v * m.positionScale), c = () => new THREE.Color('#553322');
+      const dress = (style, more) => {
+        const o = dressGnm(m, base, m.joints, whole({ hairStyle: style, length: 0.5, seed: 4, top: 'crew' }), { SKIN: 0, colours: { hair: c(), tips: c(), wear: c(), wear2: c(), acc: c() }, hideTop: true, shadows: true, ...more });
+        const single = o.root.children.find((x) => x.geometry.isInstancedBufferGeometry);
+        return { o, single, locks: o.root.children.find((x) => x.material.userData.under) };
+      };
+      const { o, single, locks } = dress('long'), again = dress('long'), g = single.geometry, hairs = () => g.instanceCount;
+      const hash = (x) => ['aHair', 'aOwn'].map((k) => Array.from(x.single.geometry.attributes[k].array.slice(0, 400)).join()).join();
+      o.simple(false); o.size(1080, 21); const big = hairs(); o.size(120, 21); const small = hairs();
+      const shown = [single.visible, locks.material.userData.under.value]; o.simple(true); const slow = [single.visible, locks.material.userData.under.value];
+      const rows = Math.max(...Array.from(g.attributes.aHair.array).filter((_, i) => i % 4 === 0));
+      const kinds = ['crop', 'afro', 'ringlets', 'braids', 'locs', 'bun'].map((k) => { const d = dress(k), n = d.single && d.single.geometry.attributes.aHair.count; const fine = d.single && d.single.geometry.attributes.aOwn.array.every(Number.isFinite); d.o.dispose(); return [n > 1000 && n <= 9000, fine]; });
+      const none = [dress('long', { matte: true }), dress('long', { shadows: false }), dress('none')].map((d) => { const has = !!d.single; d.o.dispose(); return has; });
+      const res = { same: hash({ single }) === hash(again), big, small, shown, slow, kinds, none, rows };
+      o.dispose(); again.o.dispose();
+      return res;
+    });
+    expect(out.same).toBe(true);
+    expect(out.big).toBeGreaterThan(3000); expect(out.big).toBeLessThanOrEqual(9000);
+    expect(out.small).toBeLessThan(out.big / 2); expect(out.small).toBeGreaterThan(500);
+    expect([out.shown, out.slow]).toEqual([[true, 1], [false, 0]]);
+    expect(out.kinds).toEqual(out.kinds.map(() => [true, true]));
+    expect(out.none).toEqual([false, false, false]);
+    expect(out.rows).toBeGreaterThan(300);
+  });
+
   test('all heads share one WebGL context, released with the last of them', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const gls = new Set();
