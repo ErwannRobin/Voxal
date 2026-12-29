@@ -35,14 +35,20 @@
 //   * water — a transparent mirror over the real lake bed: planar reflection,
 //     depth-tinted emerald body, cat's-paws only in the side thirds;
 //   * glow — the boathouse windows and the hut's light at night.
+//
+// All of this is the front, the 120 degrees a call sees. The rest of the circle,
+// for whoever walks round an avatar, is mountain-back.js: it meets this land at
+// its two edges, and neither draws nor is drawn while the other fills the picture.
 
 import { THREE } from './engine.js';
 import * as K from './kit.js';
+import { landBehind, around, wedge, inView } from './mountain-back.js';
 
 const SEED = 0x30b7a1;
 const EYE = 1.6;
 const PITCH = 0.03;
-const TH = 1.05;                         // azimuths the terrain covers: -TH..TH
+const TH = 1.05;                         // azimuths the front's terrain covers: -TH..TH
+const NEAR = 5.5;                        // where its near ground ends and the rest begins
 
 // The sun just after it is up: 11 degrees high, 112 degrees round from the view
 // toward the key side — across the picture from the right, a little from behind,
@@ -115,30 +121,33 @@ function makeWorld() {
   };
   const shoreR = (th) => tab(SHORE, th) * (1 + 0.1 * (N.fbm(th * 11 + 3.3, 1.7, 3) - 0.5));
   const beachR = (th) => 5.4 - 2.2 * th * th + 0.7 * (N.fbm(th * 16 + 9.1, 7.1, 2) - 0.5);
-  const peaks = PEAKS.map((p, i) => {
+  const place = (list) => list.map((p, i) => {
     const x = p.D * Math.sin(p.th), z = -p.D * Math.cos(p.th);
     const reach = p.R * 1.18 * 5 * Math.max(1, p.ax);
     return Object.assign({}, p, { x, z, c: Math.cos(p.rot), s: Math.sin(p.rot), reach2: reach * reach,
       ox: 3.7 * i + 1.3, oy: 5.1 * i + 2.9, gk: 3.4 });
   });
+  const peaks = place(PEAKS);
   // What H() found last (for the colours): zone (0 the camera's shingle, 1
   // the lake bed, 2 land), distance from the shore, the land and the range's
   // own heights, and the summit it is on with how deep in a gully it is.
   const info = { zone: 0, s: 0, hl: 0, hm: 0, peak: -1, g: 1, t: 9 };
 
+  // (past the sides the noise runs back the way it came: no seam straight behind)
   function backRidge(x, z, r, th) {
-    const a = Math.abs(th);
-    const D = 5300 - 500 * sstep(0.05, 0.5, a) + 300 * (N.fbm(th * 6 + 11, 2.2, 3) - 0.5);
+    const a = Math.abs(th), fold = a > Math.PI / 2 ? Math.sign(th) * Math.PI - th : th;
+    const D = 5300 - 500 * sstep(0.05, 0.5, a) + 300 * (N.fbm(fold * 6 + 11, 2.2, 3) - 0.5);
     const C = (1235 + 1400 * Math.min(th * th, 0.1)) * (0.9 + 0.2 * N2.ridged(x / 600 + 7, z / 600 + 3, 4));
     const sd = r - D;
     return C * (sd < 0 ? Math.exp(-sq(sd / 1500)) : Math.exp(-sq(sd / 3000)));
   }
 
-  function range(x, z, r, th) {
+  // `more`: summits only the land behind the camera has, `grown` (0..1) of their height.
+  function range(x, z, r, th, more = null, grown = 0) {
     let h = backRidge(x, z, r, th);
     info.peak = -1; info.g = 1; info.t = 9;
-    for (let i = 0; i < peaks.length; i++) {
-      const p = peaks[i];
+    for (let i = 0, n = peaks.length + (more ? more.length : 0); i < n; i++) {
+      const p = i < peaks.length ? peaks[i] : more[i - peaks.length];
       const dx = x - p.x, dz = z - p.z;
       if (dx * dx + dz * dz > p.reach2) continue;
       const u = (dx * p.c - dz * p.s) / p.ax, v = dx * p.s + dz * p.c;
@@ -147,7 +156,8 @@ function makeWorld() {
       const g = N3.ridged(u / d * p.gk + p.ox, v / d * p.gk + p.oy, 3);
       const rw = p.R * (0.68 + 0.5 * g);
       const t = d / rw;
-      const ph = t < 1 ? p.Hp + (p.H - p.Hp) * Math.pow(1 - t, p.w) : p.Hp * sq(Math.max(0, 1 - (t - 1) / 4));
+      let ph = t < 1 ? p.Hp + (p.H - p.Hp) * Math.pow(1 - t, p.w) : p.Hp * sq(Math.max(0, 1 - (t - 1) / 4));
+      if (i >= peaks.length) ph *= grown;
       if (ph > h) { h = ph; info.peak = i; info.g = g; info.t = t; }
     }
     // ledges: the walls stepped into bands, as limestone beds weather
@@ -209,7 +219,7 @@ function makeWorld() {
   const treeLine = (x, z) => 320 + 160 * (N.fbm(x / 500 + 2, z / 500 + 8, 2) - 0.5);
   const forestMask = (x, z) => N2.fbm(x / 140 + 3.1, z / 140 + 1.7, 3);
   const larchMask = (x, z) => N3.fbm(x / 90 + 11, z / 90 + 4, 2);
-  return { H, info, shoreR, beachR, peaks, N, N2, N3, treeLine, forestMask, larchMask };
+  return { H, info, range, place, shoreR, beachR, peaks, N, N2, N3, treeLine, forestMask, larchMask };
 }
 
 // --- the terrain grid ------------------------------------------------------------------------
@@ -222,6 +232,50 @@ function ringRadii() {
   let r = 1.2;
   while (r < 8000) { r = Math.min(8000, r * (1 + step(r))); out.push(r); }
   return out;
+}
+
+const GROUND = {
+  shingle: linA(0x9d978c, 0.75), bed: linA(0x8f8b7c, 0.7), silt: linA(0x4f584c, 0.6),
+  lime: linA(0xdccbb0, 0.44), limeWarm: linA(0xe8c48e, 0.44), limeGrey: linA(0x9c9e9c, 0.32),
+  scree: linA(0xa8a399, 0.4), snow: linA(0xf2f4f6, 0.8),
+  forest: linA(0x23402f, 0.5), larch: linA(0xb98a34, 0.45), meadow: linA(0x6a6a38, 0.62), bank: linA(0x6e675a, 0.5)
+};
+
+// What the ground is made of at a point of the land: its colour, how much rock
+// and how much shingle. `v` is where it is, how steep, and what H() said of it;
+// `open` (0..1) keeps the forest's floor off a clearing.
+function groundColour(W, peaks, v, open = 0) {
+  const C = GROUND, { x, y, z, r, slope, nz } = v;
+  let cc, rock = 0, shingle;
+  if (v.zone === 0) {
+    cc = C.shingle; shingle = 1;
+  } else if (v.zone === 1) {
+    cc = mixA(C.bed, C.silt, sstep(2, 10, v.s));
+    shingle = sstep(9, 3, v.s) * sstep(40, 15, r);
+  } else {
+    const s = v.s, tl = W.treeLine(x, z);
+    // the range's rock only above the forested foothills
+    const onRange = (v.peak >= 0 || v.hm > v.hl) && y > 170 + 120 * nz;
+    const wall = sstep(0.38, 0.62, slope);
+    const fm = W.forestMask(x, z);
+    const forest = sstep(tl + 10, tl - 40, y) * sstep(0.5, 0.32, slope) * sstep(2.5, 8, s) * sstep(0.28, 0.42, fm) * (1 - open);
+    const lk = sstep(0.55, 0.7, W.larchMask(x, z));
+    const lime = mixA(mixA(C.lime, C.limeWarm, sstep(0.45, 0.7, nz)), C.limeGrey, sstep(0.55, 0.3, nz) * 0.6);
+    let ground = mixA(C.meadow, C.bank, sstep(2.5, 0.8, s));
+    // gullies grey and darker, buttresses warm
+    const gully = v.peak >= 0 ? sstep(0.35, 0.08, v.g) * sstep(1.05, 0.9, v.t) : 0;
+    if (onRange) ground = mixA(mixA(C.scree, lime, wall), C.limeGrey, gully * 0.7);
+    else ground = mixA(ground, mixA(C.forest, C.bank, 0.4), sstep(0.3, 0.55, slope));
+    cc = mixA(ground, mixA(C.forest, C.larch, lk * 0.55), forest);
+    rock = onRange ? 0.35 + 0.65 * wall : 0.4 * wall;
+    shingle = sstep(3, 0.5, s) * sstep(80, 25, r);
+    // snow only in a few couloirs: the deepest gullies of two summits, on the wall
+    if (v.peak >= 0 && peaks[v.peak].snow && v.g < 0.12 && v.t > 0.25 && v.t < 0.9 && y > 600) {
+      const k2 = sstep(0.12, 0.05, v.g) * sstep(600, 700, y);
+      cc = mixA(cc, C.snow, k2); rock *= 1 - k2;
+    }
+  }
+  return { cc, rock, shingle };
 }
 
 function terrainGeo(W) {
@@ -248,12 +302,6 @@ function terrainGeo(W) {
   }
   const P = (i, j) => (Math.min(NI - 1, Math.max(0, i)) * NJ + Math.min(NJ - 1, Math.max(0, j))) * 3;
   const nv = new THREE.Vector3(), ta = new THREE.Vector3(), tb = new THREE.Vector3();
-  const C = {
-    shingle: linA(0x9d978c, 0.75), bed: linA(0x8f8b7c, 0.7), silt: linA(0x4f584c, 0.6),
-    lime: linA(0xdccbb0, 0.44), limeWarm: linA(0xe8c48e, 0.44), limeGrey: linA(0x9c9e9c, 0.32),
-    scree: linA(0xa8a399, 0.4), snow: linA(0xf2f4f6, 0.8),
-    forest: linA(0x23402f, 0.5), larch: linA(0xb98a34, 0.45), meadow: linA(0x6a6a38, 0.62), bank: linA(0x6e675a, 0.5)
-  };
   for (let i = 0; i < NI; i++) {
     for (let j = 0; j < NJ; j++) {
       const o = i * NJ + j, o3 = o * 3;
@@ -265,40 +313,15 @@ function terrainGeo(W) {
       // hollows in shade, crests a little lighter: the change of slope across a cell
       const y = pos[o3 + 1];
       const da = ta.length() * 0.5, db = tb.length() * 0.5;
-      const lap = (pos[a + 1] + pos[b + 1] - 2 * y) / Math.max(da, 1e-3) + (pos[c + 1] + pos[d + 1] - 2 * y) / Math.max(db, 1e-3);
+      // (none at the shingle's own edges: with a neighbour on one side only, any slope is
+      // a hollow, and the ground beside goes on without it)
+      const last = i < 60 && (j === 0 || j === nth);
+      const lap = (!last ? (pos[a + 1] + pos[b + 1] - 2 * y) / Math.max(da, 1e-3) : 0) + (i ? (pos[c + 1] + pos[d + 1] - 2 * y) / Math.max(db, 1e-3) : 0);
       const ao = (1 - 0.62 * sstep(0.02, 0.5, lap)) * (1 + 0.12 * sstep(0.05, 0.6, -lap));
       const x = pos[o3], z = pos[o3 + 2], r = Math.hypot(x, z);
       const slope = 1 - nv.y;
       const nz = W.N.fbm(x / 37 + 4, z / 37 + 1, 2);
-      let cc, rock = 0, shingle;
-      if (zone[o] === 0) {
-        cc = C.shingle; shingle = 1;
-      } else if (zone[o] === 1) {
-        cc = mixA(C.bed, C.silt, sstep(2, 10, sArr[o]));
-        shingle = sstep(9, 3, sArr[o]) * sstep(40, 15, r);
-      } else {
-        const s = sArr[o], tl = W.treeLine(x, z);
-        // the range's rock only above the forested foothills
-        const onRange = (pk[o] >= 0 || hm[o] > hl[o]) && y > 170 + 120 * nz;
-        const wall = sstep(0.38, 0.62, slope);
-        const fm = W.forestMask(x, z);
-        const forest = sstep(tl + 10, tl - 40, y) * sstep(0.5, 0.32, slope) * sstep(2.5, 8, s) * sstep(0.28, 0.42, fm);
-        const lk = sstep(0.55, 0.7, W.larchMask(x, z));
-        const lime = mixA(mixA(C.lime, C.limeWarm, sstep(0.45, 0.7, nz)), C.limeGrey, sstep(0.55, 0.3, nz) * 0.6);
-        let ground = mixA(C.meadow, C.bank, sstep(2.5, 0.8, s));
-        // gullies grey and darker, buttresses warm
-        const gully = pk[o] >= 0 ? sstep(0.35, 0.08, gA[o]) * sstep(1.05, 0.9, tA[o]) : 0;
-        if (onRange) ground = mixA(mixA(C.scree, lime, wall), C.limeGrey, gully * 0.7);
-        else ground = mixA(ground, mixA(C.forest, C.bank, 0.4), sstep(0.3, 0.55, slope));
-        cc = mixA(ground, mixA(C.forest, C.larch, lk * 0.55), forest);
-        rock = onRange ? 0.35 + 0.65 * wall : 0.4 * wall;
-        shingle = sstep(3, 0.5, s) * sstep(80, 25, r);
-        // snow only in a few couloirs: the deepest gullies of two summits, on the wall
-        if (pk[o] >= 0 && W.peaks[pk[o]].snow && gA[o] < 0.12 && tA[o] > 0.25 && tA[o] < 0.9 && y > 600) {
-          const k2 = sstep(0.12, 0.05, gA[o]) * sstep(600, 700, y);
-          cc = mixA(cc, C.snow, k2); rock *= 1 - k2;
-        }
-      }
+      const { cc, rock, shingle } = groundColour(W, W.peaks, { x, y, z, r, slope, nz, zone: zone[o], s: sArr[o], hm: hm[o], hl: hl[o], peak: pk[o], g: gA[o], t: tA[o] });
       const v = (0.9 + 0.2 * nz) * (zone[o] === 2 && pk[o] >= 0 ? 1 - 0.3 * sstep(0.3, 0.05, gA[o]) : 1);
       col[o3] = cc[0] * ao * v; col[o3 + 1] = cc[1] * ao * v; col[o3 + 2] = cc[2] * ao * v;
       mat[o3] = rock; mat[o3 + 1] = 0; mat[o3 + 2] = shingle;
@@ -362,43 +385,49 @@ function terrainGeo(W) {
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('aMat', new THREE.BufferAttribute(mat, 3));
   g.setAttribute('aSun', new THREE.BufferAttribute(shade, 1));
-  g.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
-  g.computeBoundingSphere();
+  const far = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(g.attributes)) far.setAttribute(name, attr);
+  const at = idx.findIndex((o) => rings[Math.floor(o / NJ)] >= NEAR), cut = at - at % 3;
+  g.setIndex(new THREE.Uint32BufferAttribute(idx.slice(0, cut), 1));
+  far.setIndex(new THREE.Uint32BufferAttribute(idx.slice(cut), 1));
+  // (the land behind starts from this one's two edges)
+  g.userData = { rings, NJ, far };
   return g;
 }
 
-// The lake's surface: a flat polar grid (coarser than the land) carrying the
-// water's depth under each vertex in uv.x.
-function waterGeo(W) {
+// The lake's surface: flat polar grids (coarser than the land) carrying the
+// water's depth under each vertex in uv.x. `sheets`: [from, to] in azimuth, columns, how
+// far out; `height` gives the bed.
+function waterGeo(sheets, height) {
   const rings = [];
   for (let r = 1.2; r < 7000; r *= 1.055) rings.push(r);
   rings.push(7000);
-  const nth = 120, NJ = nth + 1, NI = rings.length;
-  const pos = new Float32Array(NI * NJ * 3), uv = new Float32Array(NI * NJ * 2), nor = new Float32Array(NI * NJ * 3);
-  const land = new Uint8Array(NI * NJ);
-  for (let i = 0; i < NI; i++) {
-    for (let j = 0; j < NJ; j++) {
-      const th = -TH + 2 * TH * j / nth, r = rings[i];
-      const x = r * Math.sin(th), z = -r * Math.cos(th), o = i * NJ + j;
-      const h = W.H(x, z);
-      pos[o * 3] = x; pos[o * 3 + 1] = 0; pos[o * 3 + 2] = z;
-      nor[o * 3 + 1] = 1;
-      uv[o * 2] = Math.max(0, -h); uv[o * 2 + 1] = 0;
-      land[o] = h > 0.6 ? 1 : 0;
+  const pos = [], uv = [], nor = [], idx = [];
+  for (const [from, to, nth, far] of sheets) {
+    const NJ = nth + 1, NI = rings.findIndex((r) => r >= far) + 1, first = pos.length / 3, land = [];
+    for (let i = 0; i < NI; i++) {
+      for (let j = 0; j < NJ; j++) {
+        const th = from + (to - from) * j / nth, r = rings[i];
+        const x = r * Math.sin(th), z = -r * Math.cos(th);
+        const h = height(x, z);
+        pos.push(x, 0, z);
+        nor.push(0, 1, 0);
+        uv.push(Math.max(0, -h), 0);
+        land.push(h > 0.6);
+      }
     }
-  }
-  const idx = [];
-  for (let i = 0; i < NI - 1; i++) {
-    for (let j = 0; j < nth; j++) {
-      const a = i * NJ + j, b = a + 1, c = a + NJ, d = c + 1;
-      if (land[a] && land[b] && land[c] && land[d]) continue;
-      idx.push(a, b, d, a, d, c);
+    for (let i = 0; i < NI - 1; i++) {
+      for (let j = 0; j < nth; j++) {
+        const a = i * NJ + j, b = a + 1, c = a + NJ, d = c + 1;
+        if (land[a] && land[b] && land[c] && land[d]) continue;
+        idx.push(first + a, first + b, first + d, first + a, first + d, first + c);
+      }
     }
   }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
   g.computeBoundingSphere();
   return g;
@@ -417,6 +446,33 @@ function paint(g, rgb, m = [0, 0, 0]) {
   return g;
 }
 const boxG = (w, h, d, x, y, z, rgb, m) => paint(K.boxAt(w, h, d, x, y, z), rgb, m);
+
+// A boulder of size s lying at (x, y0, z).
+function boulder(W, rng, ico, x, y0, z, s) {
+  const g = ico.clone();
+  const p = g.getAttribute('position'), o = rng() * 100;
+  // broken, then worn: a lump cut by a few planes, its corners rounded
+  const cuts = [];
+  for (let q = 0; q < 9; q++) { const a = rng() * 6.2832, e = rng.range(-0.5, 1.2); cuts.push([Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e), rng.range(0.62, 0.92)]); }
+  for (let i = 0; i < p.count; i++) {
+    const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+    let f = 1 + 0.3 * (W.N3.fbm(vx * 1.3 + o, vz * 1.3 + vy * 0.7, 3) - 0.5);
+    for (const c of cuts) { const d = vx * c[0] + vy * c[1] + vz * c[2]; if (d > 0.05) { const lim = c[3] / d; if (f > lim) f = lim + 0.18 * (f - lim); } }
+    p.setXYZ(i, vx * f * s * 1.25, vy * f * s * 0.72, vz * f * s);
+  }
+  g.rotateY(rng() * 6.28);
+  g.translate(x, y0 + s * 0.05, z);
+  const gf = g;
+  gf.computeVertexNormals();
+  const tone = rng.range(0.85, 1.1);
+  const pg = paint(gf, linA(0xb8b0a2, 0.42 * tone), [0.15, 0, 0]);
+  const pc = pg.getAttribute('color'), pp = pg.getAttribute('position');
+  for (let i = 0; i < pc.count; i++) {
+    const v = 0.75 + 0.5 * W.N2.fbm(pp.getX(i) * 9 + o, pp.getZ(i) * 9 + pp.getY(i) * 5, 2);
+    pc.setXYZ(i, pc.getX(i) * v, pc.getY(i) * v, pc.getZ(i) * v);
+  }
+  return pg;
+}
 
 // A conifer of stacked cone tiers, height 1 (instanced, scaled): each tier's
 // rim jagged and drooping, dark inside, lit at its tips.
@@ -548,6 +604,12 @@ function impostorGeo() {
 // water, falloff per metre), counted only beyond `start` metres, breathing
 // slowly at the sides and never behind the head.
 const MIST_GLSL = `
+// An azimuth that runs back the way it came past the sides: patterns drawn along
+// it have no seam straight behind the camera. (Macros without a branch: a function
+// is not run for the pixels outside a triangle's edge on a software rasteriser, and
+// the footprint beside a ridge was measured against nothing.)
+#define FOLDED(a) step(1.5707963, abs(a))
+#define FOLD_AZ(a) ((a) + FOLDED(a) * (sign(a) * 3.1415927 - 2.0 * (a)))
 uniform vec4 uMist;      // density at the water (1/m), falloff (1/m), start (m), max opacity
 uniform vec3 uMistCol;
 float mistDepth(vec3 ro, vec3 rd, float dist) {
@@ -557,7 +619,7 @@ float mistDepth(vec3 ro, vec3 rd, float dist) {
 }
 float mistBreath(vec3 rd) {
   float th = atan(rd.x, -rd.z);
-  float n = vnoise(vec2(th * 5.0 + uTime * 0.01, uTime * 0.009 + 4.0));
+  float n = vnoise(vec2(FOLD_AZ(th) * 5.0 + uTime * 0.01, uTime * 0.009 + 4.0));
   // thickest over the far water behind the head, thin along the side shores
   return (1.0 + 0.5 * (n - 0.5) * sstep(0.12, 0.4, abs(th))) * mix(0.3, 1.0, sstep(0.36, 0.16, abs(th)));
 }
@@ -584,6 +646,8 @@ float sunReach(vec3 P) {
   float s = dot(P.xz, vec2(${Math.sin(SUN_AZ).toFixed(4)}, ${(-Math.cos(SUN_AZ)).toFixed(4)}));
   float c = dot(P.xz, vec2(${(-Math.cos(SUN_AZ)).toFixed(4)}, ${(-Math.sin(SUN_AZ)).toFixed(4)}));
   float pass = exp(-sq((c - 128.0) / 62.0));
+  // (and one behind the camera, for the meadow there; it ends before the picture does)
+  pass += exp(-sq((c + 76.0) / 34.0)) * sstep(0.0, -20.0, c);
   float crest = 235.0 - 262.0 * pass + 90.0 * (vnoise(vec2(c / 330.0, 2.0)) - 0.5) + 12.0 * (vnoise(vec2(c / 24.0, 7.0)) - 0.5);
   float y = crest + ${Math.tan(SUN_EL).toFixed(4)} * s;
   float soft = 3.0 + 26.0 * (1.0 - pass);
@@ -651,11 +715,12 @@ vec4 pebbles(vec2 p) {
     // seams that follow the beds, ochre where it is dry and black where it is wet
     float wallK = sstep(0.2, 0.6, 1.0 - abs(vNrmW.y));
     float r = length(vWorld.xz);
-    vec2 wp = vec2(atan(vWorld.x, -vWorld.z) * r, vWorld.y);
+    float az = atan(vWorld.x, -vWorld.z);
+    vec2 wp = vec2(FOLD_AZ(az) * r, vWorld.y);
     float fw = max(1.7 * max(footprint(wp.x), footprint(wp.y)), 0.5);
     float e = max(fw * 0.8, 1.6);
     float h0 = wallRelief(wp, fw), hx = wallRelief(wp + vec2(e, 0.0), fw), hy = wallRelief(wp + vec2(0.0, e), fw);
-    vec3 along = vec3(-vWorld.z, 0.0, vWorld.x) / max(r, 1.0);
+    vec3 along = vec3(-vWorld.z, 0.0, vWorld.x) / max(r, 1.0) * (1.0 - 2.0 * FOLDED(az));
     vec2 g = clamp(vec2(hx - h0, hy - h0) / e, -1.6, 1.6);
     gBump = -(along * g.x + vec3(0.0, g.y * 0.8, 0.0)) * (0.4 + 0.75 * wallK) * vMat.x * calmK;
     float crack = sstep(8.0, 34.0, h0);
@@ -714,6 +779,13 @@ vec4 pebbles(vec2 p) {
     }
   }
   diffuseColor.rgb *= 1.0 - 0.45 * gWet;
+  // From above, the bed under the water: wet all over and without a sheen of its
+  // own, which broke up into dashes where a pixel stops holding a stone. Only for a
+  // camera that has left its place (a walk round an avatar).
+  float bedK = sstep(0.0, 0.3, distance(cameraPosition, vec3(0.0, ${EYE.toFixed(4)}, 0.0))) * step(0.0, cameraPosition.y) * sstep(0.0, -0.06, vWorld.y);
+  diffuseColor.rgb *= mix(1.0, (1.0 - 0.45 * vMat.z) / (1.0 - 0.45 * gWet), bedK);
+  gWet *= 1.0 - bedK;
+  gBump *= 1.0 - 0.7 * bedK;
   // under the lake the water takes the red first (down and back up)
   float uw = max(-vWorld.y, 0.0);
   diffuseColor.rgb *= exp(-uAbsorb * uw * 2.2) * (1.0 - 0.35 * sstep(0.0, 0.05, uw));
@@ -923,9 +995,15 @@ export default {
     st.worldU = worldU;
     const patch = Object.assign({}, WORLD_PATCH, { uniforms: worldU });
     const worldMat = (recv) => k.std({ vertexColors: true, roughness: 0.92, metalness: 0, receiver: recv, patch });
-    const terrain = new THREE.Mesh(terrainGeo(W), worldMat(0.3));
-    terrain.frustumCulled = false;
-    k.scene.add(terrain);
+    // (in two meshes over the same vertices: from behind, only the ground near the camera's
+    // place is in the picture, not the range)
+    const landMat = worldMat(0.3), landGeo = terrainGeo(W);
+    const land = [landGeo, landGeo.userData.far].map((g) => {
+      const m = new THREE.Mesh(g, landMat);
+      m.frustumCulled = false;
+      k.scene.add(m);
+      return m;
+    });
 
     // --- boulders in the shallows, the drift log ---------------------------------------------------
     const rocks = [];
@@ -937,28 +1015,7 @@ export default {
       const y0 = W.H(x, z);
       if (y0 < -0.9 || W.info.zone === 2) continue;
       const s = rng.range(0.12, 0.45) * (r < 6 ? 0.6 : 1.0);
-      const g = ico.clone();
-      const p = g.getAttribute('position'), o = rng() * 100;
-      // broken, then worn: a lump cut by a few planes, its corners rounded
-      const cuts = [];
-      for (let q = 0; q < 9; q++) { const a = rng() * 6.2832, e = rng.range(-0.5, 1.2); cuts.push([Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e), rng.range(0.62, 0.92)]); }
-      for (let i = 0; i < p.count; i++) {
-        const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
-        let f = 1 + 0.3 * (W.N3.fbm(vx * 1.3 + o, vz * 1.3 + vy * 0.7, 3) - 0.5);
-        for (const c of cuts) { const d = vx * c[0] + vy * c[1] + vz * c[2]; if (d > 0.05) { const lim = c[3] / d; if (f > lim) f = lim + 0.18 * (f - lim); } }
-        p.setXYZ(i, vx * f * s * 1.25, vy * f * s * 0.72, vz * f * s);
-      }
-      g.rotateY(rng() * 6.28);
-      g.translate(x, y0 + s * 0.05, z);
-      const gf = g;
-      gf.computeVertexNormals();
-      const tone = rng.range(0.85, 1.1);
-      const pg = paint(gf, linA(0xb8b0a2, 0.42 * tone), [0.15, 0, 0]);
-      const pc = pg.getAttribute('color'), pp = pg.getAttribute('position');
-      for (let i = 0; i < pc.count; i++) {
-        const v = 0.75 + 0.5 * W.N2.fbm(pp.getX(i) * 9 + o, pp.getZ(i) * 9 + pp.getY(i) * 5, 2);
-        pc.setXYZ(i, pc.getX(i) * v, pc.getY(i) * v, pc.getZ(i) * v);
-      }
+      const pg = boulder(W, rng, ico, x, y0, z, s);
       rocks.push(pg);
       n++;
     }
@@ -1029,10 +1086,12 @@ export default {
       const lk = W.larchMask(x, z) > 0.58 && rng() < 0.6;
       if (plant(lk ? larches : spruces, th, r, rng.range(14, 26), lk ? LAR : SPR)) n++;
     }
+    const woods = [];
     const addInst = (geo, list, mat = treeMat) => {
       if (!list.length) return;
       const m = K.instances(k, geo, mat, list, { receiveShadow: false });
       k.scene.add(m);
+      woods.push(m);
     };
     // boughs you can count close by, fewer further out, cones past that
     const split = (list, near, mid, cone) => {
@@ -1044,7 +1103,8 @@ export default {
     };
     split(spruces, nearSpruceG, midSpruceG, spruceG);
     split(larches, nearLarchG, midLarchG, larchG);
-    addInst(boughTree(rng, { whorls: 7, per: 9, width: 0.27, base: 0.02, irreg: 0.45, sag: -0.1, lift: 0.25, fan: 0.55, twigs: 60, trunk: 0.01, segs: 2 }), shrubs, boughMat);
+    const shrubG = boughTree(rng, { whorls: 7, per: 9, width: 0.27, base: 0.02, irreg: 0.45, sag: -0.1, lift: 0.25, fan: 0.55, twigs: 60, trunk: 0.01, segs: 2 });
+    addInst(shrubG, shrubs, boughMat);
     // the far forest: impostors turned to the camera
     const far = [];
     const nFar = Math.round(4200 * Math.max(0.5, k.quality.particles));
@@ -1062,6 +1122,7 @@ export default {
       n++;
     }
     addInst(impostorGeo(), far);
+
 
     // --- the lights of the blue hour -------------------------------------------------------------------
     const glowMat = (round) => k.shader({
@@ -1089,11 +1150,11 @@ export default {
     }
 
     // --- the lake ---------------------------------------------------------------------------------------
-    const water = new THREE.Mesh(waterGeo(W), null);
+    const water = new THREE.Mesh(waterGeo([[-TH, TH, 120, 7000]], W.H), null);
     water.frustumCulled = false;
     water.renderOrder = 5;
     const scale = k.quality.mirror ? Math.min(1, k.quality.mirror * 1.6) : 0.5;
-    const pm = K.planarMirror(k, water, { normal: new THREE.Vector3(0, 1, 0), scale, every: 2 });
+    const pm = K.planarMirror(k, water, { normal: new THREE.Vector3(0, 1, 0), scale, every: 2, follow: true });
     const waterU = Object.assign({}, pm.uniforms, mistU, {
       uShallow: { value: shows(0x2f7f78) }, uDeep: { value: shows(0x15394a) }, uSkyRefl: { value: shows(0x9cb8d0) },
       uWave: { value: new THREE.Vector4(1.1, 0.07, 0.35, 0.035) },
@@ -1101,6 +1162,47 @@ export default {
     });
     water.material = k.shader({ uniforms: waterU, fragmentHead: pm.glsl + WATER_HEAD, fragment: WATER_FRAG, transparent: true, depthWrite: false });
     k.scene.add(water);
+
+    // --- the rest of the circle -------------------------------------------------------------------------
+    // Built when a camera first leaves its place or turns that far, which most never do:
+    // it takes a fifth of the front's own time. A few milliseconds of it a redraw while
+    // the viewer sets out, the rest at once if they are there before it is.
+    let back = null, job = null;
+    const build = (budget) => {
+      if (!job) job = landBehind(k, W, {
+        TH, EYE, SEED, front: landGeo, landMat, woodMat: worldMat(0.1), treeMat, boughMat,
+        groundColour, boulder, paint, boxG, linA, SPR, LAR,
+        trees: { nearSpruceG, nearLarchG, midSpruceG, midLarchG, spruceG, larchG, far: impostorGeo() },
+        shrubG
+      });
+      const until = performance.now() + budget;
+      let step;
+      do step = job.next(); while (!step.done && performance.now() < until);
+      if (!step.done) return;
+      back = step.value;
+      const front = water.geometry;
+      water.geometry = K.merge([front, waterGeo(back.coves.map(([from, to]) => [from, to, 16, 20]), back.H)]);
+      front.dispose();
+      st.glows.push({ m: back.window(glowMat(false)), col: lin(0xffb070), base: 2.2, day: lin(0x2a3138, 0.35) });
+      light(st, k.U.uNight.value);
+    };
+    // Which part of the circle this camera (the picture's, or the lake's mirror) looks
+    // at: the land is drawn without Three's own culling (it stands all round the camera),
+    // and a lake out of sight would still have its reflection drawn. The mirror's camera
+    // has no say about the lake, which hides itself from its own reflection.
+    const place = new THREE.Vector3(0, EYE, 0), circle = around(TH), landAt = [wedge(-TH, TH, 6, 3), wedge(-TH, TH, 8000, 1700, NEAR)], woodsAt = wedge(-TH - 0.12, TH + 0.12, 8000, 1700, NEAR), lakeAt = [wedge(-TH, TH, 8000, 0, 2.4), ...circle.coves];
+    k.scene.onBeforeRender = (r, sc, cam) => {
+      const seen = inView(cam), sectors = circle.sectors.map(seen);
+      if (!back && cam === k.camera) {
+        if (sectors.some(Boolean)) build(Infinity);
+        else if (cam.position.distanceTo(place) > 0.01) build(8);
+      }
+      if (back) back.show(sectors, seen);
+      land.forEach((m, i) => { m.visible = seen(landAt[i]); });
+      const front = seen(woodsAt);
+      woods.forEach((m) => { m.visible = front; });
+      if (cam === k.camera) water.visible = lakeAt.some(seen);
+    };
     st.waterU = waterU;
     st.mistU = mistU;
     st.day = {
@@ -1137,12 +1239,17 @@ export default {
     st.waterU.uShallow.value.copy(D.shallow).lerp(D.shallowN, n);
     st.waterU.uDeep.value.copy(D.deep).lerp(D.deepN, n);
     st.waterU.uSkyRefl.value.copy(D.skyRefl).lerp(D.skyReflN, n);
-    const on = sstep(0.3, 0.85, n);
-    for (const g of st.glows) {
-      g.m.material.uniforms.uGlow.value.copy(g.day).multiplyScalar(1 - on).add(g.col.clone().multiplyScalar(g.base * on));
-    }
+    light(st, n);
   }
 };
+
+// The windows and the hut's light, for the hour.
+function light(st, n) {
+  const on = sstep(0.3, 0.85, n);
+  for (const g of st.glows) {
+    g.m.material.uniforms.uGlow.value.copy(g.day).multiplyScalar(1 - on).add(g.col.clone().multiplyScalar(g.base * on));
+  }
+}
 
 // The boathouse on stilts at the water's edge, its long side to the camera,
 // the boat door at the lake end; a jetty along its front and two rowboats.

@@ -369,7 +369,7 @@ else sees it, and any sender will do, an older build's too.
 | Office | yes | none | bare walls behind (#320) |
 | Cyber café | yes | 15° from below: the camera goes under the table | bare and dark behind (#321) |
 | Neon rain | no | 57° to the side | the back of the room is black (#319) |
-| Mountain | no | 24° to the side, 25° from above | no land behind (#317) |
+| Mountain | yes | none | nothing |
 | Countryside | no | 27° to the side, 25° from above | no land behind (#318) |
 
 The back of a photo's hair (*Looks like me*) is partly invented, and has not been looked at with

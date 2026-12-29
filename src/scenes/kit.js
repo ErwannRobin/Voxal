@@ -282,9 +282,14 @@ vec4 mirrorSample(vec3 wp, vec2 off, float lod) {
   const plane = new THREE.Plane(), clip = new THREE.Vector4(), q = new THREE.Vector4();
   const localNormal = opts.normal || new THREE.Vector3(0, 0, 1);
   let n = 0, busy = false;
+  // `follow`: a camera that has moved gets its own reflection at once. The one from
+  // where it was does not reach as far, and its border was drawn out in streaks.
+  const seen = opts.follow ? new THREE.Matrix4() : null;
   mesh.onBeforeRender = (renderer, scene, camera) => {
     if (busy || camera === cam) return;
-    if ((n++ % every) !== 0 && uniforms.uMirrorOn.value) return;
+    const moved = seen && !seen.equals(camera.matrixWorld);
+    if ((n++ % every) !== 0 && uniforms.uMirrorOn.value && !moved) return;
+    if (moved) seen.copy(camera.matrixWorld);
     const cur = renderer.getRenderTarget();
     const w = Math.max(2, Math.round((cur ? cur.width : 512) * scale)), h = Math.max(2, Math.round((cur ? cur.height : 288) * scale));
     if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
