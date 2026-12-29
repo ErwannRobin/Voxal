@@ -25,6 +25,8 @@ import { traitsOf, recipeFromTraits, recipeFromSeed, fitTo } from './likeness.js
 import { film } from './film.js';
 import { lookOf, drawnStuff, moonShape, ballEyes } from './photo-look.js';
 import { ARKIT_TO_GNM, parse } from './gnm-file.js';
+import { skinTones } from './skin-tone.js';
+import { browsAndLashes } from './brow-lash.js';
 import { lipsOf, createSeal, shutness } from './lips.js';
 import { createTongue } from './gnm-tongue.js';
 import { decodePhoto, restingShapes, takeOut, thicknessOf, SIDE, HAIR as WIDE } from './photo.js';
@@ -382,12 +384,27 @@ function build(m, mine, opts, photo, pm) {
 
   const color = new Uint8Array(n * 3);
   const c = new THREE.Color();
+  // Single hairs, where a person's brows and lashes are drawn at all.
+  const person = fine && !photo;
+  let lashes = null;
+  if (person) {
+    const flatN = new Float32Array(n * 3);
+    addNormals(base, flatN, a.index, ...m.groups.skin);
+    lashes = browsAndLashes(m, base, flatN, joints, { SKIN, BROW, LASH }, { brow: tone(brow), lash: tone(brow.clone().multiplyScalar(0.08)), long: given ? r.lash : 0.4, film: cartoon, shadows: true });
+  }
+  // Red where there is blood, and not the same red on every skin.
+  const blood = person ? skinTones(skin, own ? 0.5 : 0.85) : null;
   // Not in the mouth of somebody's photo, next to real lips.
   const inMouth = real ? [1, 1.05, 1.05] : [0.75, 1.15, 1.2];
   const makeup = r ? markSkin(r, base, joints, { skin, flush }) : null;
   for (let i = 0; i < n; i++) {
     const k = a.cls[i], ao = a.ao[i] / 255;
-    if (k === SKIN) c.copy(skin).lerp(flush, a.blush[i] / 255).lerp(lip, a.aux[i] / 255);
+    if (k === SKIN) {
+      c.copy(skin).lerp(flush, a.blush[i] / 255 * (blood ? (cartoon ? 0.6 : 0.15) : 1));
+      if (blood) { const t = blood(a.position[i * 3] * m.positionScale, a.position[i * 3 + 1] * m.positionScale, a.position[i * 3 + 2] * m.positionScale); c.r *= t[0]; c.g *= t[1]; c.b *= t[2]; }
+      c.lerp(lip, a.aux[i] / 255);
+      if (lashes) c.lerp(brow, 0.42 * lashes.shade(i));
+    }
     else if (k === LASH) c.copy(skin).multiplyScalar(cartoon ? 0.05 : 0.16);
     else if (k >= CLOTH) c.copy(shirt);
     else if (k >= HAIR) c.copy(brow);
@@ -459,7 +476,7 @@ function build(m, mine, opts, photo, pm) {
   if (wire) for (const k of ['mouth', 'eyes']) { materials[k].dispose(); materials[k] = new THREE.MeshBasicMaterial({ vertexColors: true }); }
   const drawn = wire ? [['mouth', 'mouth'], ['eyes', 'eyes']]
     : clay ? [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['shirt', 'top']]
-      : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ['brows', shaded ? 'brows' : 'hair']];
+      : [['skin', 'skin'], ['mouth', 'mouth'], ['eyes', 'eyes'], ...(lashes ? [] : [['brows', shaded ? 'brows' : 'hair']])];
   // A photo has its own brows, and its skin is a mesh of its own (below).
   if (photo) drawn.splice(0, drawn.length, ...drawn.filter(([group]) => group !== 'skin' && group !== 'brows'));
   if (ball) drawn.splice(0, drawn.length, ...drawn.filter(([group]) => group !== 'eyes'));
@@ -480,6 +497,7 @@ function build(m, mine, opts, photo, pm) {
   const face = photo ? photoSkin(pm, photo.picture, { hidden, cap, scalp, hair: strands, bare: !!cut, deep: cut && SHAVEN.includes(r.hairStyle) ? 1 : 0.3, rest: (i) => a.position[i] * m.positionScale, shadows: fine, look: manner, drawn: drawing }) : null;
   if (face) root.add(face.mesh);
   if (outfit) root.add(outfit.root);
+  if (lashes) root.add(lashes.mesh);
   // How far forward the face goes at a place: where round eyes stand.
   const ahead = (x, y) => { let z = 0; for (let i = 0; i < n; i++) if (a.cls[i] === SKIN && Math.hypot(base[3 * i] - x, base[3 * i + 1] - y) < 0.010) z = Math.max(z, base[3 * i + 2]); return z; };
   const balls = ball ? ballEyes(joints.slice(2, 4), ahead, drawing, toneOf(pm, photo.picture)) : null;
@@ -600,6 +618,7 @@ function build(m, mine, opts, photo, pm) {
       addNormals(pos, nor, index, s, k);
     }
     if (face) face.follow(pos, nor);
+    if (lashes) lashes.move(pos, nor, M, st.tall || 480);
     if (fur) {
       const p = furGeo.attributes.position.array, q = furGeo.attributes.normal.array;
       fur.ids.forEach((id, j) => {
@@ -653,6 +672,7 @@ function build(m, mine, opts, photo, pm) {
     // drawn (the context is gone): the caller falls back.
     draw(ctx, w, h, st) {
       if (disposed || !live(mine)) return false;
+      st.tall = h;
       deform(st);
       dot.value = Math.max(3, h / 92);
       const { scale, dist } = frameHead(mine, root, st, w, h, { neck, origin, turn: qh });
@@ -672,6 +692,7 @@ function build(m, mine, opts, photo, pm) {
       if (face) face.dispose();
       if (outfit) outfit.dispose();
       if (balls) balls.dispose();
+      if (lashes) lashes.dispose();
       tongue.dispose();
       if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
