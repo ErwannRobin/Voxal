@@ -537,7 +537,8 @@ export function growHair(where, o) {
 
 // Locks → one geometry. `ring`: how many points round a lock; 0: a curved
 // ribbon, for the thin ones. `few`: every how manieth lock is in a second,
-// shorter list at the end of the index (userData: { all, few }: their lengths). Attributes, all at rest:
+// shorter list at the end of the index (userData: { all, few }: their lengths).
+// `shade`: point => how light it is there, 0-1, part of the tone. Attributes, all at rest:
 //   position, normal, tangent (along the lock, away from the root),
 //   lock: across (-1 to 1), along (0-1), tone, random
 //   free: how far it swings, how much it follows the head
@@ -567,6 +568,7 @@ export function hairGeometry(locks, o) {
       // partly as the ball it lies on.
       const loose = l.tie ? Math.max(0.02, len(sub(c, l.tie))) : Math.max(0, D - 0.008) * 1.6 + Math.max(0, run - 0.05) * 0.35;
       const swing = Math.min(1, l.sway * loose / 0.13), follow = 1 - 0.55 * smooth(0.235, 0.09, c[1]);
+      const lit = o.shade ? o.shade(c) : 1;
       for (let j = 0; j < (ring ? across + 1 : across); j++) {
         let x, y, nx, ny;
         if (ring) { const a = j / across * 2 * Math.PI; x = Math.cos(a); y = Math.sin(a); nx = x / (l.w[i] + 1e-5); ny = y / (l.h[i] + 1e-5); if (y < 0) y *= 0.55; const q = Math.hypot(nx, ny) || 1; nx /= q; ny /= q; }
@@ -575,7 +577,7 @@ export function hairGeometry(locks, o) {
         const m = unit(lerp([B[0] * nx + N[0] * ny, B[1] * nx + N[1] * ny, B[2] * nx + N[2] * ny], g, ring && ny < 0 ? mould * 0.3 : mould));
         for (let q = 0; q < 3; q++) { pos[v * 3 + q] = p[q]; nor[v * 3 + q] = m[q]; tan[v * 3 + q] = T[q]; }
         if (l.tint) tint.set(l.tint[i], v * 3);
-        at[v * 4] = ring ? x : x; at[v * 4 + 1] = i / (n - 1); at[v * 4 + 2] = l.tone; at[v * 4 + 3] = l.rand;
+        at[v * 4] = ring ? x : x; at[v * 4 + 1] = i / (n - 1); at[v * 4 + 2] = l.tone * lit; at[v * 4 + 3] = l.rand;
         free[v * 2] = swing; free[v * 2 + 1] = l.tie ? 1 - 0.4 * smooth(0.22, 0.08, c[1]) : follow;
         v++;
       }

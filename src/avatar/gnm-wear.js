@@ -191,13 +191,27 @@ function photoLocks(m, base, hair, { own, uni, root, ink }) {
   add('front', sheets.front, paint(hair.pixels, front), 3);
 }
 
+// The dark inside a head of hair: how much light gets to a point, by how deep it lies
+// under the outermost lock in its direction. → (point) => 0-1
+const LIT = 0.016;     // metres of hair that take most of it
+function buried(locks) {
+  const U = 48, V = 40, far = new Float32Array(U * V);
+  const at = (p) => {
+    const y = Math.min(p[1], MID[1]), up = p[1] - y, x = p[0], z = p[2] - MID[2], flat = Math.hypot(x, z), r = Math.hypot(flat, up), high = up > 0 ? Math.atan2(up, flat) / Math.PI * 2 : (p[1] - MID[1]) / 0.3;
+    return [(Math.floor((Math.atan2(x, z) / (2 * Math.PI) + 0.5) * U) % U) + U * Math.max(0, Math.min(V - 1, Math.floor((high + 1) / 2 * V))), r];
+  };
+  for (const l of locks) l.c.forEach((c) => { const [i, r] = at(c); far[i] = Math.max(far[i], r); });
+  return (p) => { const [i, r] = at(p); return mix(1, 0.42, smooth(0.003, LIT, far[i] - r)); };
+}
+
 //   r: a whole recipe, and fit: a change to its hair (likeness.js); colours:
 //   { hair, tips, wear, wear2 }, linear, already as they are to be lit; hideTop:
 //   no bust (over the camera); paint: how much lighter cloth is painted;
-//   matte: hair without shine
+//   matte: hair without shine; plain: the plainer locks, for a photo's head (see
+//   patch() in gnm-shading.js) and where the finer shading is off
 // → { root, cap: how much of the scalp shows as hair, under(x, y, z): degrees
 //     above the hairline, and no ear, simple(on): fewer locks, hides(x, y, z): under the clothes, move(st, turn: the head's matrix, seconds), dispose() }
-export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1, matte = false, photoHair = null, drawn = null }) {
+export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1, matte = false, plain = false, photoHair = null, drawn = null }) {
   const root = new THREE.Group(), trash = [], own = (x) => { trash.push(x); return x; };
   const uni = { vxTurn: { value: new THREE.Matrix4() }, vxSwing: { value: new THREE.Vector3() }, vxTime: { value: 0 } };
   const bone = skullOf(m, base, SKIN), skull = bone.field, field = skull, torso = torsoOf(m, base, r);
@@ -216,11 +230,11 @@ export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, 
   const grown = growHair({ skull, body: hideTop ? null : torso.field, mid: MID, eyes: EYES_UP }, { style: photoHair ? 'none' : r.hairStyle, length: r.length, volume: r.volume, curl: r.curl, fringe: r.fringe, seed: r.seed, fine: true, shape: seen ? null : r.fit, grow: seen && growLike(seen, r.curl), line: seen && seen.hairs });
   let simple = () => {};
   if (grown.locks.length) {
-    const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mould: 0.72, few: 2 })), { all, few } = geo.userData;
+    const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mould: 0.72, few: 2, shade: photoHair || matte || plain ? null : buried(grown.locks) })), { all, few } = geo.userData;
     geo.setDrawRange(0, all);
     const kind = { afro: 0.15, locs: 0.35, curls: 0.55, ringlets: 0.7 }[r.hairStyle] ?? 1, same = seen && photoHair.colour(seen.mean);
     const hair = add(geo, own(drawn ? rigged(drawn.stuff({ color: same || colours.hair, vertexColors: !!seen, side: THREE.DoubleSide, rig: true, hair: true }), uni, 'worn')
-      : strandMaterial(uni, seen ? { a: same, b: same, mix: 0, gloss: photoHair.gloss, tinted: true } : { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: matte ? 0.08 : kind })));
+      : strandMaterial(uni, seen ? { photo: true, a: same, b: same, mix: 0, gloss: photoHair.gloss, tinted: true } : { photo: !!matte || plain, a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: matte ? 0.08 : kind })));
     if (drawn) ink(geo, 'worn', true);
     hair.onBeforeShadow = () => geo.setDrawRange(all, few);
     hair.onAfterShadow = () => geo.setDrawRange(0, all);

@@ -159,7 +159,8 @@ test.describe('drawing', () => {
         g.clearRect(0, 0, 640, 480);
         h.draw(g, 640, 480, { shapes, shape: (n) => shapes[FaceAvatar.BLENDSHAPES.indexOf(n)], q: [0, 0, 0, 1], t: [0, 0, -50], hands: [], room: 0 });
         h.dispose();
-        const px = g.getImageData(250, 170, 140, 60).data;
+        // The eyes alone: the light beside the nose, just below, is as pale as they are.
+        const px = g.getImageData(250, 175, 140, 32).data;
         let n = 0;
         for (let i = 0; i < px.length; i += 4) if (px[i + 2] > 120 && px[i] - px[i + 2] < 45) n++;
         return n;

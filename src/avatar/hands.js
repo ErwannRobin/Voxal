@@ -182,7 +182,8 @@ function createOne(model, right, mats, shadows) {
 }
 
 // colors: { skin, flush, shirt: THREE.Color, shadows, wire: a colour to draw
-// them as lines, or null, toon: toon-head.js's way of drawing, or none }
+// them as lines, or null, toon: toon-head.js's way of drawing, or none, curve:
+// what gives a skin material the face's tone curve, or none }
 // → { root, place(hands, where), dispose() }
 export function createHands(model, colors) {
   const tube = new THREE.CylinderGeometry(0.052, 0.038, SLEEVE, 20, 1, true);
@@ -196,6 +197,7 @@ export function createHands(model, colors) {
   if (colors.wire) {
     for (const k of ['skin', 'cloth']) { mats[k].dispose(); mats[k] = new THREE.MeshBasicMaterial({ color: colors.wire, wireframe: true, transparent: true, opacity: 0.55 }); }
   }
+  if (colors.curve) colors.curve(mats.skin);
   if (colors.toon) {
     const t = colors.toon, vert = 'varying vec3 vN; void main() { vec4 w = modelViewMatrix * vec4(position, 1.); vN = normalize(mat3(modelViewMatrix) * normal); gl_Position = projectionMatrix * w; }';
     const fill = (base, dark) => t.shader(vert, `uniform vec3 uBase, uDark; varying vec3 vN; void main() { vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n; vec3 c = drawn(uBase, uDark, dot(n, uKey) + .08, 0.); ${t.end} }`, { uBase: { value: base }, uDark: { value: dark } }, { side: THREE.DoubleSide });

@@ -766,6 +766,22 @@ test.describe('3D head', () => {
     expect(said.filter((t) => /shader|program|finer/i.test(t))).toEqual([]);
   });
 
+  test('how far in from its edge a patch is at each point: where brows come apart into hairs', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { inward } = await import('/avatar/gnm-shading.js');
+      // A flat patch of 5 x 5 points, a centimetre apart.
+      const at = [], index = [];
+      for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) at.push(x / 100, y / 100, 0);
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { const i = y * 5 + x; index.push(i, i + 1, i + 5, i + 1, i + 6, i + 5); }
+      const v = inward(new Float32Array(at), index, [0, index.length], 0.02);
+      return { corner: v[0], side: v[2], next: v[6], middle: v[12] };
+    });
+    expect(out.corner).toBe(0);
+    expect(out.side).toBe(0);
+    expect(out.next).toBeCloseTo(0.5, 3);
+    expect(out.middle).toBeCloseTo(1, 3);
+  });
+
   test('all heads share one WebGL context, released with the last of them', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const gls = new Set();

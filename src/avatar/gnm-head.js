@@ -14,7 +14,7 @@
 // additions, where 64 dense targets would be a texture of tens of megabytes.
 import * as THREE from '../assets/three/three.min.js';
 import { coarseNet } from './coarse.js';
-import { fineMaterials, lidEdges, scalpOver } from './gnm-shading.js';
+import { fineMaterials, inward, lidEdges, prepare, roundness, skinCurve, scalpOver } from './gnm-shading.js';
 import { createHands, loadHand } from './hands.js';
 import { dress } from './traits-head.js';
 import { takeStage, dropStage, live, frameHead, handsFrom, walkRound, paint, KEY_DIR } from './stage.js';
@@ -272,6 +272,18 @@ function wireNets(m, geo, headOnly) {
 //   wire: a net of lines over a dark, see-through head.
 const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
 
+// Measured once on the head at rest, for the finer shading: kept with the file.
+const MEASURED = [
+  (m) => {
+    if (m.rest) return;
+    m.rest = Float32Array.from(m.a.position, (v) => v * m.positionScale); m.restN = new Float32Array(m.vertices * 3);
+    addNormals(m.rest, m.restN, m.a.index, 0, m.a.index.length);
+  },
+  (m) => { m.lids ||= lidEdges(m.rest, m.a.index, m.a.cls, m.groups.skin, m.joints); },
+  (m) => { m.inward ||= inward(m.rest, m.a.index, m.groups.brows, 0.0034); },
+  (m) => { m.round ||= roundness(m.rest, m.restN, m.a.index, m.groups.skin); },
+];
+
 // What to draw, in one of these ways:
 //   opts.recipe: a recipe (recipe.js), 'natural' or 'film';
 //   opts.traits: the looks of a real person (traits.js), and with them, or not,
@@ -290,6 +302,7 @@ const WIRE = { line: '#5fe3ff', fill: '#06121f', fillAlpha: 0.72 };
 export async function createHead(opts) {
   const photo = opts.traits && opts.photo || null;
   const [m, pm] = await Promise.all([load(), photo && loadPhoto()]);
+  if (opts.fine !== false && !opts.material) await (m.ready ||= prepare(MEASURED.map((step) => () => step(m))));
   const mine = takeStage();
   try { return build(m, mine, opts, photo, pm); } catch (e) { dropStage(); throw e; }
 }
@@ -372,7 +385,7 @@ function build(m, mine, opts, photo, pm) {
   if (r) {
     const reach = own && !cut ? fitTo(own) : null;
     outfit = dressGnm(m, base, joints, reach ? Object.assign({}, r, { fit: reach }) : r, {
-      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, matte: stone, drawn: drawing, photoHair: photo && !cut && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)),
+      SKIN, hideTop: !!opts.headOnly, shadows: fine, paint: own ? PAINT : 1, matte: stone, plain: !!photo || !fine, drawn: drawing, photoHair: photo && !cut && { ...photo.hair, fine: !drawing, material: (map) => (drawing ? drawing.stuff({ map, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, shade: 0, rig: true }) : photoStuff(map, manner)),
         gloss: manner && manner.stone ? 0.08 : 0.45,
         // Colour is the room's as much as the hair's, and its shine is drawn on top.
         colour: ([r, g, b]) => { const l = 0.3 * r + 0.59 * g + 0.11 * b; return drawing ? new THREE.Color(r, g, b) : new THREE.Color(...[r, g, b].map((v) => 1.55 * (l + (v - l) * 0.55))); } },
@@ -438,17 +451,16 @@ function build(m, mine, opts, photo, pm) {
   if (fine) {
     // The template at rest, not this peer's face: the detail sits at the same
     // places (nose, ears, lips) whatever the identity.
-    const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mask = new Uint8Array(n * 2);
-    for (let i = 0; i < rest.length; i++) rest[i] = a.position[i] * m.positionScale;
-    addNormals(rest, restN, a.index, 0, a.index.length);
-    if (!m.lids) m.lids = lidEdges(rest, a.index, a.cls, m.groups.skin, m.joints);
-    shaded = fineMaterials({ iris: given ? iris : iris.clone(), pure: !!given, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids, hair: strands, cap: scalp, film: cartoon || !!(manner && manner.film), freckles: !!r && r.marks.includes('freckles'), big: drawnUp ? drawnUp.eyes : 1, dim: photo ? 0.8 : 1, wideIris: photo && !manner.film ? 1.1 : 1 });
+    const mask = new Uint8Array(n * 2);
+    for (const step of MEASURED) step(m);
+    const { rest, restN } = m;
+    shaded = fineMaterials({ iris: given ? iris : iris.clone(), pure: !!given, key: KEY_DIR, eyes: m.joints.slice(2, 4), lids: m.lids, hair: strands, cap: scalp, film: cartoon || !!(manner && manner.film), freckles: !!r && r.marks.includes('freckles'), big: drawnUp ? drawnUp.eyes : 1, dim: photo ? 0.8 : 1, photo: !!photo, wideIris: photo && !manner.film ? 1.1 : 1 });
     for (const k of ['skin', 'hair']) materials[k].dispose();
     Object.assign(materials, { skin: shaded.skin, hair: shaded.fur, brows: shaded.brows });
     if (deepEyes) { materials.eyes.dispose(); materials.eyes = shaded.eyes; } else shaded.eyes.dispose();
     if (own) for (const k of ['skin', 'hair', 'brows']) materials[k].color.setScalar(PAINT);
     for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
-    shaded.attributes(geo, rest, restN, mask, cap);
+    shaded.attributes(geo, rest, restN, mask, cap, m.round, m.inward);
   } else if (scalp) for (let i = 0; i < n; i++) if (cap[i] > -3) {
     c.setRGB(color[i * 3] / 255, color[i * 3 + 1] / 255, color[i * 3 + 2] / 255).lerp(hair, smooth(-3, 4, cap[i]) * Math.min(1, scalp + 0.2));
     color[i * 3] = c.r * 255; color[i * 3 + 1] = c.g * 255; color[i * 3 + 2] = c.b * 255;
@@ -495,6 +507,7 @@ function build(m, mine, opts, photo, pm) {
     furGeo.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(fur.ids.flatMap((id, j) => { const k = 0.8 + 0.5 * ((j * 0.618) % 1); return [brow.r * k, brow.g * k, brow.b * k]; })), 3));
     furGeo.setIndex(fur.index);
     for (const [name, from] of shaded ? [['vxRest', geo.attributes.vxRest], ['vxRestN', geo.attributes.vxRestN]] : []) furGeo.setAttribute(name, new THREE.BufferAttribute(Float32Array.from(Array.from(fur.ids).flatMap((id) => [from.getX(id), from.getY(id), from.getZ(id)])), 3));
+    if (shaded) furGeo.setAttribute('vxEdge', new THREE.BufferAttribute(Float32Array.from(fur.lift, (l) => Math.max(0, Math.min(1, l / 0.0042))), 1));
     const x = new THREE.Mesh(furGeo, materials.hair);
     x.receiveShadow = fine;
     x.frustumCulled = false;
@@ -572,7 +585,7 @@ function build(m, mine, opts, photo, pm) {
     if (outfit) outfit.move(st, turn, (st.time === undefined ? performance.now() : st.time) / 1000);
     if (balls) balls.move(st, turn);
     tongue.move(pos, turn, out, st.tongueSide || 0, st.tongueUp || 0);
-    if (shaded) { shaded.turn(R); shaded.look(pos, joints, eyes); }
+    if (shaded) { shaded.turn(R); shaded.look(pos, joints, eyes); shaded.fold(st.shape); }
     for (let q = 0; q < live3.length; q++) {
       const i = live3[q], p = i * 3;
       let x = pos[p], y = pos[p + 1], z = pos[p + 2];
@@ -631,7 +644,7 @@ function build(m, mine, opts, photo, pm) {
     if (!hands) {
       if (!handsAsked) {
         handsAsked = true;
-        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin: tone(skin), flush: tone(flush), shirt: tone(shirt), shadows: fine, wire: wire ? WIRE.line : null }); })
+        loadHand().then((shape) => { if (!disposed) hands = createHands(shape, { skin: tone(skin), flush: tone(flush), shirt: tone(shirt), shadows: fine, wire: wire ? WIRE.line : null, curve: shaded && !photo ? skinCurve : null }); })
           .catch((err) => console.warn('[Avatar] 3D hands unavailable:', err && err.message ? err.message : err));
       }
       return;
@@ -675,6 +688,7 @@ function build(m, mine, opts, photo, pm) {
       tongue.dispose();
       if (hands) hands.dispose();
       Object.values(materials).forEach((x) => x.dispose());
+      if (shaded) shaded.dispose();
       dropStage();
     },
   };

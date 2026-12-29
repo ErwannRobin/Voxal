@@ -245,15 +245,38 @@ the palette: a different face per peer, **not that person's face**.
 
 **Finer shading** (`src/avatar/gnm-shading.js`, always on; `?shading=plain` or
 `localStorage['avatar-shading'] = 'plain'` leaves it out, for comparing) edits Three's
-physical shader: skin with a soft warm edge to its shadows, slow colour patches,
-faint relief and lip creases; hair that shines in a band across its strands
-(Kajiya-Kay). Computed from the head at rest: no download, nothing on the wire. Each
-layer of detail fades before it is smaller than a pixel. If a new Three.js no longer
-matches, the plain material is used.
+physical shader. Everything is computed from the head at rest: no download, nothing on
+the wire. Each layer of detail fades before it is smaller than a pixel. If a new
+Three.js no longer matches, the plain material is used.
+
+- **Skin light**: pre-integrated scattering (Penner 2011, with d'Eon and Luebke's skin
+  profile). `scatterPicture()` works out once how bright a ball of skin is by the
+  light's angle and its own roundness; `roundness()` measures the head's at every
+  vertex. So the shade is red where the face is tight (nose, ears), and shadows have a
+  warm edge. A second, sharper gloss lies on nose, forehead and lips.
+- **Skin detail**: one 256 px tiling picture of pores and patches (`skinPicture()`), read
+  close and five times as large. Its smaller copies are flat, so it does not shimmer.
+- **Folds** (`foldPicture()`, `fold()`): lines on the forehead when the brows rise,
+  between them in a frown, beside the eyes in a smile; as deep as the expression is strong.
+- **Hair**: shines in a band across its strands (Kajiya-Kay); locks fray at their sides,
+  tips and roots, and are darker the deeper they lie (`buried()` in `gnm-wear.js`, worked
+  out when the head is made). Brows and beards end in hairs, not in an edge (`inward()`).
+- **Tone curve** (`CURVE`): the stage's takes up to 0.04 off every channel, most of what
+  dark skin has in blue: it turned orange, and black in the shade. Skin, hands and hair
+  lose half of that.
+
+*Looks like me* with a photo and the drawn styles are left exactly as they were, pixel for
+pixel: the photo was judged by its likeness with the plainer eyes and hair. **Tried and
+dropped**: a stronger second gloss (streaks like wax), wider red shadow edges (they read as
+a rash), deeper and redder folds (scratches). The first 3D head on a page does
+about 175 ms more work, once (software, a cloud container), in steps the page can
+breathe between (`prepare()`).
 
 ![Without above, with below](avatar-shading.jpg)
 
-**Eyes** (`EYE_DETAIL`): iris fibres, a dark rim and a soft pupil from the distance
+**Eyes** (`EYE_DETAIL`): an iris that lies behind the cornea, so it shifts as water
+would bend it when seen from the side; a tear line on the lower lid, never thinner than a
+pixel, only fainter; iris fibres, a dark rim and a soft pupil from the distance
 to the eye's axis; a white that reddens toward the corners; a window-shaped
 reflection on the cornea's own dome; shade under the lids. `lidEdges()` finds three
 vertices on each lid's edge once per head file (about 40 ms), and a parabola through
@@ -266,13 +289,18 @@ for the machine's own graphics chip). In **software rendering**, median per head
 
 | | plain | with it |
 |---|---|---|
-| 640x480 | 148 ms | 256 ms |
-| 1280x960 | 277 ms | 542 ms |
+| 640x480 | 138 ms | 268 ms |
+| 1280x960 | 263 ms | 472 ms |
 
 That is about twice what a head cost before the new hair (70 and 137 ms at 640x480).
 On a real chip or a phone it is **not measured**. Two things keep it in hand: a
 computer whose draws take over `SLOW_MS` (`stage.js`) drops to fewer locks and
-no shadows, and a phone starts there (`light`).
+no shadows, and a phone starts there (`light`). Without shadows the shader also leaves
+out the pores, the second gloss and the fraying (`USE_SHADOWMAP`).
+
+The scattering, map, folds, eyes, hair and curve together, against the finer shading
+before them, alternating runs in software: one head +6 to +14 %, four heads +2 to
++20 % (it varies that much from run to run), the light path +1 %.
 
 **Checked** by closing the loop: 3D heads in known poses, shown to the real Face
 Landmarker, read back as the same expression on the same side (blinks, one-sided
