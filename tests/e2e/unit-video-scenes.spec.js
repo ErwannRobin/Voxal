@@ -422,6 +422,48 @@ test.describe('every scene', () => {
     expect(corr.reduce((s, v) => s + v, 0) / corr.length).toBeGreaterThan(0.25);
   });
 
+  // The mountain was a wedge of land in front of the camera: beyond it, and under the
+  // camera, the picture was the sky's one flat colour for the ground.
+  test('the mountain goes all the way round, and what is behind costs the front nothing', async ({ page }) => {
+    const seen = await page.evaluate(async () => {
+      const W = 200, H = 150, c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const gl = c.getContext('webgl2', { alpha: false, preserveDrawingBuffer: true });
+      const r = await VideoScenes.createRenderer(gl, 'mountain'), look = VideoScenes.defaultLook(), px = new Uint8Array(W * H * 4);
+      const at = (yaw, pitch) => {
+        const turn = { yaw: yaw * Math.PI / 180, pitch: pitch * Math.PI / 180, roll: 0 };
+        // (twice: whatever a first look builds is there for the second)
+        for (let i = 0; i < 2; i++) r.draw(null, W, H, 37, look, null, yaw || pitch ? Object.assign({ around: Object.assign({ zoom: 1, far: 0.9 }, turn) }, turn) : null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        // Of the lowest third, cut in tiles: how light, and how many are one flat colour.
+        let sum = 0, n = 0, flat = 0;
+        for (let ty = 0; ty < 5; ty++) {
+          for (let tx = 0; tx < 20; tx++) {
+            let lo = 255, hi = 0;
+            for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) { const l = window.__luma(px, ((ty * 10 + y) * W + tx * 10 + x) * 4); lo = Math.min(lo, l); hi = Math.max(hi, l); sum += l; n++; }
+            if (hi - lo < 4) flat++;
+          }
+        }
+        return { yaw, pitch, luma: sum / n, flat, triangles: r.info().triangles, picture: Array.from(px) };
+      };
+      const before = at(0, 0), round = [[70, 0], [180, 0], [-70, 0], [0, -80], [180, -80], [150, -40]].map(([y, p]) => Object.assign(at(y, p), { picture: null })), after = at(0, 0);
+      r.dispose();
+      VideoScenes.releaseContext(gl);
+      return { round, same: before.picture.every((v, i) => v === after.picture[i]), front: [before.triangles, after.triangles], behind: round[1].triangles };
+    });
+    for (const v of seen.round) {
+      const what = `${v.yaw} ${v.pitch}`;
+      expect(v.luma, what).toBeGreaterThan(20);
+      // Land in the shade, not the haze that stood there; and stones underfoot, not a hole.
+      if (v.pitch) expect(v.flat, what).toBeLessThan(15);
+      else expect(v.luma, what).toBeLessThan(110);
+    }
+    expect(seen.same).toBe(true);
+    expect(seen.front[1]).toBeLessThan(seen.front[0] * 1.01);   // the lake's two ends
+    expect(seen.behind).toBeLessThan(seen.front[0]);
+  });
+
   // Regression: at dusk a few skyline pixels used to come out pure white (a
   // negative near-miss was taken for "no hit", and shaded at minus a kilometre).
   test('the mountain at dusk has no white fringe on its ridges', async ({ page }) => {

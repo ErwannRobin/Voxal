@@ -40,6 +40,7 @@ scene (see `kit.js`).
 | `src/scenes/clouds.js` | `cumulusAtlas()`: volumetric cumulus, ray-marched once into a texture (below) |
 | `src/scenes/kit.js` | shared generators: sky + IBL bake, planar mirror, water, heightfield terrain, facade windows, rain, glass, foliage, instancing |
 | `src/scenes/<id>.js` | one scene each (`export default { id, camera, nearness, build, update }`) |
+| `src/scenes/mountain-back.js` | what the mountain has beside and behind the camera (below) |
 | `src/video-scenes.js` | the catalogue; `createRenderer(gl, id, opts)` loads a `module: true` scene with `import()` |
 
 The pipeline holds a **renderer object** per scene, whatever draws it:
@@ -102,6 +103,24 @@ that keeps its lighting apart: day sun, sky light, evening sun, cover. The sky
 shader reads `cumulusAt(i, l, px)` and mixes the lights for the hour. Island and
 countryside use it. A cloud then costs a redraw one texture read, and holds
 still. `k.quality.clouds` / `cloudSteps` size the bake.
+
+### Behind the camera
+
+A viewer who walks round an avatar sees a scene from all sides; a call only ever sees
+the front. The mountain keeps the two apart, and the front pays nothing for the rest
+(the same picture; once the rest is built, 0.6% more triangles, the lake's two ends):
+
+- The land behind is built when a camera first leaves its place, a few milliseconds a
+  redraw, or at once if the picture turns past the front's edge before that is done.
+- A mesh that stands round the camera always passes Three's own culling. Its land
+  is cut in wedges of the circle, and `scene.onBeforeRender` shows those the
+  camera (the picture's, or the mirror's) looks at. From behind, the front's range and
+  woods are not drawn, nor the lake's reflection.
+- Its first row of vertices are the front's own edge, with their normals and colours, so
+  there is no seam. It has its own random numbers: the front keeps the ones it had.
+- `planarMirror(k, mesh, { follow: true })` draws the reflection again as soon as the
+  camera moves. One from two redraws ago does not reach the new picture's edge, and
+  was drawn out from there in straight streaks.
 
 ### Mirroring is an image flip
 

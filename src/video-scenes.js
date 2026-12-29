@@ -133,7 +133,7 @@ var VideoScenes = (function () {
       thumb: 'assets/scenes/mountain.jpg',
       best: 'a bright, neutral room',
       load: 'Moderate: every tree is drawn bough by bough; about 370–460 kb/s.',
-      kbps: [370, 460], shadow: 0, wrap: 0.28, res: 0.70, hz: [10, 5], module: true, walk: { side: 24, above: 25 },
+      kbps: [370, 460], shadow: 0, wrap: 0.28, res: 0.70, hz: [10, 5], module: true,
       swatch: 'linear-gradient(180deg,#8fb4d9 0%,#e6eef5 45%,#5f7387 70%,#2f4a35 100%)' },
     { id: 'countryside', label: 'Countryside', name: 'Val d’Orcia',
       blurb: 'Golden wheat on rolling Tuscan hills on a June evening: cypresses up to a stone farmhouse, an umbrella pine, hill towns in the haze.',
