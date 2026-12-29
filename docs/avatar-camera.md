@@ -366,7 +366,7 @@ else sees it, and any sender will do, an older build's too.
 | Scene | All the way round | Limit | Missing |
 |---|---|---|---|
 | Island | yes | none | nothing |
-| Office | yes | none | bare walls behind (#320) |
+| Office | yes | none | nothing |
 | Cyber café | yes | 15° from below: the camera goes under the table | bare and dark behind (#321) |
 | Neon rain | no | 57° to the side | the back of the room is black (#319) |
 | Mountain | no | 24° to the side, 25° from above | no land behind (#317) |

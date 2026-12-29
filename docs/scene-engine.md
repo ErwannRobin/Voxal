@@ -40,6 +40,7 @@ scene (see `kit.js`).
 | `src/scenes/clouds.js` | `cumulusAtlas()`: volumetric cumulus, ray-marched once into a texture (below) |
 | `src/scenes/kit.js` | shared generators: sky + IBL bake, planar mirror, water, heightfield terrain, facade windows, rain, glass, foliage, instancing |
 | `src/scenes/<id>.js` | one scene each (`export default { id, camera, nearness, build, update }`) |
+| `src/scenes/office-back.js` | the back of the office, for who walks round an avatar (below) |
 | `src/video-scenes.js` | the catalogue; `createRenderer(gl, id, opts)` loads a `module: true` scene with `import()` |
 
 The pipeline holds a **renderer object** per scene, whatever draws it:
@@ -102,6 +103,22 @@ that keeps its lighting apart: day sun, sky light, evening sun, cover. The sky
 shader reads `cumulusAt(i, l, px)` and mixes the lights for the hour. Island and
 countryside use it. A cloud then costs a redraw one texture read, and holds
 still. `k.quality.clouds` / `cloudSteps` size the bake.
+
+### The back of the office
+
+A viewer who walks round an avatar sees the room from all sides; a call only ever sees the
+front, which draws none of the rest (the same picture to the bit, the same triangles; on
+software GL the longer shader costs it about 5 %):
+
+- The doors and the room behind them, the plan chest, the desk, the daybed and the rest are
+  built when a camera first leaves its place, a few milliseconds a redraw, or at once if it
+  has turned by 20 degrees before that is done. At the usual place none of it is drawn, however
+  far a phone has turned the camera.
+- It wears the room's one material, so a first look compiles nothing. Its lamps and its contact
+  shadows (`SHADES`) are worked out in that material (`bkLight()`, `bkShade()`), only while
+  `uBack` is above 0; `uAoBox` stays the front's.
+- The next room is lit by the front's own window and sun: its points are asked about as if they
+  stood in this one, `NEXT` metres back (`bkHere()`).
 
 ### Mirroring is an image flip
 
