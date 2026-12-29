@@ -45,6 +45,10 @@
 //     had to be widened shows its own colour only in proportion. Thin blades
 //     were most of what a still room cost the encoder;
 //   * glow — lit windows, farm and town lights, and fireflies at dusk.
+// All of this is the front, the 128 degrees a call sees. The rest of the circle,
+// for whoever walks round an avatar, is countryside-back.js: the same land carried
+// on from this one's two edges, not built before somebody sets out.
+//
 // One cached shadow map (the sun does not move) gives the cypresses, the pine
 // and the bales their long shadows; a shadow seen edge-on, thinner than the
 // redraw's pixel, fades to the light it takes away.
@@ -52,11 +56,13 @@
 import { THREE } from './engine.js';
 import * as K from './kit.js';
 import { cumulusAtlas } from './clouds.js';
+import { landBehind, around, wedge, inView } from './countryside-back.js';
 
 const SEED = 0x7c0a1d;
 const EYE = 1.5;
 const PITCH = 0.0175;                 // 1 degree down
-const TH = 1.12;                      // azimuths the terrain covers: -TH..TH
+const TH = 1.12;                      // azimuths the front's terrain covers: -TH..TH
+const NEAR = 5;                       // where its near ground ends and the rest begins
 const D2R = Math.PI / 180;
 
 // The sun at 18:00 in June: 22 degrees up, from the key side, its light coming
@@ -95,11 +101,23 @@ const ZONES = [   // (the crops: 0 wheat, 1 cut hay, 2 green, 3 clay, 4 vines, 5
   { c: [246, -352], r: [38, 52], crop: 4 },         // the vineyard under the casale
   { c: [CAS.x, CAS.z], r: [42, 36], crop: 2 }       // the casale's own grass
 ];
+// (behind the camera, for countryside-back.js)
+const CHAPEL = { x: -42, z: 176 };
 const RIDGES = [
   { R: 1350, wf: 330, wb: 650, h: 44, hv: 14, dip: 0.55, f: 2.6, o: 1.3 },
   { R: 2500, wf: 520, wb: 1000, h: 95, hv: 22, dip: 0.2, f: 2.1, o: 4.2 },
   { R: 4100, wf: 800, wb: 1500, h: 190, hv: 32, dip: 0.05, f: 1.7, o: 7.7 },
   { R: 6600, wf: 1200, wb: 2400, h: 380, hv: 55, dip: 0, f: 1.4, o: 2.2 }
+];
+
+// Rises behind the camera: under the chapel, one on each side, and three far summits.
+const HILLS = [
+  { x: CHAPEL.x, z: CHAPEL.z, h: 25, rx: 62, rz: 50 },
+  { x: -330, z: 250, h: 40, rx: 150, rz: 130 },
+  { x: 420, z: 330, h: 46, rx: 190, rz: 150 },
+  { x: 3900, z: 5200, h: 520, rx: 1900, rz: 1500 },
+  { x: -2300, z: 6600, h: 420, rx: 1500, rz: 1500 },
+  { x: -5600, z: 1900, h: 430, rx: 1400, rz: 1900 }
 ];
 
 // --- the land -------------------------------------------------------------------------------
@@ -110,7 +128,9 @@ function makeWorld() {
   const centre = (th) => Math.exp(-sq(th / 0.34));
   const knoll = (x, z) => g2(x, z, -22, 12, 135, 112);
   function H(x, z) {
-    const r = Math.hypot(x, z), th = Math.atan2(x, -z);
+    const r = Math.hypot(x, z), th = Math.atan2(x, -z), a = Math.abs(th);
+    // (past the sides the ridges' noise runs back the way it came: no seam straight behind)
+    const fold = a > Math.PI / 2 ? Math.sign(th) * Math.PI - th : th;
     let y = 2.5 + 6 * (N.fbm(x / 520 + 3.1, z / 520 + 1.7, 3) - 0.5);
     // the crete: low clay swells across the valley, quieter behind the head
     y += 15 * (N2.fbm(x / 190 + 7.3, z / 190 + 2.9, 3) - 0.42) * sstep(160, 420, r) * (1 - 0.8 * centre(th));
@@ -118,9 +138,15 @@ function makeWorld() {
     y += 0.35 * (N3.fbm(x / 5 + 1.1, z / 5 + 4.4, 2) - 0.5) * (1 - sstep(25, 70, r));
     y += 50 * g2(x, z, CAS.x, CAS.z, 105, 150);
     y += 34 * g2(x, z, -290, -430, 170, 160);
+    // what only the land behind has: nothing of it reaches the front's edges, nor the
+    // camera's own place, whose height is the camera's
+    if (a > TH + 0.08 && r > 8) {
+      const back = sstep(TH + 0.08, TH + 0.6, a) * sstep(8, 60, r);
+      for (const h of HILLS) y += h.h * back * g2(x, z, h.x, h.z, h.rx, h.rz);
+    }
     for (const R of RIDGES) {
-      const Rc = R.R * (1 + 0.13 * (N3.fbm(th * R.f + R.o, R.o * 0.7, 3) - 0.5) * 2);
-      const hc = (R.h + R.hv * (N2.fbm(th * R.f * 1.7 + R.o, 3.3 + R.o, 3) - 0.5) * 2) * (1 - R.dip * centre(th));
+      const Rc = R.R * (1 + 0.13 * (N3.fbm(fold * R.f + R.o, R.o * 0.7, 3) - 0.5) * 2);
+      const hc = (R.h + R.hv * (N2.fbm(fold * R.f * 1.7 + R.o, 3.3 + R.o, 3) - 0.5) * 2) * (1 - R.dip * centre(th));
       const d = r - Rc;
       const p = d < 0 ? Math.exp(-sq(d / R.wf)) : Math.exp(-sq(d / R.wb));
       const v = hc * p * (1 + 0.14 * (N.fbm(x / 420 + R.o, z / 420, 3) - 0.5));
@@ -161,65 +187,86 @@ function ringRadii() {
   return out;
 }
 
+const GROUND = { green: linA(0x86a04e, 0.55), dry: linA(0xc9b46c, 0.62) };
+
+// The land at a point, r from the camera: its height, normal, colour and material code.
+function groundAt(x, z, r) {
+  const e = Math.max(0.04, r * 0.008);
+  const y = W.H(x, z);
+  const hx = W.H(x + e, z) - W.H(x - e, z), hz = W.H(x, z + e) - W.H(x, z - e);
+  const nv = new THREE.Vector3(-hx, 2 * e, -hz).normalize();
+  const ec = Math.max(1.5, r * 0.02);
+  const cav = (W.H(x + ec, z) + W.H(x - ec, z) + W.H(x, z + ec) + W.H(x, z - ec) - 4 * y) / ec;
+  return Object.assign({ y, nv }, groundLook(x, z, nv.y, cav));
+}
+// ... of which the last two, for a normal's height and how hollow it is there.
+function groundLook(x, z, ny, cav) {
+  // the knoll's meadow, and fields beyond it
+  const kn = W.knoll(x, z);
+  const meadow = sstep(0.42, 0.6, kn + 0.06 * (W.N.fbm(x / 25, z / 25, 2) - 0.5));
+  const dryK = sstep(0.32, 0.72, W.N2.fbm(x / 9 + 2, z / 9 + 5, 3));
+  const c = mulA(mixA(GROUND.green, GROUND.dry, 0.2 + 0.75 * dryK), 0.9 + 0.2 * W.N3.fbm(x / 3 + 7, z / 3 + 1, 2));
+  // hollows a little darker, crests a little lighter: the land's own shading
+  const ao = (1 - 0.3 * sstep(0.01, 0.16, cav)) * (1 + 0.07 * sstep(0.01, 0.12, -cav));
+  return { c, m: [0, 1 - meadow, 1 - ny, ao] };
+}
+
 function terrainGeo() {
   const rings = ringRadii(), nth = 280, NJ = nth + 1, NI = rings.length;
   const n = NI * NJ;
   const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), mat = new Float32Array(n * 4);
-  const C = {
-    green: linA(0x86a04e, 0.55), dry: linA(0xc9b46c, 0.62), clay: linA(0xa88a6a, 0.55)
-  };
   for (let i = 0; i < NI; i++) {
     const r = rings[i];
-    const e = Math.max(0.04, r * 0.008);
     for (let j = 0; j < NJ; j++) {
       const th = -TH + 2 * TH * j / nth;
       const x = r * Math.sin(th), z = -r * Math.cos(th);
-      const y = W.H(x, z);
-      const o = i * NJ + j;
-      pos[o * 3] = x; pos[o * 3 + 1] = y; pos[o * 3 + 2] = z;
-      const hx = W.H(x + e, z) - W.H(x - e, z), hz = W.H(x, z + e) - W.H(x, z - e);
-      const nv = new THREE.Vector3(-hx, 2 * e, -hz).normalize();
-      nor[o * 3] = nv.x; nor[o * 3 + 1] = nv.y; nor[o * 3 + 2] = nv.z;
-      // the knoll's meadow, and fields beyond it
-      const kn = W.knoll(x, z);
-      const meadow = sstep(0.42, 0.6, kn + 0.06 * (W.N.fbm(x / 25, z / 25, 2) - 0.5));
-      const dryK = sstep(0.32, 0.72, W.N2.fbm(x / 9 + 2, z / 9 + 5, 3));
-      const c = mulA(mixA(C.green, C.dry, 0.2 + 0.75 * dryK), 0.9 + 0.2 * W.N3.fbm(x / 3 + 7, z / 3 + 1, 2));
-      col[o * 3] = c[0]; col[o * 3 + 1] = c[1]; col[o * 3 + 2] = c[2];
-      // hollows a little darker, crests a little lighter: the land's own shading
-      const ec = Math.max(1.5, r * 0.02);
-      const cav = (W.H(x + ec, z) + W.H(x - ec, z) + W.H(x, z + ec) + W.H(x, z - ec) - 4 * y) / ec;
-      const ao = (1 - 0.3 * sstep(0.01, 0.16, cav)) * (1 + 0.07 * sstep(0.01, 0.12, -cav));
-      mat[o * 4] = 0; mat[o * 4 + 1] = 1 - meadow; mat[o * 4 + 2] = 1 - nv.y; mat[o * 4 + 3] = ao;
+      const o = i * NJ + j, g = groundAt(x, z, r);
+      pos[o * 3] = x; pos[o * 3 + 1] = g.y; pos[o * 3 + 2] = z;
+      nor[o * 3] = g.nv.x; nor[o * 3 + 1] = g.nv.y; nor[o * 3 + 2] = g.nv.z;
+      col.set(g.c, o * 3);
+      mat.set(g.m, o * 4);
     }
   }
-  // What the eye can never see (it only turns, never moves): a vertex under
-  // the highest slope seen so far along its azimuth is behind a crest.
-  const hidden = new Uint8Array(n);
-  for (let j = 0; j < NJ; j++) {
-    let top = -1e9;
-    for (let i = 0; i < NI; i++) {
-      const o = i * NJ + j, rr = rings[i];
-      const tn = (pos[o * 3 + 1] - CAM_Y) / rr;
-      if (tn < top - 0.003) hidden[o] = 1;
-      top = Math.max(top, tn);
+  // What an eye in its usual place (it only turns there) can never see: a vertex under
+  // the highest slope seen so far along its azimuth is behind a crest. A viewer who
+  // walks round an avatar also looks from higher up: what is hidden from the
+  // camera's place but not from there is a mesh of its own (`over`).
+  const hiddenFrom = (eye) => {
+    const hidden = new Uint8Array(n);
+    for (let j = 0; j < NJ; j++) {
+      let top = -1e9;
+      for (let i = 0; i < NI; i++) {
+        const o = i * NJ + j, rr = rings[i];
+        const tn = (pos[o * 3 + 1] - eye) / rr;
+        if (tn < top - 0.003) hidden[o] = 1;
+        top = Math.max(top, tn);
+      }
     }
-  }
-  const idx = [];
+    return hidden;
+  };
+  const low = hiddenFrom(CAM_Y), high = hiddenFrom(CAM_Y + 1);
+  const idx = [], more = [];
   for (let i = 0; i < NI - 1; i++) {
     for (let j = 0; j < nth; j++) {
       const a = i * NJ + j, b = a + 1, c = a + NJ, d = c + 1;
-      if (hidden[a] && hidden[b] && hidden[c] && hidden[d]) continue;
-      idx.push(a, b, d, a, d, c);
+      if (!(low[a] && low[b] && low[c] && low[d])) idx.push(a, b, d, a, d, c);
+      else if (!(high[a] && high[b] && high[c] && high[d])) more.push(a, b, d, a, d, c);
     }
   }
-  const g = new THREE.BufferGeometry();
+  const g = new THREE.BufferGeometry(), far = new THREE.BufferGeometry(), over = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setAttribute('aMat', new THREE.BufferAttribute(mat, 4));
-  g.setIndex(new THREE.Uint32BufferAttribute(idx, 1));
+  for (const [name, attr] of Object.entries(g.attributes)) { far.setAttribute(name, attr); over.setAttribute(name, attr); }
+  // (in two: from behind, only the ground near the camera's place is in the picture)
+  const at = idx.findIndex((o) => rings[Math.floor(o / NJ)] >= NEAR), cut = at - at % 3;
+  g.setIndex(new THREE.Uint32BufferAttribute(idx.slice(0, cut), 1));
+  far.setIndex(new THREE.Uint32BufferAttribute(idx.slice(cut), 1));
+  over.setIndex(new THREE.Uint32BufferAttribute(more, 1));
   g.computeBoundingSphere();
+  // (the land behind starts from this one's two edges)
+  g.userData = { rings, NJ, far, over };
   return g;
 }
 
@@ -312,6 +359,17 @@ function cypressGeo(rng, h, R) {
   }, 14, 26);
 }
 
+const CYP = linA(0x34482a, 1.0), PINEC = linA(0x405634, 1.0), OLV = linA(0x8f977c, 0.72);
+const BARK = linA(0x6b5a4c, 0.55), OBARK = linA(0x6e665a, 0.6);
+const foliage = (g, rgb, tuft, shellFn, jit = 0.12) => paintFn(g,
+  (P) => mulA(rgb, 1 + jit * (W.N3.fbm(P[0] * 0.35 + 3, P[2] * 0.35 + P[1] * 0.2, 2) - 0.5) * 2),
+  (P, Nn) => [2, 0, tuft, shellFn(P, Nn)]);
+function cypressAt(rng, list, x, z, h, w = 0.085) {
+  const g = cypressGeo(rng, h, h * w * rng.range(0.9, 1.1));
+  g.translate(x, W.H(x, z) - 0.4, z);
+  list.push(foliage(g, CYP, 0.5, (P) => 0.7 + 0.3 * sstep(0, 3, P[1] - W.H(x, z)), 0.08));
+}
+
 // A heap of smooth clumps (a tree's crown): each an icosphere squashed and
 // lumped, its normals leaning toward the whole crown's so the heap reads as
 // one mass with soft lobes. `crownC` / `crownR`: the crown's centre and radii.
@@ -336,6 +394,14 @@ function clumpGeo(cx, cy, cz, rx, ry, rz, detail, Nn, seed, crownC, crownR, lean
     nr.setXYZ(i, v.x, v.y, v.z);
   }
   return g;
+}
+
+// A lone oak far out in the fields, of size s.
+function oakAt(rng, list, x, z, s) {
+  const gy = W.H(x, z);
+  list.push(paint(limbGeo([x, gy - 0.5, z], [x, gy + s * 0.8, z], 0.5, 0.35, null, 6, 2), BARK, [3, 0, 0, 0]));
+  const g = clumpGeo(x, gy + s * 1.35, z, s, s * 0.72, s, 2, W.N, rng() * 40, [x, gy + s * 1.3, z], [s, s * 0.7, s], 0.3);
+  list.push(foliage(g, linA(0x40552c, 0.85), 1.2, () => 0.85, 0.12));
 }
 
 // The cards on one clump of a crown (LEAF_PATCH): `n` of them over the side the
@@ -372,6 +438,17 @@ function leafCards(out, rng, c, r, n, size, rgbA, rgbB, kind, crownC, crownR, le
   }
 }
 
+function leafGeo(leaf) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(leaf.P, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(leaf.N, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(leaf.C, 3));
+  g.setAttribute('aLeaf', new THREE.Float32BufferAttribute(leaf.A, 4));
+  g.setIndex(leaf.I);
+  g.computeBoundingSphere();
+  return g;
+}
+
 // A tapered, bent tube from a to b (limbs, trunks), smooth.
 function limbGeo(a, b, r0, r1, bendV, segs = 8, rows = 6) {
   const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), bend = new THREE.Vector3(...(bendV || [0, 0, 0]));
@@ -401,12 +478,110 @@ function hipRoof(w, d, y0, h, ox = 0, oz = 0) {
   return g;
 }
 
+const STONE = linA(0xc9a57a, 0.68), STONE2 = linA(0xbf9a72, 0.62), ROOF = linA(0xb5683f, 0.62);
+
 // A box wall that knows its facade coordinates (aMat.zw: along, up), for the
 // windows the shader draws on it. Built at the origin, then transformed.
 function wallBox(w, h, d, x, y, z, rgb, windows) {
   const g = K.boxAt(w, h, d, x, y, z).toNonIndexed();
   g.deleteAttribute('uv');
   return paintFn(g, () => rgb, (P, Nn) => [windows ? 4 : 5, 0, Math.abs(Nn[0]) > 0.5 ? P[2] - z + d / 2 : P[0] - x + w / 2, P[1]]);
+}
+
+function farmGeo(x, y, z, turn) {
+  const g = K.merge([wallBox(12, 7, 7, 0, -3, 0, STONE, false), paint(hipRoof(12.8, 7.8, 4, 1.8), ROOF, [6, 0, 0, 0])]);
+  g.rotateY(turn);
+  return g.translate(x, y, z);
+}
+
+// The lights at dusk, a quad each, facing the camera's place.
+function glowGeo(glows) {
+  return K.merge(glows.map((gl) => {
+    const q = new THREE.PlaneGeometry(gl.size, gl.size);
+    q.lookAt(new THREE.Vector3(-gl.p[0], CAM_Y - gl.p[1], -gl.p[2]));
+    q.translate(...gl.p);
+    q.deleteAttribute('normal');
+    const n = q.getAttribute('position').count;
+    const a = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) a.set([gl.kind, gl.phase, gl.gain, gl.period], i * 4);
+    q.setAttribute('aGlow', new THREE.BufferAttribute(a, 4));
+    return q.index ? q.toNonIndexed() : q;
+  }));
+}
+
+const GR = linA(0x6c9a3a, 0.55), GD = linA(0xc6ad5c, 0.6), GT = linA(0xe2d6a0, 0.7);
+const POP = linA(0xd2332a, 0.75), CHA = linA(0xf2efe2, 0.8), EYEC = linA(0xe8c23a, 0.7);
+// Long grass and flowers, gathered into one mesh: every blade, poppy and chamomile
+// is a few triangles (CARD_PATCH).
+function cards(rng) {
+  const P = [], Nn = [], Cc = [], A = [];
+  const push = (p, n, c, a) => { P.push(...p); Nn.push(...n); Cc.push(...c); A.push(...a); };
+  // A blade is its centre line (position) and a half-width per vertex
+  // (aCard.w, signed by side): the vertex shader turns it to face the
+  // camera and never lets it be thinner than the redraw's pixel.
+  const blade = (bx, by, bz, h, w, lean, dirA, ph, col, segs = 3, nh = 0.3) => {
+    const dx = Math.cos(dirA), dz = Math.sin(dirA);
+    const pts = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const off = lean * t * t * h;
+      const ww = w * (1 - 0.72 * Math.pow(t, 1.3)) * 0.5;
+      pts.push([[bx + dx * off, by + h * t * (1 - 0.18 * lean * t), bz + dz * off], ww, t, h * t]);
+    }
+    const nrm = [dx * nh, 0.85, dz * nh];
+    for (let s = 0; s < segs; s++) {
+      const [a, wa, t0, h0] = pts[s], [b, wb, t1, h1] = pts[s + 1];
+      const c0 = mixA(col, GT, t0 * 0.55), c1 = mixA(col, GT, t1 * 0.55);
+      push(a, nrm, c0, [0, h0, ph, -wa]); push(a, nrm, c0, [0, h0, ph, wa]); push(b, nrm, c1, [0, h1, ph, wb]);
+      push(a, nrm, c0, [0, h0, ph, -wa]); push(b, nrm, c1, [0, h1, ph, wb]); push(b, nrm, c1, [0, h1, ph, -wb]);
+    }
+  };
+  // poppy heads: shallow red cups; chamomile: white discs with a yellow eye
+  // (its open side leans to +z, toward the camera, or `turn` round from there)
+  const cup = (x, y, z, rad, col, ph, turn = 0) => {
+    // four crumpled petals, two inside two, round a dark heart
+    const lx = rng.range(-0.45, 0.45), lz = rng.range(-0.1, 0.6), hh = y - W.H(x, z), a0 = rng() * 6.28;
+    const tx = turn ? lx * Math.cos(turn) + lz * Math.sin(turn) : lx, tz = turn ? lz * Math.cos(turn) - lx * Math.sin(turn) : lz;
+    const dark = mulA(col, 0.12);
+    for (let q = 0; q < 4; q++) {
+      const am = a0 + q * Math.PI / 2, open = (q % 2 ? 1.0 : 0.82) * rad, wd = 0.95;
+      const at = (u, v) => {
+        const an = am + (u - 0.5) * 2 * wd, crimp = 1 + 0.10 * Math.sin(u * 17 + q * 3 + ph * 5) * v;
+        const rr = open * 1.25 * Math.sin(v * 1.45) * crimp * (1 - 0.18 * sq(2 * u - 1) * v), up = rad * (0.95 * v * v + 0.06 * Math.sin(u * 12 + q)) * (q % 2 ? 0.8 : 1);
+        const px = Math.cos(an) * rr, pz = Math.sin(an) * rr;
+        return [x + px + up * tx, y + up - px * tx - pz * tz, z + pz + up * tz];
+      };
+      const nU = 4, nV = 3;
+      const nrm = (u) => { const an = am + (u - 0.5) * 2 * wd; return [Math.cos(an) * 0.5 + tx, 0.75, Math.sin(an) * 0.5 + tz]; };
+      const cc = (v) => mixA(dark, col, sstep(0.12, 0.45, v));
+      for (let i = 0; i < nU; i++) for (let j = 0; j < nV; j++) {
+        const u0 = i / nU, u1 = (i + 1) / nU, v0 = j / nV, v1 = (j + 1) / nV;
+        const quad = [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]];
+        for (const [u, v] of quad) push(at(u, v), nrm(u), cc(v), [1, hh, ph, 0]);
+      }
+    }
+    // its stem
+    blade(x, W.H(x, z) - 0.02, z, hh + 0.02, 0.007, 0, 0, ph, mulA(GR, 0.72));
+  };
+  const disc = (x, y, z, rad, col, eye, ph) => {
+    for (let s = 0; s < 6; s++) {
+      const a0 = s / 6 * Math.PI * 2, a1 = (s + 1) / 6 * Math.PI * 2;
+      const hh = y - W.H(x, z);
+      push([x, y + 0.002, z], [0, 1, 0], eye, [2, hh, ph, 0]);
+      push([x + Math.cos(a1) * rad, y, z + Math.sin(a1) * rad * 0.8], [0, 1, 0], col, [2, hh, ph, 0]);
+      push([x + Math.cos(a0) * rad, y, z + Math.sin(a0) * rad * 0.8], [0, 1, 0], col, [2, hh, ph, 0]);
+    }
+  };
+  const geometry = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(Cc, 3));
+    g.setAttribute('aCard', new THREE.Float32BufferAttribute(A, 4));
+    g.computeBoundingSphere();
+    return g;
+  };
+  return { blade, cup, disc, geometry };
 }
 
 // --- GLSL ----------------------------------------------------------------------------------
@@ -841,13 +1016,14 @@ void main() {
   gl_FragColor = vec4(engFog(e, vWorld) - engFog(vec3(0.0), vWorld), 1.0);
 }`;
 
-const CUMN = 8;
+const CUMN = 8, CUMB = 5;              // the clouds in front; more behind, looked for only from there
 const SKY_HEAD = `
 uniform vec3 uDusk;        // the orange band low over the key side at dusk
 uniform vec3 uMidN;        // the evening's middle sky
 uniform vec3 uMid;         // the day's: pale blue a few degrees up
-uniform vec4 uCuA[${CUMN}]; // azimuth, base elevation, half-width, height (rad)
-uniform vec4 uCuB[${CUMN}]; // seed, skew, brightness, 0
+uniform vec4 uCuA[${CUMN + CUMB}]; // azimuth, base elevation, half-width, height (rad)
+uniform vec4 uCuB[${CUMN + CUMB}]; // seed, skew, brightness, 0
+uniform int uCuN;
 uniform vec3 uCuLit; uniform vec3 uCuShade; uniform vec3 uCuLitN; uniform vec3 uCuShadeN;
 vec3 ctrGrad(vec3 dir) {
   float e = dir.y;
@@ -893,6 +1069,17 @@ const SKY_FRAG = `
     vec3 cc = mix(cu.rgb, mix(uHorizon, uHorizonN, uNight), 0.5 * (1.0 - sstep(0.0, 0.14, el)));
     c = mix(c, cc, cu.a);
   }
+  // Behind the camera the front's heaps stand again, turned round: there the sun is
+  // on the other hand.
+  for (int i = ${CUMN}; i < uCuN; i++) {
+    vec4 A = uCuA[i];
+    float d = mod(az - A.x + 9.424778, 6.283185) - 3.141593;
+    vec2 l = vec2(-d / A.z, (el - A.y) / A.w);
+    if (l.y < -0.16 || l.y > 1.2 || abs(l.x) > 1.3) continue;
+    vec4 cu = cumulus(int(uCuB[i].w), l, uCuB[i], pxA / A.w);
+    vec3 cc = mix(cu.rgb, mix(uHorizon, uHorizonN, uNight), 0.5 * (1.0 - sstep(0.0, 0.14, el)));
+    c = mix(c, cc, cu.a);
+  }
   gl_FragColor = vec4(c, 0.0);
 `;
 
@@ -923,6 +1110,10 @@ export default {
       [-26, 14.5, 9.5, 7.5, 0.97], [-38, 24, 6.5, 5.0, 0.95], [24, 12.0, 11.5, 9.5, 1.0],
       [38, 20.5, 7.5, 6.5, 0.98], [-33, 2.2, 9.0, 4.6, 0.92], [34, 2.4, 9.0, 5.0, 0.94], [7, 21, 7, 3.6, 0.97], [-9, 2.0, 8, 2.6, 0.9]
     ];
+    // behind: the same, and which of the front's heaps it is
+    const cumBack = [
+      [88, 13, 10.5, 8.5, 0.95, 2], [128, 3, 9.5, 4.8, 0.92, 4], [168, 17, 9.0, 7.0, 0.96, 0], [-152, 4, 10, 5.4, 0.93, 5], [-108, 20, 8.5, 6.6, 0.96, 3]
+    ];
     const cu = cumulusAtlas(k, { seed: 0x77a1, sun: SUN, sunN: new THREE.Vector3(0.9, 0.05, -0.42).normalize(),
       clouds: cum.map((c, i) => ({ seed: i * 2.9 + 1.5, aspect: c[2] / c[3], az: D(c[0]) })) });
     skyO.fragmentHead = cu.glsl + SKY_HEAD;
@@ -931,8 +1122,10 @@ export default {
       uDusk: { value: new THREE.Color(0, 0, 0) },
       uMidN: { value: shows(0xc48a8a, 0.25) },
       uMid: { value: shows(0xb2d4e8) },
-      uCuA: { value: cum.map((c) => new THREE.Vector4(D(c[0]), D(c[1]), D(c[2]), D(c[3]))) },
-      uCuB: { value: cum.map((c, i) => new THREE.Vector4(i * 3.7 + 0.5, rng.range(-1, 1), c[4], sstep(-20, 40, c[0]) * 0.8)) },
+      uCuN: { value: CUMN },
+      uCuA: { value: cum.concat(cumBack).map((c) => new THREE.Vector4(D(c[0]), D(c[1]), D(c[2]), D(c[3]))) },
+      uCuB: { value: cum.map((c, i) => new THREE.Vector4(i * 3.7 + 0.5, rng.range(-1, 1), c[4], 0))
+        .concat(cumBack.map((c) => new THREE.Vector4(0, 0, c[4], c[5]))) },
       uCuLit: { value: shows(0xfff2d2) }, uCuShade: { value: shows(0x93a4c0) },
       uCuLitN: { value: shows(0xeaa688, 0.25) }, uCuShadeN: { value: shows(0x7c6a92, 0.25) }
     });
@@ -990,18 +1183,18 @@ export default {
     st.worldU = worldU;
     const patch = Object.assign({}, WORLD_PATCH, { uniforms: worldU });
     const worldMat = k.std({ vertexColors: true, roughness: 0.9, metalness: 0, receiver: 0.4, patch });
-    const terrain = new THREE.Mesh(terrainGeo(), worldMat);
-    terrain.frustumCulled = false;
-    terrain.receiveShadow = true;
-    k.scene.add(terrain);
+    const landGeo = terrainGeo(), { far: farGeo, over: overGeo } = landGeo.userData;
+    const [nearLand, farLand, over] = [landGeo, farGeo, overGeo].map((g) => {
+      const m = new THREE.Mesh(g, worldMat);
+      m.frustumCulled = false;
+      m.receiveShadow = true;
+      k.scene.add(m);
+      return m;
+    });
+    over.visible = false;
 
     // --- trees, buildings, bales -------------------------------------------------------------
     const near = [], far = [];
-    const CYP = linA(0x34482a, 1.0), PINEC = linA(0x405634, 1.0), OLV = linA(0x8f977c, 0.72);
-    const BARK = linA(0x6b5a4c, 0.55), OBARK = linA(0x6e665a, 0.6);
-    const foliage = (g, rgb, tuft, shellFn, jit = 0.12) => paintFn(g,
-      (P) => mulA(rgb, 1 + jit * (W.N3.fbm(P[0] * 0.35 + 3, P[2] * 0.35 + P[1] * 0.2, 2) - 0.5) * 2),
-      (P, Nn) => [2, 0, tuft, shellFn(P, Nn)]);
 
     // cypresses along the road, alternate sides; two by the casale; then the far ones
     rng = k.rng(SEED + 2);
@@ -1024,21 +1217,16 @@ export default {
       }
       cyps.push([CAS.x + 22, CAS.z + 4, 16.5], [CAS.x - 16, CAS.z - 14, 15]);
     }
-    const cypressAt = (list, x, z, h, w = 0.085) => {
-      const g = cypressGeo(rng, h, h * w * rng.range(0.9, 1.1));
-      g.translate(x, W.H(x, z) - 0.4, z);
-      list.push(foliage(g, CYP, 0.5, (P) => 0.7 + 0.3 * sstep(0, 3, P[1] - W.H(x, z)), 0.08));
-    };
-    for (const [x, z, h] of cyps) cypressAt(near, x, z, h);
+    for (const [x, z, h] of cyps) cypressAt(rng, near, x, z, h);
     st.cypresses = cyps.length;
     // the cypress ring on its knoll, far left; pairs on the far hills
     for (let i = 0; i < 9; i++) {
       const a = i / 9 * Math.PI * 2;
-      cypressAt(far, -430 + Math.cos(a) * 9, -880 + Math.sin(a) * 9, rng.range(14, 18));
+      cypressAt(rng, far, -430 + Math.cos(a) * 9, -880 + Math.sin(a) * 9, rng.range(14, 18));
     }
     for (const [x, z] of [[520, -1300], [-900, -1700], [760, -2100], [-1300, -2600], [1100, -1500], [-640, -1450]]) {
-      cypressAt(far, x, z, rng.range(14, 18), 0.1);
-      cypressAt(far, x + rng.range(5, 9), z + rng.range(-4, 4), rng.range(12, 17), 0.1);
+      cypressAt(rng, far, x, z, rng.range(14, 18), 0.1);
+      cypressAt(rng, far, x + rng.range(5, 9), z + rng.range(-4, 4), rng.range(12, 17), 0.1);
     }
 
     const leaf = { P: [], N: [], C: [], A: [], I: [] };
@@ -1102,15 +1290,11 @@ export default {
     // lone oaks out in the fields
     rng = k.rng(SEED + 5);
     for (const [x, z, s] of [[-330, -700, 6.5], [380, -820, 7], [-620, -1100, 7.5], [470, -560, 5.5]]) {
-      const gy = W.H(x, z);
-      far.push(paint(limbGeo([x, gy - 0.5, z], [x, gy + s * 0.8, z], 0.5, 0.35, null, 6, 2), BARK, [3, 0, 0, 0]));
-      const g = clumpGeo(x, gy + s * 1.35, z, s, s * 0.72, s, 2, W.N, rng() * 40, [x, gy + s * 1.3, z], [s, s * 0.7, s], 0.3);
-      far.push(foliage(g, linA(0x40552c, 0.85), 1.2, () => 0.85, 0.12));
+      oakAt(rng, far, x, z, s);
     }
 
     // the casale: stone, a low hipped roof, its dovecote tower; a wing, the
     // barn and a haystack along the crest
-    const STONE = linA(0xc9a57a, 0.68), STONE2 = linA(0xbf9a72, 0.62), ROOF = linA(0xb5683f, 0.62);
     const casale = [];
     {
       const parts = [];
@@ -1158,10 +1342,7 @@ export default {
     const farms = [[-560, -1250], [640, -1500], [-1100, -2300], [1250, -2600], [-1700, -3300], [1900, -3600], [-2600, -5200], [2500, -4800], [-820, -1080], [1500, -2050]];
     for (const [x, z] of farms) {
       const y = W.H(x, z);
-      const a = rng() * Math.PI;
-      const g = K.merge([wallBox(12, 7, 7, 0, -3, 0, STONE, false), paint(hipRoof(12.8, 7.8, 4, 1.8), ROOF, [6, 0, 0, 0])]);
-      g.rotateY(a); g.translate(x, y, z);
-      far.push(g);
+      far.push(farmGeo(x, y, z, rng() * Math.PI));
       const d = Math.hypot(x, z);
       // in front of the house, toward the camera
       glows.push({ p: [x - x / d * 9, y + 3, z - z / d * 9], size: Math.max(7, d * 0.011), kind: 1, gain: 6.0, phase: 0, period: 1 });
@@ -1195,17 +1376,12 @@ export default {
     const nearMesh = new THREE.Mesh(K.merge(near), worldMat);
     nearMesh.castShadow = true; nearMesh.receiveShadow = true;
     k.scene.add(nearMesh);
+    let leafMat, leaves;
     {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(leaf.P, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(leaf.N, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(leaf.C, 3));
-      g.setAttribute('aLeaf', new THREE.Float32BufferAttribute(leaf.A, 4));
-      g.setIndex(leaf.I);
-      g.computeBoundingSphere();
-      const m = new THREE.Mesh(g, k.std({ vertexColors: true, roughness: 0.85, metalness: 0, alphaTest: 0.5, alphaToCoverage: k.quality.samples > 0, receiver: 0.4,
-        patch: Object.assign({}, LEAF_PATCH, { uniforms: { uSunCol: worldU.uSunCol } }) }));
-      k.scene.add(m);
+      leafMat = k.std({ vertexColors: true, roughness: 0.85, metalness: 0, alphaTest: 0.5, alphaToCoverage: k.quality.samples > 0, receiver: 0.4,
+        patch: Object.assign({}, LEAF_PATCH, { uniforms: { uSunCol: worldU.uSunCol } }) });
+      leaves = new THREE.Mesh(leafGeo(leaf), leafMat);
+      k.scene.add(leaves);
     }
     const farMesh = new THREE.Mesh(K.merge(far), worldMat);
     farMesh.receiveShadow = true;
@@ -1231,60 +1407,29 @@ export default {
       const x = r * Math.sin(th), z = -r * Math.cos(th);
       glows.push({ p: [x, W.H(x, z) + rng.range(0.35, 1.0), z], size: 0.16, kind: 3, gain: 3.5, phase: rng(), period: rng.range(6, 11) });
     }
+    let glowMat, lights;
     {
-      const quads = glows.map((gl) => {
-        const q = new THREE.PlaneGeometry(gl.size, gl.size);
-        q.lookAt(new THREE.Vector3(-gl.p[0], CAM_Y - gl.p[1], -gl.p[2]));
-        q.translate(...gl.p);
-        q.deleteAttribute('normal');
-        const n = q.getAttribute('position').count;
-        const a = new Float32Array(n * 4);
-        for (let i = 0; i < n; i++) a.set([gl.kind, gl.phase, gl.gain, gl.period], i * 4);
-        q.setAttribute('aGlow', new THREE.BufferAttribute(a, 4));
-        return q.index ? q.toNonIndexed() : q;
-      });
       const glowU = {
         uWarm: { value: lin(0xffb066) }, uTown: { value: lin(0xffc98a) }, uFire: { value: lin(0xd8f070) },
         uOn: { value: new THREE.Vector2(0, 0) }
       };
-      const glowMat = k.shader({
+      glowMat = k.shader({
         uniforms: glowU, transparent: true, additive: true, depthWrite: false, side: THREE.DoubleSide,
         vertexShader: k.GLSL_VERTEX + GLOW_DECL + GLOW_VERT,
         fragmentShader: k.GLSL_FRAGMENT + GLOW_DECL + GLOW_FRAG
       });
-      const gm = new THREE.Mesh(K.merge(quads), glowMat);
-      gm.frustumCulled = false;
-      gm.renderOrder = 20;
-      k.scene.add(gm);
+      lights = new THREE.Mesh(glowGeo(glows), glowMat);
+      lights.frustumCulled = false;
+      lights.renderOrder = 20;
+      k.scene.add(lights);
       st.glowU = glowU;
     }
 
     // --- long grass, poppies and chamomile in the bottom corners ------------------------------------
     rng = k.rng(SEED + 9);
+    let cardMat, grass;
     {
-      const P = [], Nn = [], Cc = [], A = [];
-      const push = (p, n, c, a) => { P.push(...p); Nn.push(...n); Cc.push(...c); A.push(...a); };
-      const GR = linA(0x6c9a3a, 0.55), GD = linA(0xc6ad5c, 0.6), GT = linA(0xe2d6a0, 0.7);
-      // A blade is its centre line (position) and a half-width per vertex
-      // (aCard.w, signed by side): the vertex shader turns it to face the
-      // camera and never lets it be thinner than the redraw's pixel.
-      const blade = (bx, by, bz, h, w, lean, dirA, ph, col, segs = 3, nh = 0.3) => {
-        const dx = Math.cos(dirA), dz = Math.sin(dirA);
-        const pts = [];
-        for (let s = 0; s <= segs; s++) {
-          const t = s / segs;
-          const off = lean * t * t * h;
-          const ww = w * (1 - 0.72 * Math.pow(t, 1.3)) * 0.5;
-          pts.push([[bx + dx * off, by + h * t * (1 - 0.18 * lean * t), bz + dz * off], ww, t, h * t]);
-        }
-        const nrm = [dx * nh, 0.85, dz * nh];
-        for (let s = 0; s < segs; s++) {
-          const [a, wa, t0, h0] = pts[s], [b, wb, t1, h1] = pts[s + 1];
-          const c0 = mixA(col, GT, t0 * 0.55), c1 = mixA(col, GT, t1 * 0.55);
-          push(a, nrm, c0, [0, h0, ph, -wa]); push(a, nrm, c0, [0, h0, ph, wa]); push(b, nrm, c1, [0, h1, ph, wb]);
-          push(a, nrm, c0, [0, h0, ph, -wa]); push(b, nrm, c1, [0, h1, ph, wb]); push(b, nrm, c1, [0, h1, ph, -wb]);
-        }
-      };
+      const { blade, cup, disc, geometry } = cards(rng);
       const nT = Math.round(190 * Math.max(0.6, k.quality.particles));
       for (let i = 0; i < nT; i++) {
         const side = i % 2 ? 1 : -1;
@@ -1298,41 +1443,6 @@ export default {
             rng.range(0.25, 0.85), rng() * Math.PI * 2, ph + rng.range(-0.4, 0.4), mixA(col, GD, rng() * 0.3));
         }
       }
-      // poppy heads: shallow red cups; chamomile: white discs with a yellow eye
-      const cup = (x, y, z, rad, col, ph) => {
-        // four crumpled petals, two inside two, round a dark heart
-        const tx = rng.range(-0.45, 0.45), tz = rng.range(-0.1, 0.6), hh = y - W.H(x, z), a0 = rng() * 6.28;
-        const dark = mulA(col, 0.12);
-        for (let q = 0; q < 4; q++) {
-          const am = a0 + q * Math.PI / 2, open = (q % 2 ? 1.0 : 0.82) * rad, wd = 0.95;
-          const at = (u, v) => {
-            const an = am + (u - 0.5) * 2 * wd, crimp = 1 + 0.10 * Math.sin(u * 17 + q * 3 + ph * 5) * v;
-            const rr = open * 1.25 * Math.sin(v * 1.45) * crimp * (1 - 0.18 * sq(2 * u - 1) * v), up = rad * (0.95 * v * v + 0.06 * Math.sin(u * 12 + q)) * (q % 2 ? 0.8 : 1);
-            const px = Math.cos(an) * rr, pz = Math.sin(an) * rr;
-            return [x + px + up * tx, y + up - px * tx - pz * tz, z + pz + up * tz];
-          };
-          const nU = 4, nV = 3;
-          const nrm = (u) => { const an = am + (u - 0.5) * 2 * wd; return [Math.cos(an) * 0.5 + tx, 0.75, Math.sin(an) * 0.5 + tz]; };
-          const cc = (v) => mixA(dark, col, sstep(0.12, 0.45, v));
-          for (let i = 0; i < nU; i++) for (let j = 0; j < nV; j++) {
-            const u0 = i / nU, u1 = (i + 1) / nU, v0 = j / nV, v1 = (j + 1) / nV;
-            const quad = [[u0, v0], [u1, v0], [u1, v1], [u0, v0], [u1, v1], [u0, v1]];
-            for (const [u, v] of quad) push(at(u, v), nrm(u), cc(v), [1, hh, ph, 0]);
-          }
-        }
-        // its stem
-        blade(x, W.H(x, z) - 0.02, z, hh + 0.02, 0.007, 0, 0, ph, mulA(GR, 0.72));
-      };
-      const disc = (x, y, z, rad, col, eye, ph) => {
-        for (let s = 0; s < 6; s++) {
-          const a0 = s / 6 * Math.PI * 2, a1 = (s + 1) / 6 * Math.PI * 2;
-          const hh = y - W.H(x, z);
-          push([x, y + 0.002, z], [0, 1, 0], eye, [2, hh, ph, 0]);
-          push([x + Math.cos(a1) * rad, y, z + Math.sin(a1) * rad * 0.8], [0, 1, 0], col, [2, hh, ph, 0]);
-          push([x + Math.cos(a0) * rad, y, z + Math.sin(a0) * rad * 0.8], [0, 1, 0], col, [2, hh, ph, 0]);
-        }
-      };
-      const POP = linA(0xd2332a, 0.75), CHA = linA(0xf2efe2, 0.8), EYEC = linA(0xe8c23a, 0.7);
       const nP = Math.round(150 * Math.max(0.5, k.quality.particles));
       for (let i = 0; i < nP; i++) {
         const side = i % 2 ? 1 : -1;
@@ -1346,20 +1456,14 @@ export default {
         const x = r * Math.sin(th), z = -r * Math.cos(th);
         disc(x, W.H(x, z) + rng.range(0.18, 0.4), z, rng.range(0.016, 0.022), CHA, EYEC, rng() * 6.28);
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(Cc, 3));
-      g.setAttribute('aCard', new THREE.Float32BufferAttribute(A, 4));
-      g.computeBoundingSphere();
       const cardU = { uSway: { value: new THREE.Vector3(0.015, 0, 0.5) }, uTransCol: { value: new THREE.Color(0, 0, 0) },
         uGroundCol: { value: new THREE.Color().setRGB(...mixA(GR, GD, 0.6)) } };
-      const cardMat = k.std({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide, receiver: 0.5,
+      cardMat = k.std({ vertexColors: true, roughness: 0.8, metalness: 0, side: THREE.DoubleSide, receiver: 0.5,
         patch: Object.assign({}, CARD_PATCH, { uniforms: cardU }) });
-      const cards = new THREE.Mesh(g, cardMat);
-      cards.frustumCulled = false;
-      cards.receiveShadow = true;
-      k.scene.add(cards);
+      grass = new THREE.Mesh(geometry(), cardMat);
+      grass.frustumCulled = false;
+      grass.receiveShadow = true;
+      k.scene.add(grass);
       st.cardU = cardU;
     }
 
@@ -1368,6 +1472,45 @@ export default {
       fog: shows(0xd9cdb6), fogN: shows(0x9a88b0, 0.25)
     };
     k.shadowsChanged();
+
+    // --- the rest of the circle --------------------------------------------------------------
+    // Most people never look there. It is built once the camera leaves its place, a few
+    // milliseconds a redraw, or all at once when it is already in the picture.
+    let job = null, back = null;
+    const behind = (budget) => {
+      if (!job) job = landBehind(k, W, {
+        TH, SEED, SUN, CHAPEL, CAM_Y, front: landGeo, worldMat, leafMat, cardMat, glowMat, groundAt, groundLook, cypressAt, oakAt, farmGeo,
+        clumpGeo, limbGeo, leafCards, leafGeo, foliage, wallBox, paint, glowGeo, cards, linA, mixA, mulA,
+        BARK, OBARK, OLV, STONE, ROOF, GR, GD, POP
+      });
+      const until = performance.now() + budget;
+      let step;
+      do step = job.next(); while (!step.done && performance.now() < until);
+      if (!step.done) return;
+      back = step.value;
+      back.dusk(k.U.uNight.value);
+    };
+    const place = new THREE.Vector3(0, CAM_Y, 0), circle = around(TH, CAM_Y), landAt = [wedge(-TH, TH, CAM_Y), wedge(-TH, TH, CAM_Y, NEAR)];
+    // (what stands on the front's land reaches a little past its edges; the grass is in two
+    // halves, for it begins so near that one wedge of it is beside every camera)
+    const thingsAt = wedge(-TH - 0.15, TH + 0.15, CAM_Y, 15), grassAt = [wedge(-TH, -0.15, CAM_Y, 1.4), wedge(0.15, TH, CAM_Y, 1.4)];
+    k.scene.onBeforeRender = (r, sc, cam) => {
+      const seen = inView(cam), sectors = circle.map(seen), away = cam.position.distanceTo(place) > 0.01;
+      if (!back && sectors.some(Boolean)) behind(Infinity);
+      else if (!back && away) behind(8);
+      if (back) back.show(sectors, seen);
+      sky.mesh.material.uniforms.uCuN.value = away ? CUMN + CUMB : CUMN;
+      nearLand.visible = seen(landAt[0]);
+      farLand.visible = seen(landAt[1]);
+      over.visible = away && farLand.visible;
+      const front = seen(thingsAt);
+      leaves.visible = farMesh.visible = front;
+      grass.visible = grassAt.some(seen);
+      lights.visible = front || grass.visible;      // (the fireflies are in the grass)
+      // (the shadow map is drawn after this, once: its casters must be there)
+      nearMesh.visible = front || r.shadowMap.needsUpdate;
+    };
+    st.behind = () => back;
     return st;
   },
 
@@ -1390,6 +1533,7 @@ export default {
     k.fog({ density: 5.2e-4, falloff: 1 / 95, base: 0, max: 0.9, color: fc, sun: new THREE.Color(1.3, 0.74, 0.26).multiplyScalar(1 - n), sunDir: SUN });
     st.worldU.uCloudSh.value.z = 0.45 * (1 - n);
     st.cardU.uSway.value.set(0.008 + 0.03 * look.motion, look.motion * 0.02, 0.5);
+    if (st.behind()) st.behind().dusk(n);
     st.glowU.uOn.value.set(sstep(0.3, 0.85, n), sstep(0.6, 0.95, n));
   }
 };
