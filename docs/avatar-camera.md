@@ -436,6 +436,53 @@ late, and a missed one is behind the avatar for that picture. *Show my hands* do
 Checked with drawn 3D people and photographs of real hands: **not tried on a real face**, nor timed on a real
 graphics chip or a phone.
 
+## With your voice only (`avatar-voice`)
+
+For somebody with no camera, or who does not want it on. The switch **No camera, use my
+voice** is under the avatars in the call and in Settings → Video (both documents); with *no
+avatar* chosen it also puts one on. Off by default. `FaceAvatar.readCamera()` then says
+`voice`, and the camera is asked for on no path: start, `?video=1`, restart, flip, choice of
+a camera, preview, set-up, studio. The Camera button starts and stops the avatar as usual,
+also on a machine without a camera. What goes out is the same 70-byte frame, so older builds
+draw it.
+
+- **What it listens to** (`openEars()` in `src/avatar/voice.js`): the very track the room is
+  sent (`sentMicTrack()` in `main.js`), never a microphone of its own. It is asked for again at
+  every tick, so "join muted" (no track yet) and a changed microphone need nothing else. Muted
+  or push-to-talk up: the mouth is shut at the next frame. Our audio context sleeps after 3 s
+  with nothing sent and is closed at the end; the track itself is never stopped or cloned.
+- **The lips** (`createMouth()`): no model. Loudness over the room's own noise opens the
+  mouth; where the sound's middle lies shapes it (a low first band closes the jaw, a high
+  second one widens, a low one rounds, hiss shows the teeth).
+- **The rest** (`createLife()`) is invented: blinks, glances, a slow drift of the head, small
+  nods and brows while speaking. It takes "speaking" from the sound that is sent, so it gives
+  nothing away while muted. With reduced motion asked for in the system only the blinks (fewer)
+  and the lips are left.
+- **What stands aside**: the pixelated face and *Only replace my head* need a picture of you,
+  and *Looks like me* its pictures, taken before. Without them the random 3D face is worn; the
+  choice itself is kept for when the camera is back. Hands and tongue are not sent.
+
+**How good is it?** The mouth moves in time and the vowels differ (*ah*, *ee*, *oo*), but it
+does not read words. It cannot tell *m* from *n* or a dull *oo*, and *b* and *p* show only as
+the short drop in loudness they cause, so the lips often do not meet where they should. Music
+or another voice near the microphone moves the lips too. A small trained network (sound to
+visemes) would be the next step; none was trained.
+
+**Measured** in Chromium on a 4-core Linux machine with no GPU (22 s of vowel bursts, 17
+onsets, three peers on loopback, the guest's frames going through the host):
+
+| | noise suppression off | RNNoise |
+|---|---|---|
+| Sound in the sent track → frame sent, median (range) | 24 ms (4–48) | 22 ms (0–40) |
+| Same → frame at the other guest | 25 ms (5–49) | 23 ms (2–42) |
+| Same → sound at the other guest | 98 ms (75–130) | 93 ms (77–125) |
+| Lips before sound there | 71 ms (36–112) | 76 ms (48–101) |
+| Analysis, a tick (24 a second) | 0.1 ms | 0.1 ms |
+
+The receiver's easing (45 ms) then takes back part of the lead. Nothing delays the frames to
+match the sound: over a real network both move, and the host's hop adds to the frames only.
+**Not measured: a phone** (cost, battery), Safari, Firefox, a real network.
+
 ## Hands (`avatar-hands`)
 
 **Settings → Video → Show my hands**, off by default, a choice of the **sender**
@@ -612,6 +659,11 @@ hands read back by the real Hand Landmarker (skipped when not staged), and both
 switches. `reading the tongue`: the network against the numbers of its training, a tilted
 and a moved mouth, when it comes out and goes in, a quick move, how far, to which side and how far up,
 a file that does not load, up and down in four styles. `3D head: the further out the tongue`: the lower it hangs.
+
+`tests/e2e/unit-avatar-voice.spec.js`: the voice avatar, with synthetic sound: silence, noise
+and five sounds, muted and push-to-talk up, the frames that leave, a changed microphone,
+everything released, the camera asked for on no path, what stands aside, the switch in both
+documents. `tests/e2e/mesh-avatar-voice.spec.js` (`@mesh`): seen by another guest.
 
 `tests/e2e/unit-avatar-studio.spec.js`: recipes on the wire, the custom avatar here and at a
 receiver, when its recipe goes out, *Looks like me* in every style, and the studio in both

@@ -66,6 +66,7 @@ var FaceAvatar = (function () {
   var REST_T = [0, 0, -50];
 
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function mix(a, b, k) { return a + (b - a) * k; }
   function clamp01(v) { return clamp(+v || 0, 0, 1); }
   function i16(v) { return clamp(Math.round(+v || 0), -32767, 32767); }
 
@@ -515,6 +516,10 @@ var FaceAvatar = (function () {
   // For the guided set-up: opts.guide({ segment, names, glr }) returns what is fed every
   // look in place of the usual measuring: { feed(picture, landmarks or null, w, h, q,
   // shapes, shape), stop() }.
+  //
+  // With no camera: rawStream null and opts.voice, a function that returns the microphone's
+  // track as it is sent, or null. The face is then made from it (avatar/voice.js), and all
+  // that follows is the same: no runtime, no model, no camera, and always "a face".
   function startTracker(rawStream, onFrame, opts) {
     opts = opts || {};
     var hz = opts.hz || SEND_HZ;
@@ -528,6 +533,7 @@ var FaceAvatar = (function () {
     var openShot = null, shot = null, glasses = null;   // taking the photo of the one who looks like you,
     var master = null, photo = null, dressed = '';       // that photo, and as it is drawn in the style worn: { id, bytes, like }
     var guide = null, kept = null;
+    var ears = null, mouth = null, life = null, heardAt = 0;   // opts.voice
     var hands = [], handMisses = 0, landmarks = null;
     var tongueState = 'off', tongueReader = null, tongue = createTongueState(), tongueSeen = null, tongueMs = 0, tongueAt = 0;
     var stats = { traitBytes: 0, handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
@@ -596,7 +602,8 @@ var FaceAvatar = (function () {
     // the same task as the detection: picture and landmarks are of one moment.
     function trackLook(lm, shapes, picture) {
       var worn = avatarById(readStyle());
-      if (!worn.own && !_measuring.size) { if (lookState !== 'off' || kept) closeLook(); kept = null; return; }
+      var measuring = !opts.voice && _measuring.size;
+      if (!worn.own && !measuring) { if (lookState !== 'off' || kept) closeLook(); kept = null; return; }
       var me = worn.own ? keptMe() : null;
       if (me === undefined) return;
       if (me !== kept) { closeLook(); kept = me; }
@@ -604,8 +611,9 @@ var FaceAvatar = (function () {
         // Set up once: nothing to look at.
         traits = kept.traits; master = kept.photo;
         if (wearsPhoto(worn)) dress(worn);
-        if (!_measuring.size) return;
+        if (!measuring) return;
       }
+      if (opts.voice) return;   // nobody to look at
       if (lookState === 'off') {
         lookState = 'loading';
         var mine = hair = segmenter(function () { if (hair === mine) { closeLook(); lookState = 'failed'; } });
@@ -733,6 +741,7 @@ var FaceAvatar = (function () {
 
     function step() {
       timer = null;
+      if (!stopped && mouth) { listen(); return; }
       if (stopped || !landmarker) return;
       var interval = 1000 / hz;
       if (video.readyState < 2 || !video.videoWidth) { stats.waits++; schedule(interval); return; }
@@ -771,6 +780,26 @@ var FaceAvatar = (function () {
         try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: points.side, tongueUp: points.up, hands: hands }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
         lookMs = performance.now() - lookAt;
       }
+      send(present, shapes, points);
+      schedule(interval - (performance.now() - t0));
+    }
+
+    // One look with no camera: what is said now, and a head that lives by itself.
+    function listen() {
+      var t0 = performance.now(), ms = Math.min(2000, t0 - (heardAt || t0 - 1000 / hz));
+      heardAt = t0;
+      var said = mouth.feed(ears.hear(t0), ms), alive = life.look(t0, ms, said.voice);
+      var shapes = new Float32Array(BLENDSHAPES.length);
+      [said.lips, alive.shapes].forEach(function (all) { for (var n in all) shapes[INDEX[n]] = all[n]; });
+      pose.q = alive.q;
+      if (tick++ > 0) stats.detectMs = detectAvg = mix(detectAvg, performance.now() - t0, 0.1);
+      stats.ticks = tick;
+      trackLook(null, shapes, null);
+      send(true, shapes, NO_TONGUE);
+      schedule(1000 / hz - (performance.now() - t0));
+    }
+
+    function send(present, shapes, points) {
       // With nobody in front of the camera a frame is only a sign of life: the
       // first one at once, then one in IDLE_EVERY.
       if (present || hands.length || tick === 1 || tick % IDLE_EVERY === 0) {
@@ -795,11 +824,17 @@ var FaceAvatar = (function () {
         _watching.forEach(function (fn) { try { fn(frame); } catch (e) { /* as below */ } });
         try { onFrame(encoded, decodeFrame(encoded, encodedHands, encodedSide, encodedUp), { hands: encodedHands, tongueSide: encodedSide, tongueUp: encodedUp, traits: withTraits, cut: withTraits && cut || null, photo: withTraits && photo && worn.own && photo.like === worn.like ? photo : null }); } catch (e) { /* a consumer's bug must not stop tracking */ }
       }
-      schedule(interval - (performance.now() - t0));
     }
 
     var api = runtimeApi();
-    var ready = (api ? api.loadVisionRuntime() : Promise.reject(new Error('vision runtime unavailable')))
+    var ready = opts.voice ? import(new URL('avatar/voice.js', document.baseURI).href).then(function (mod) {
+      if (stopped) throw new Error('stopped');
+      ears = mod.openEars(opts.voice);
+      mouth = mod.createMouth();
+      life = mod.createLife({ calm: function () { return !!(_calm && _calm.matches); } });
+      step();
+      return true;
+    }) : (api ? api.loadVisionRuntime() : Promise.reject(new Error('vision runtime unavailable')))
       .then(function (rt) { runtime = rt; return createLandmarker(rt); })
       .then(function (lm) {
         if (stopped) { try { lm.close(); } catch (e) { /* ignore */ } throw new Error('stopped'); }
@@ -824,6 +859,7 @@ var FaceAvatar = (function () {
         stopped = true;
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
+        if (ears) { ears.close(); ears = null; }
         closeHands();
         if (guide) { guide.stop(); guide = null; }
         closeLook();
@@ -2219,7 +2255,8 @@ var FaceAvatar = (function () {
   // every frame, for sending. `ready` rejects when tracking cannot start; the
   // caption then says so.
   //
-  // opts: { seed, captionMirrored, loadingText, searchingText, failedText, onFrame }
+  // opts: { seed, captionMirrored, loadingText, searchingText, failedText, onFrame,
+  // voice: with rawStream null, see startTracker() }
   function startSelfView(rawStream, opts) {
     opts = opts || {};
     var renderer = createRenderer({ seed: opts.seed, captionMirrored: opts.captionMirrored, backdrop: currentBackdrop });
@@ -2231,9 +2268,9 @@ var FaceAvatar = (function () {
       renderer.setTurn(currentTurn());
       renderer.push(frame);
       if (opts.onFrame) opts.onFrame(encoded, frame, extras);
-    });
+    }, { voice: opts.voice });
     var ready = tracker.ready.then(function () {
-      if (!stopped) renderer.setCaption(opts.searchingText || 'Looking for your face…');
+      if (!stopped) renderer.setCaption(opts.voice ? null : opts.searchingText || 'Looking for your face…');
       return true;
     }, function (err) {
       if (!stopped) renderer.setCaption(opts.failedText || 'Avatar unavailable');
@@ -2245,6 +2282,7 @@ var FaceAvatar = (function () {
       renderer: renderer,
       tracker: tracker,
       ready: ready,
+      voice: !!opts.voice,
       // Another camera (front/back): the avatar and its track stay. The old
       // stream is the caller's to stop.
       setSource: function (stream) {
@@ -2281,6 +2319,9 @@ var FaceAvatar = (function () {
   // '1': only your head is replaced, in your own picture, which is then sent as
   // video like any camera's (startHeadSwap). Absent: the avatar is all there is.
   var HEAD_KEY = 'avatar-head-only';
+  // '1': no camera at all, the avatar moves with your voice (avatar/voice.js). It wins
+  // over HEAD_KEY, and an avatar that needs the camera's picture is not worn meanwhile.
+  var VOICE_KEY = 'avatar-voice';
   // How large the pixelated area is, in percent; absent: 100. Read at every
   // picture, so a change (in either window) needs nothing else.
   var PIXEL_KEY = 'avatar-pixel-size';
@@ -2303,11 +2344,26 @@ var FaceAvatar = (function () {
   }
 
   // What the camera gives: 'off' (its own picture), 'head' (the picture with the
-  // avatar's head, or yours pixelated) or 'full' (an avatar, no picture).
+  // avatar's head, or yours pixelated), 'full' (an avatar, no picture) or 'voice' (an
+  // avatar, and the camera is never opened).
   function isPixel() { return !!avatarById(readStyle()).pixel; }
-  function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) || isPixel() ? 'head' : 'full'; }
+  function readCamera() { return !readMode() ? 'off' : readFlag(VOICE_KEY) ? 'voice' : readFlag(HEAD_KEY) || isPixel() ? 'head' : 'full'; }
 
-  var _headToggles = [];   // one in the call, one in Settings: the same page
+  // Whether an avatar can be worn with no camera: not one made of its picture, nor the one
+  // that looks like you before there are pictures of you.
+  function worksByVoice(a) { return !a.pixel && (!a.own || hasMe()); }
+
+  // On or off. On means an avatar: with "no avatar" chosen, the one worn last. The key goes
+  // before the mode, so that no window ever reads "an avatar, by camera" in between.
+  function setVoice(on) {
+    var before = readCamera();
+    try { if (on) localStorage.setItem(VOICE_KEY, '1'); else localStorage.removeItem(VOICE_KEY); } catch (e) { /* private mode */ }
+    if (on) writeMode(true);
+    applyStyleSetting();
+    if (readCamera() !== before && _onMode) _onMode(true);
+  }
+
+  var _headToggles = [], _cameraToggles = [], _voiceToggles = [];   // one in the call, one in Settings: the same page
   function clampPixelSize(v) {
     v = Math.round(Number(v));
     return v ? clamp(v, PIXEL_MIN, PIXEL_MAX) : 100;
@@ -2356,12 +2412,24 @@ var FaceAvatar = (function () {
     return control;
   }
 
+  // A row and the hint under it.
+  function showRow(row, on) {
+    if (!row) return;
+    row.classList.toggle('hidden', !on);
+    var hint = row.nextElementSibling;
+    if (hint && hint.matches('p.settings-hint')) hint.classList.toggle('hidden', !on);
+  }
+
   function syncHeadToggles() {
+    var voice = readCamera() === 'voice';
+    _voiceToggles.forEach(function (t) { t.sync(); });
+    // Nothing of these without a camera.
+    _cameraToggles.forEach(function (t) { showRow(t.row, !voice); });
     _sizeSliders.forEach(function (s) { if (s.row) s.row.classList.toggle('hidden', !isPixel()); });
     _headToggles.forEach(function (t) {
       t.sync();
       // The pixelated face is only ever "over your picture": no switch to offer.
-      if (t.row) t.row.classList.toggle('hidden', isPixel());
+      showRow(t.row, !isPixel() && !voice);
     });
   }
 
@@ -2379,11 +2447,26 @@ var FaceAvatar = (function () {
       }
     });
     window.addEventListener('storage', function (e) { if (e.key === key || e.key === null) toggle.sync(); });
-    if (key === HEAD_KEY) {
-      toggle.row = el.parentElement;
-      _headToggles.push(toggle);
-      syncHeadToggles();
-    }
+    toggle.row = el.parentElement;
+    (key === HEAD_KEY ? _headToggles : _cameraToggles).push(toggle);
+    syncHeadToggles();
+    return toggle;
+  }
+
+  // On only while it is what happens: with "no avatar" the camera's picture is sent.
+  function renderVoiceToggle(el, opts) {
+    opts = opts || {};
+    if (!el || typeof VideoEffects === 'undefined' || !VideoEffects.renderToggle) return null;
+    var toggle = VideoEffects.renderToggle(el, {
+      id: opts.id,
+      label: opts.label || 'No camera, use my voice',
+      read: function () { return readCamera() === 'voice'; },
+      apply: function (on) {
+        setVoice(on);
+        if (opts.onChange) opts.onChange(on);
+      }
+    });
+    _voiceToggles.push(toggle);
     return toggle;
   }
 
@@ -2406,7 +2489,9 @@ var FaceAvatar = (function () {
     if (_styleFromUrl) return '3d';
     try {
       var id = avatarById(localStorage.getItem(STYLE_KEY)).id;
-      return id === FALLBACK_AVATAR || (id === 'custom' && !readRecipe()) ? DEFAULT_AVATAR : id;
+      if (id === FALLBACK_AVATAR || (id === 'custom' && !readRecipe())) return DEFAULT_AVATAR;
+      // The choice itself stays, for when the camera is back.
+      return readMode() && readFlag(VOICE_KEY) && !worksByVoice(avatarById(id)) ? DEFAULT_AVATAR : id;
     } catch (e) { return DEFAULT_AVATAR; }
   }
 
@@ -2486,9 +2571,9 @@ var FaceAvatar = (function () {
   // the look; the mode's restart is main.js's. A null key is localStorage.clear().
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('storage', function (e) {
-      if (e.key === STYLE_KEY || e.key === SEED_KEY || e.key === RECIPE_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
-      if (e.key === MODE_KEY || e.key === null) { _modeFromUrl = false; syncPickers(); }
-      if (e.key === ME_KEY || e.key === null) { _me = null; _meState = ''; syncPickers(); }
+      if (e.key === STYLE_KEY || e.key === SEED_KEY || e.key === RECIPE_KEY || e.key === VOICE_KEY || e.key === null) { _styleFromUrl = false; applyStyleSetting(); }
+      if (e.key === MODE_KEY || e.key === null) { _modeFromUrl = false; applyStyleSetting(); }
+      if (e.key === ME_KEY || e.key === null) { _me = null; _meState = ''; applyStyleSetting(); }
     });
   }
 
@@ -2550,6 +2635,7 @@ var FaceAvatar = (function () {
       return b;
     });
     function pick(choice) {
+      if (unavailable(choice)) return;
       // Nothing made yet: make it first.
       if (choice === 'custom' && !readRecipe()) { openStudio(opts); return; }
       // No pictures of you yet: they are taken first.
@@ -2557,6 +2643,7 @@ var FaceAvatar = (function () {
       choose(choice);
       if (opts.onPick) opts.onPick(choice);
     }
+    function unavailable(choice) { return choice !== 'off' && readCamera() === 'voice' && !worksByVoice(avatarById(choice)); }
     // Under the chips: you, in which style; and the way to the studio.
     var more = el.nextElementSibling;
     if (more && more.classList.contains('avatar-more')) more.remove();
@@ -2590,8 +2677,9 @@ var FaceAvatar = (function () {
     hair.addEventListener('click', function () { openSetup(opts, true); });
     gone.addEventListener('click', function () {
       // Without them this avatar would take new ones by itself: another is worn.
+      var own = avatarById(readStyle()).own;
       forgetMe();
-      if (avatarById(readStyle()).own) { setStyle(DEFAULT_AVATAR); if (opts.onPick) opts.onPick(readChoice()); }
+      if (own) { setStyle(DEFAULT_AVATAR); if (opts.onPick) opts.onPick(readChoice()); }
     });
     more.appendChild(like);
     more.appendChild(hair);
@@ -2626,7 +2714,7 @@ var FaceAvatar = (function () {
         b.classList.toggle('is-active', b.dataset.like === now);
         b.setAttribute('aria-pressed', b.dataset.like === now ? 'true' : 'false');
       });
-      again.classList.toggle('hidden', !(worn && worn.own));
+      again.classList.toggle('hidden', !(worn && worn.own) || readCamera() === 'voice');
       gone.classList.toggle('hidden', !hasMe());
       hair.classList.toggle('hidden', !(worn && worn.own && hasMe()));
       if (typeof tr === 'function') {
@@ -2645,6 +2733,10 @@ var FaceAvatar = (function () {
         b.setAttribute('aria-checked', on ? 'true' : 'false');
         b.tabIndex = on ? 0 : -1;
         b.title = avatarName(i ? AVATARS[i - 1] : null);
+        if (unavailable(b.dataset.avatar)) {
+          b.setAttribute('aria-disabled', 'true');
+          if (typeof tr === 'function') b.title += ' · ' + tr('js.avatar_needs_camera', 'needs your camera');
+        } else b.removeAttribute('aria-disabled');
         b.setAttribute('aria-label', b.title);
       });
     }
@@ -2718,6 +2810,8 @@ var FaceAvatar = (function () {
     renderHandsToggle: function (el, opts) { return renderFlagToggle(el, HANDS_KEY, opts, 'Show my hands'); },
     renderTongueToggle: function (el, opts) { return renderFlagToggle(el, TONGUE_KEY, opts, 'Show my tongue'); },
     HEAD_KEY: HEAD_KEY,
+    VOICE_KEY: VOICE_KEY,
+    renderVoiceToggle: renderVoiceToggle,
     PIXEL_KEY: PIXEL_KEY,
     readPixelSize: readPixelSize,
     renderPixelSize: renderPixelSize,

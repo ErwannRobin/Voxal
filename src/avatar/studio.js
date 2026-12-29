@@ -125,6 +125,7 @@ export function openStudio(FaceAvatar, opts = {}) {
   }
   async function fromFace() {
     if (unmeasure) return;
+    if (FaceAvatar.readCamera() === 'voice') { says.textContent = tr('js.avatar_voice_no_camera', '“No camera, use my voice” is on, so your camera stays off. Switch it off first.'); return; }
     const live = !FaceAvatar.tracking() && opts.camera ? opts.camera() : null;
     if (live === false) { says.textContent = tr('js.studio_busy', 'Your call is using your camera. Open the studio from the call to start from your face.'); return; }
     says.textContent = tr('js.studio_look', 'Look at the camera…');
@@ -155,6 +156,8 @@ export function openStudio(FaceAvatar, opts = {}) {
   // --- The dialog ---
   const surprise = button('btn btn-secondary btn-sm', '🎲 ' + tr('js.studio_surprise', 'Surprise me'), () => { r = randomRecipe(r.style); doll.smile(1200); sync(); remake(); });
   const face = button('btn btn-secondary btn-sm', '📷 ' + tr('js.studio_from_face', 'Start from my face'), fromFace);
+  // "No camera, use my voice" never opens it.
+  face.classList.toggle('hidden', FaceAvatar.readCamera() === 'voice');
   const save = button('btn btn-primary btn-sm', tr('js.studio_save', 'Save and wear'), keep);
   const cancel = button('btn btn-ghost btn-sm', tr('js.studio_cancel', 'Cancel'), close);
   const stage = el('div', 'avatar-studio-stage', view.canvas, says, el('div', 'avatar-studio-start', surprise, face), el('p', 'settings-hint', tr('js.studio_privacy', 'Your face is measured on this device. Your picture is not sent or stored.')));
