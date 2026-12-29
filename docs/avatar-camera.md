@@ -251,6 +251,24 @@ faint relief and lip creases; hair that shines in a band across its strands
 layer of detail fades before it is smaller than a pixel. If a new Three.js no longer
 matches, the plain material is used.
 
+Part of it follows [Nobody](https://github.com/EddizEge/nobody) (MIT), a portrait drawn live
+with WebGPU. That project itself needs a dedicated graphics card and gigabytes of memory, so
+only what fits a tile in a call was taken, rewritten for WebGL:
+
+- **Colour from melanin and blood** (`src/avatar/skin-tone.js`): a two-layer model of skin gives
+  the nose, cheeks, ears, lids and neck their own colour from the one you chose. Worked out once
+  per head, on the vertices. The same blood shows less on darker skin.
+- **Two layers of shine** (`SKIN_SHINE`): a narrow one from the skin's oil, a wide one from its
+  rough surface, both widened as if the lamps were large. Light from behind meets the face's
+  down: a soft glow instead of a white stripe.
+- **Pores** (`vxSlope`): their slope is worked out, not measured between pixels.
+- **Brows and lashes as single hairs** (`src/avatar/brow-lash.js`): 380 a brow and 62 a lid, on
+  the skin they grow from. One thinner than a pixel is drawn a pixel wide and fainter.
+- **The cornea bends the view of the iris** (`EYE_DETAIL`) and gathers the light on its far side.
+
+The skin's part, brows and lashes are for the natural and film avatars and for *Looks like me*
+without its picture; a photo has its own skin and brows. The eyes are for all but the drawn styles and the statue.
+
 ![Without above, with below](avatar-shading.jpg)
 
 **Eyes** (`EYE_DETAIL`): iris fibres, a dark rim and a soft pupil from the distance
@@ -270,6 +288,9 @@ for the machine's own graphics chip). In **software rendering**, median per head
 | 1280x960 | 277 ms | 542 ms |
 
 That is about twice what a head cost before the new hair (70 and 137 ms at 640x480).
+The skin, hairs and eyes taken from Nobody cost nothing measurable on top: old and new code
+one after the other, 640x480, two rounds: 385 and 412 ms before, 392 and 403 after (a slower machine than
+the table's), plus about 0.5 ms of processor time.
 On a real chip or a phone it is **not measured**. Two things keep it in hand: a
 computer whose draws take over `SLOW_MS` (`stage.js`) drops to fewer locks and
 no shadows, and a phone starts there (`light`).

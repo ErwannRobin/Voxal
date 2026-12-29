@@ -6,6 +6,10 @@
 // moves. Each layer of detail fades out as it gets smaller than a pixel, so a
 // small tile does not shimmer.
 //
+// Three of its rules come from "Nobody" (https://github.com/EddizEge/nobody, MIT,
+// src/assets/avatar/LICENSE-nobody), rewritten for WebGL and for a tile's budget: the
+// skin's two layers of shine, its down, and the view bent by the cornea.
+//
 // It edits Three's own physical shader by text. A Three version whose text no
 // longer matches gets the plain material, never a broken one.
 import * as THREE from '../assets/three/three.min.js';
@@ -26,6 +30,18 @@ float vxNoise(vec3 p) {
     mix(mix(vxHash(i), vxHash(i + vec3(1, 0, 0)), f.x), mix(vxHash(i + vec3(0, 1, 0)), vxHash(i + vec3(1, 1, 0)), f.x), f.y),
     mix(mix(vxHash(i + vec3(0, 0, 1)), vxHash(i + vec3(1, 0, 1)), f.x), mix(vxHash(i + vec3(0, 1, 1)), vxHash(i + vec3(1, 1, 1)), f.x), f.y),
     f.z) * 2.0 - 1.0;
+}
+// The same with its slope, worked out rather than measured between pixels: that is
+// shared by four of them, and turned fine relief into little blocks. (slope, value)
+vec4 vxSlope(vec3 p) {
+  const mat3 T = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
+  p = T * p;
+  vec3 i = floor(p), f = fract(p), u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  float a = vxHash(i), b = vxHash(i + vec3(1, 0, 0)), c = vxHash(i + vec3(0, 1, 0)), d = vxHash(i + vec3(1, 1, 0));
+  float e = vxHash(i + vec3(0, 0, 1)), g = vxHash(i + vec3(1, 0, 1)), h = vxHash(i + vec3(0, 1, 1)), k = vxHash(i + vec3(1, 1, 1));
+  float kx = b - a, ky = c - a, kz = e - a, xy = a - b - c + d, yz = a - c - e + h, zx = a - b - e + g, all = b + c + e + k - a - d - g - h;
+  vec3 s = du * (vec3(kx, ky, kz) + u.yzx * vec3(xy, yz, zx) + u.zxy * vec3(zx, xy, yz) + u.yzx * u.zxy * all);
+  return 2.0 * vec4(s * T, a + kx * u.x + ky * u.y + kz * u.z + xy * u.x * u.y + yz * u.y * u.z + zx * u.z * u.x + all * u.x * u.y * u.z - 0.5);
 }
 // 1 while a pattern of this many cells a pixel can still be drawn, 0 once it cannot.
 float vxSeen(float cells) { return 1.0 - smoothstep(0.35, 0.9, cells); }
@@ -60,6 +76,13 @@ vec3 vxShadow(sampler2DShadow map, vec2 size, float bias, vec4 at, float facing)
 const SHADOW_CALL = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;';
 const MY_SHADOW_CALL = 'if ( receiveShadow ) directLight.color *= vxShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, vDirectionalShadowCoord[ i ], dot( nonPerturbedNormal, directLight.direction ) );';
 
+const GGX = /* glsl */`
+float vxGgx(float nh, float nl, float nv, float a) {
+  float a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0;
+  return 0.5 * RECIPROCAL_PI * a2 / (d * d * max(1e-4, nl * sqrt(a2 + (1.0 - a2) * nv * nv) + nv * sqrt(a2 + (1.0 - a2) * nl * nl)));
+}
+`;
+
 // Light that enters skin comes out a little further on, red furthest: the edge
 // of a shadow is soft and warm. The classic wrap, per colour, on the smooth
 // normal for red and the detailed one for blue.
@@ -71,14 +94,34 @@ const SKIN_LIGHT = /* glsl */`
   vxD += vec3(0.28, 0.06, 0.03) * vxThin * saturate(-dot(vxSmoothN, directLight.direction));
   reflectedLight.directDiffuse += vxD * vxD * (1.0 + vxW * 0.6) * directLight.color * BRDF_Lambert(material.diffuseContribution) * (1.0 - F);`;
 
+// Skin shines twice: a narrow light on the film of oil over it, and a wide one from its
+// rough surface. The lamps are as large as a studio's, not points, so both are wider
+// than the skin alone would make them. vxLobe: how wide each is (alpha), the narrow
+// one's share, how much is mirrored at all.
+const SKIN_SHINE = /* glsl */`
+  vec3 vxHalf = normalize(directLight.direction + geometryViewDir);
+  float vxNH = saturate(dot(geometryNormal, vxHalf)), vxVH = saturate(dot(geometryViewDir, vxHalf)), vxNV = saturate(dot(geometryNormal, geometryViewDir)) + 1e-3;
+  float vxLV = dot(directLight.direction, geometryViewDir);
+  float vxGloss = mix(vxGgx(vxNH, dotNL, vxNV, vxLobe.y), vxGgx(vxNH, dotNL, vxNV, vxLobe.x), vxLobe.z);
+  // Light from behind skims the down before it reaches the skin: no hard white edge ...
+  float vxSkim = smoothstep(0.35, -0.45, vxLV);
+  reflectedLight.directSpecular += irradiance * vxGloss * (vxLobe.w + (1.0 - vxLobe.w) * pow(1.0 - vxVH, 5.0)) * (1.0 - 0.72 * vxSkim);
+  // ... but a soft glow of the down itself, which passes light on more than back.
+  float vxHg = 1.16 + 0.8 * vxLV;
+  float vxDown = pow(1.0 - vxNV, 3.0) * 0.0668 / (vxHg * sqrt(vxHg));
+  reflectedLight.directDiffuse += vxFuzz * vxDown * saturate(dotNLraw * 0.6 + 0.5) * directLight.color * mix(vec3(1.0, 0.90, 0.80), material.diffuseContribution, 0.5);`;
+
 // The scalp: the hair's colour under the hair, short hairs where that is all.
 // p: the point at rest, px: its size on a pixel. Leaves how much is hair in bristle.
 const SCALP = /* glsl */`
+    if (vVxCap > -9.0) {
     float grain = vxNoise(p * 1500.0) * vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
     float cap = smoothstep(-4.0, 8.0, vVxCap + 1.0 * tuft + 1.6 * grain + 2.4 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
     float bristle = cap * clamp(vxCap * (0.92 + 0.35 * grain), 0.0, 1.0);
     diffuseColor.rgb = mix(diffuseColor.rgb, vxHairC * (0.85 + 0.35 * grain + 0.25 * tuft), bristle);
     roughnessFactor = mix(roughnessFactor, 0.85, cap);
+    vxHairy = bristle;
+    }
 `;
 
 const SKIN_DETAIL = /* glsl */`
@@ -109,14 +152,24 @@ const SKIN_DETAIL = /* glsl */`
       }
       diffuseColor.rgb *= mix(vec3(1.0), vec3(0.70, 0.52, 0.42), spots * vxSeen(px * 270.0) * vxFreckles.z);
     }
-    // Relief: pores, and the vertical folds of the lips.
-    float pore = vxNoise(p * 1150.0) * vxSeen(px * 6900.0) * (1.0 - vxFilm);
-    float crease = vxNoise(vec3(p.x * 900.0, p.y * 130.0, 0.0)) * vxSeen(px * 900.0);
-    // Relief needs a pattern a few pixels wide, or it turns into 2x2 blocks.
-    float h = mix(0.00005 * fine * vxSeen(px * 6900.0) + 0.000035 * pore + 0.00012 * slow, 0.00009 * crease, lip);
-    normal = vxBump(normal, -vViewPosition, h);
+    // Relief: pores in two sizes, and the vertical folds of the lips. What is too
+    // fine for a pixel no longer tilts the skin, and roughens it instead.
+    vec3 tilt = vec3(0.0);
+    float a = vxSeen(px * 850.0) * (1.0 - lip), b = vxSeen(px * 1900.0) * (1.0 - lip), deep = (1.0 - 0.85 * vxFilm) * (1.0 + 0.5 * nose);
+    if (a > 0.0) tilt += a * 0.032 * deep * vxSlope(p * 850.0).xyz;
+    if (b > 0.0) tilt += b * 0.040 * deep * vxSlope(p * 1900.0).xyz;
+    if (lip > 0.02) tilt += lip * vxSeen(px * 900.0) * 0.085 * vxSlope(vec3(p.x * 900.0, p.y * 130.0, 0.0)).xyz * vec3(1.0, 0.145, 0.0);
+    tilt = mat3(viewMatrix) * mat3(vxHead) * tilt;
+    normal = normalize(normal - tilt + normal * dot(tilt, normal));
+    float vxHairy = 0.0;
     ${SCALP}
     roughnessFactor = clamp(roughnessFactor - 0.06 * oily - 0.10 * lip + 0.07 * slow + 0.025 * fine, 0.40, 1.0);
+    // Oily: the forehead and the nose. Dry: the cheeks and the neck.
+    float dry = 1.0 - max(oily, 0.8 * lip), neck = 1.0 - smoothstep(0.17, 0.21, p.y);
+    vec2 wide = vec2(mix(0.22, 0.31, dry), mix(0.42, 0.52, dry)) + 0.05 * (1.0 - vxFilm) * (2.0 - a - b) * 0.5 + 0.05 * slow + 0.025 * fine + 0.03 * neck;
+    wide = sqrt(wide * wide + 0.018);
+    vxLobe = vec4(mix(wide, vec2(0.75), vxHairy), mix(0.55, 0.30, dry) + 0.15 * vxFilm, 0.040 * mix(1.35, 0.95, dry) * (1.0 - 0.25 * neck) * (1.0 - 0.7 * vxHairy));
+    vxFuzz = (1.0 - lip) * (1.0 - vxHairy) * (1.0 - 0.5 * vxFilm);
   }`;
 
 // Kajiya-Kay: a hair is a thin cylinder, so it shines in a band ACROSS the
@@ -185,19 +238,29 @@ const EYE_DETAIL = /* glsl */`
     int k = vVxRest.x > 0.0 ? 0 : 1;
     vec3 d = vVxRest - vxEye[k];
     vec3 q = mat3(vxLook[k]) * d;
-    float r = length(d.xy), px = length(fwidth(d.xy)) + 1e-6, a = atan(d.y, d.x);
-    float R = 0.00533 * vxBig, P = 0.00178 * vxBig;
-    vec2 dir = d.xy / max(r, 1e-5);
-    // The iris: fibres from the pupil out, a paler ring round the pupil, a dark rim.
-    float u = clamp((r - P) / (R - P), 0.0, 1.0), seen = vxSeen(px * 2600.0);
-    float fibre = vxNoise(vec3(dir * 9.0, u * 1.6 + float(k) * 9.0)) * 0.55 + vxNoise(vec3(dir * 24.0, u * 2.5)) * 0.45 * seen;
-    float ring = exp(-pow((u - 0.24 - 0.05 * fibre) / 0.13, 2.0));
-    vec3 iris = vxIris * (0.72 + 0.55 * fibre + 0.45 * ring) + vec3(0.05, 0.030, 0.012) * ring;
-    iris *= 1.0 - 0.72 * smoothstep(0.70, 1.0, u);
-    // Light through the cornea gathers on the far side from the lamp.
-    iris *= 1.0 + 0.45 * dot(dir, -vxKey.xy) * u;
+    float r = length(d.xy), px = length(fwidth(d.xy)) + 1e-6;
+    float R = 0.00533 * vxBig, P = 0.00186 * vxBig;
+    // From the eye's own space to the camera's; what is multiplied from the left goes back.
+    mat3 turn = mat3(viewMatrix) * mat3(vxHead) * mat3(vxLook[k]);
+    vec3 v = normalize(vViewPosition), key = mat3(viewMatrix) * vxKey, from = key * turn;
+    vec3 dome = normalize(d - vec3(0.0, 0.0, 0.0080)), ball = normalize(d);
+    // The iris lies behind the cornea, which bends the view of it: from the side it
+    // sinks in and turns toward you.
+    vec3 bent = refract(-(v * turn), dome, 1.0 / 1.336);
+    vec2 on = d.xy + bent.xy / max(-bent.z, 0.35) * 0.0025 * vxBig * max(0.0, 1.0 - r * r / (R * R));
+    float ri = length(on);
+    vec2 dir = on / max(ri, 1e-5);
+    // The iris: fibres from the pupil out, a paler, browner ring round the pupil with
+    // a ragged edge, a dark rim.
+    float u = clamp((ri - P) / (R - P), 0.0, 1.0), seen = vxSeen(px * 2600.0);
+    float fibre = vxNoise(vec3(dir * 9.0, u * 1.6 + float(k) * 9.0)) * 0.50 + (1.0 - 2.0 * abs(vxNoise(vec3(dir * 21.0, u * 2.2)))) * 0.42 * seen;
+    float ring = exp(-pow((u - 0.24 - 0.07 * fibre) / 0.13, 2.0));
+    vec3 iris = vxIris * (0.78 + 0.62 * fibre + 0.40 * ring) + vec3(0.070, 0.040, 0.012) * ring;
+    iris *= 1.0 - 0.78 * smoothstep(0.66, 1.0, u);
+    // The cornea is a lens: the lamp's light gathers on the far side of the iris.
+    iris *= 0.82 + 0.85 * smoothstep(-0.1, 1.0, dot(dir, -normalize(from.xy + 1e-5))) * smoothstep(0.05, 0.6, u) * saturate(from.z);
     float soft = max(px, 0.00012);
-    iris *= smoothstep(P - soft, P + soft, r);
+    iris *= smoothstep(P - soft, P + soft, ri);
     // The white is not white: pinker and darker toward the corners.
     float side = smoothstep(0.004, 0.0125, abs(q.x));
     float vein = pow(1.0 - abs(vxNoise(vec3(d.xy * 620.0 + 1.6 * vxNoise(d * 500.0), 2.0))), 9.0) * vxSeen(px * 900.0) * side;
@@ -211,15 +274,14 @@ const EYE_DETAIL = /* glsl */`
     float shade = mix(0.30, 1.0, smoothstep(-0.0004, 0.0042, dUp)) * mix(0.55, 1.0, smoothstep(-0.0002, 0.0018, dLow));
     diffuseColor.rgb = c * shade * vxDim;
     // The wet surface: the cornea's own dome over the iris, the ball elsewhere.
-    vec3 dome = normalize(d - vec3(0.0, 0.0, 0.0080)), ball = normalize(d);
-    vec3 n = normalize(mat3(vxHead) * mat3(vxLook[k]) * mix(dome, ball, smoothstep(R * 0.85, R * 1.15, r)));
-    vec3 v = normalize(vViewPosition), m = reflect(-v, n);
+    vec3 n = normalize(turn * mix(dome, ball, smoothstep(R * 0.85, R * 1.15, r)));
+    vec3 m = reflect(-v, n);
     // A window for the key light, a small lamp for the fill, a dim room.
-    vec3 kx = normalize(cross(vec3(0.0, 1.0, 0.0), vxKey)), ky = cross(vxKey, kx);
-    float ahead = dot(m, vxKey), e = 0.02 + fwidth(ahead);
+    vec3 kx = normalize(cross(vec3(0.0, 1.0, 0.0), key)), ky = cross(key, kx);
+    float ahead = dot(m, key), e = 0.02 + fwidth(ahead);
     vec2 w = abs(vec2(dot(m, kx), dot(m, ky))) - vec2(0.17, 0.24);
     float window = step(0.0, ahead) * (1.0 - smoothstep(-e, e, w.x)) * (1.0 - smoothstep(-e, e, w.y));
-    float lamp = smoothstep(0.975, 0.99, dot(m, normalize(vec3(1.0, 0.1, 0.7))));
+    float lamp = smoothstep(0.975, 0.99, dot(m, mat3(viewMatrix) * vec3(0.8165, 0.0816, 0.5715)));
     float F = 0.03 + 0.97 * pow(1.0 - saturate(dot(n, v)), 5.0);
     // The tear line along the lower lid.
     float tear = exp(-pow((dLow - 0.0004) / 0.00028, 2.0)) * vxSeen(px * 1800.0);
@@ -359,11 +421,11 @@ function patch(material, kind, uniforms) {
     const skin = kind === 'skin', eye = kind === 'eye';
     let light = THREE.ShaderChunk.lights_physical_pars_fragment;
     if (!eye) light = edit(light, skin
-      ? [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [DIFFUSE, SKIN_LIGHT]]
+      ? [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, SKIN_SHINE], [DIFFUSE, SKIN_LIGHT]]
       : [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
     const pars = NOISE + SHADOW + (eye
       ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey; uniform float vxBig, vxDim;\n' : skin
-      ? 'varying vec2 vVxMask; varying float vVxCap; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; float vxThin;\n'
+      ? 'varying vec2 vVxMask; varying float vVxCap; uniform mat4 vxHead; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; vec4 vxLobe; float vxThin, vxFuzz;\n' + GGX
       : 'varying vec3 vVxRestN;\nuniform mat4 vxHead; uniform vec3 vxPole, vxAxis, vxPart; uniform float vxBuzz, vxBrow;\nvec3 vxTangent; float vxShift, vxGloss;\n');
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
     const frag = light && lights && edit(shader.fragmentShader, [
@@ -399,10 +461,10 @@ export function scalpOver(shader, hair, cap, deep) {
     ['#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   {
     vec3 p = vVxRest;
-    float px = length(fwidth(p));
+    float px = length(fwidth(p)), vxHairy = 0.0;
     ${SCALP}
-    totalEmissiveRadiance *= 1.0 - bristle;
-    vxUnder = mix(1.0, vxDeep, bristle);
+    totalEmissiveRadiance *= 1.0 - vxHairy;
+    vxUnder = mix(1.0, vxDeep, vxHairy);
   }`],
   ]);
   if (!vert || !frag) { console.warn('[Avatar] this Three.js cannot take the scalp'); return; }
@@ -470,7 +532,7 @@ export function fineMaterials(opts) {
   const flow = (brow) => ({ vxHead: head, vxPole: { value: new THREE.Vector3(0, 0.33, 0.04) }, vxAxis: { value: down }, vxPart: { value: new THREE.Vector3() }, vxBuzz: { value: 0 }, vxBrow: { value: brow } });
   const looks = [new THREE.Matrix4(), new THREE.Matrix4()], up = [new THREE.Vector3(), new THREE.Vector3()], low = [new THREE.Vector3(), new THREE.Vector3()];
   return {
-    skin: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: opts.film ? 0.46 : 0.5, specularIntensity: opts.film ? 0.65 : 0.8 }), 'skin', { vxHairC: { value: opts.hair }, vxCap: { value: opts.cap }, vxFilm: { value: opts.film ? 1 : 0 }, vxFreckles: { value: new THREE.Vector3(opts.eyes[0][0], opts.eyes[0][1], opts.freckles ? 1 : 0) } }),
+    skin: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: opts.film ? 0.46 : 0.5, specularIntensity: opts.film ? 0.65 : 0.8 }), 'skin', { vxHead: head, vxHairC: { value: opts.hair }, vxCap: { value: opts.cap }, vxFilm: { value: opts.film ? 1 : 0 }, vxFreckles: { value: new THREE.Vector3(opts.eyes[0][0], opts.eyes[0][1], opts.freckles ? 1 : 0) } }),
     fur: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.75, side: THREE.DoubleSide }), 'hair', flow(0)),
     brows: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }), 'hair', flow(1)),
     eyes: patch(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.6, specularIntensity: 0 }), 'eye', {

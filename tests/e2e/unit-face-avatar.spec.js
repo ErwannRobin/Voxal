@@ -766,6 +766,53 @@ test.describe('3D head', () => {
     expect(said.filter((t) => /shader|program|finer/i.test(t))).toEqual([]);
   });
 
+  test('skin takes its colour from melanin and blood: redder where there is more blood, less so under more melanin', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const { skinTones, melaninOf } = await import('/avatar/skin-tone.js');
+      const light = { r: 0.75, g: 0.41, b: 0.24 }, dark = { r: 0.205, g: 0.078, b: 0.033 }, amount = (c) => melaninOf([c.r, c.g, c.b]);
+      const L = skinTones(light), D = skinTones(dark), nose = [0, 0.272, 0.13], temple = [0.06, 0.30, 0.06], red = (t) => t[0] / t[1];
+      const all = [0, 0.02, 0.04, 0.08].flatMap((x) => [0.1, 0.2, 0.27, 0.29, 0.31, 0.36].flatMap((y) => [-0.05, 0.02, 0.11].flatMap((z) => [...L(x, y, z), ...D(x, y, z)])));
+      return { melanin: [amount(light), amount(dark)], light: red(L(...nose)), dark: red(D(...nose)), even: L(...temple), none: skinTones(light, 0)(...nose), sound: all.every((v) => v >= 0.7 && v <= 1.3) };
+    });
+    expect(out.melanin[1]).toBeGreaterThan(out.melanin[0] * 5);
+    expect(out.light).toBeGreaterThan(1.1);
+    expect(out.dark).toBeGreaterThan(1);
+    expect(out.dark).toBeLessThan(out.light);
+    for (const v of out.even) expect(Math.abs(v - 1)).toBeLessThan(0.1);
+    expect(out.none).toEqual([1, 1, 1]);
+    expect(out.sound).toBe(true);
+  });
+
+  test('brows and lashes are single hairs that go with the skin, the lid and the head', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const [{ load }, { browsAndLashes }, THREE] = await Promise.all([import('/avatar/gnm-head.js'), import('/avatar/brow-lash.js'), import('/assets/three/three.min.js')]);
+      const m = await load(), n = m.vertices, base = Float32Array.from(m.a.position, (v) => v * m.positionScale), up = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) up[3 * i + 2] = 1;
+      const h = browsAndLashes(m, base, up, m.joints, { SKIN: 0, BROW: 10, LASH: 8 }, { brow: new THREE.Color('#553322'), lash: new THREE.Color('#110000'), long: 0.5 });
+      const at = h.mesh.geometry.attributes.position, still = new THREE.Matrix4().elements;
+      const snap = (pos, M) => { h.move(pos, up, M, 480); return at.array.slice(); };
+      const rest = snap(base, still), lifted = snap(base.map((v, i) => (i % 3 === 1 ? v + 0.01 : v)), still);
+      // The lids go down over the eyeballs: every lash's end goes down further than its root.
+      const shut = m.shapeByName, closed = base.slice();
+      for (const k of ['eyes_closed_l', 'eyes_closed_r']) { const [, s, c, scale] = shut.get(k); for (let i = s; i < s + c; i++) for (let x = 0; x < 3; x++) closed[3 * m.a.shapeIndex[i] + x] += m.a.shapeDelta[3 * i + x] * scale; }
+      const down = snap(closed, still), P = 5, hairs = at.count / (2 * P), y = (a, i, p) => a[(i * P + p) * 6 + 1];
+      let lashes = 0, turned = 0;
+      for (let i = 0; i < hairs; i++) if (y(rest, i, 0) < m.joints[2][1] + 0.008) { lashes++; if (y(down, i, 4) - y(rest, i, 4) < y(down, i, 0) - y(rest, i, 0) - 0.001) turned++; }
+      const sides = [0, 0];
+      for (let i = 0; i < hairs; i++) sides[rest[i * P * 6] > 0 ? 0 : 1]++;
+      const res = { hairs, sides, finite: rest.every(Number.isFinite), lift: Math.max(...lifted.slice(0, 3000).map((v, i) => Math.abs(v - rest[i] - (i % 3 === 1 ? 0.01 : 0)))), lashes, turned, off: h.mesh.geometry.attributes.aHalf.array.every((w) => w !== 0) };
+      h.dispose();
+      return res;
+    });
+    expect(out.finite).toBe(true);
+    expect(out.hairs).toBeGreaterThan(700);
+    expect(Math.abs(out.sides[0] - out.sides[1])).toBeLessThan(40);
+    expect(out.lift).toBeLessThan(1e-5);
+    expect(out.lashes).toBe(124);
+    expect(out.turned).toBeGreaterThan(115);
+    expect(out.off).toBe(true);
+  });
+
   test('all heads share one WebGL context, released with the last of them', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const gls = new Set();
