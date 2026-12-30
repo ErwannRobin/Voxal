@@ -52,9 +52,13 @@
 // of position, never of material.
 //
 // Programs: world, glass, glow (halos, steam, the neon), the copy.
+//
+// All of this is the front, which is all a call sees. The back of the room, for
+// whoever walks round an avatar, is cybercafe-back.js.
 
 import { THREE } from './engine.js';
 import * as K from './kit.js';
+import { roomBehind, backPatch, backUniforms, lightBack } from './cybercafe-back.js';
 
 const SEED = 0xcafe28;
 const D2R = Math.PI / 180;
@@ -662,6 +666,7 @@ uniform vec2 uTram;
 uniform vec4 uSeg[${NEON_SEGS.length}];
 uniform vec4 uNeon;        // rgb, strength
 uniform vec3 uSteamC;
+uniform float uCup;        // how much of the table is there
 `;
 const GLOW_VERT = `
 attribute vec4 aG;     // kind (0 halo, 1 steam, 2 puff, 3 neon, 4 the tram's lamps), radius, phase, colour
@@ -716,7 +721,7 @@ void main() {
     float n = vnoise(vec2(x * 45.0 + vG.z, (h - rise) * 11.0)) * 0.65 + vnoise(vec2(x * 90.0 + 3.0, (h - rise * 1.3) * 23.0)) * 0.35;
     float wisp = smoothstep(0.42, 0.8, n);
     float env = exp(-sq(x / (0.009 + 0.07 * h))) * smoothstep(0.0, 0.03, h) * (1.0 - smoothstep(0.1, 0.32, h));
-    a = wisp * env * 0.2;
+    a = wisp * env * 0.2 * uCup;
     c = uSteamC;
   } else if (vG.x < 1.9) {
     // a cone of lit air under a pendant: brightest at the shade, soft at its sides
@@ -867,10 +872,6 @@ function buildShell(B) {
   const back = new THREE.ExtrudeGeometry(lunette(true), { depth: WT, bevelEnabled: false, curveSegments: 36 });
   back.translate(0, 0, ZO);
   B.add(back, LIME, lime, 'planar');
-  // the front wall, behind the camera
-  const front = new THREE.ExtrudeGeometry(lunette(false), { depth: 0.3, bevelEnabled: false, curveSegments: 36 });
-  front.translate(0, 0, ZF);
-  B.add(front, LIME, limeS, 'planar');
   // the side walls, up to the springing
   B.add(boxMM(XL - 0.3, -0.1, ZB - 0.1, XL, SPRING + 0.02, ZF + 0.1), LIME, limeS, 'planar');
   B.add(boxMM(XR, -0.1, ZB - 0.1, XR + 0.3, SPRING + 0.02, ZF + 0.1), LIME, limeS, 'planar');
@@ -898,20 +899,29 @@ function buildShell(B) {
     B.add(g, BRICK, [K_BRICK, 0.88, 0, 0], (x, y, z) => [z, arcUV(x, y)[1]]);
   }
   // the brick arch round the back wall, and another over the room
-  const ring = (z0, depth) => {
-    const s = new THREE.Shape();
-    const ao = Math.asin((XR + 0.25) / (VR + 0.3)), ai = Math.asin(Math.min(1, (XR + 0.25) / RIB_R));
-    s.absarc(0, VYC, VR + 0.3, Math.PI / 2 - ao, Math.PI / 2 + ao, false);
-    s.absarc(0, VYC, RIB_R, Math.PI / 2 + ai, Math.PI / 2 - ai, true);
-    const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 64 });
-    g.translate(0, 0, z0);
-    B.add(g, BRICK, [K_BRICK, 0.9, 0, 1], (x, y, z, nx, ny, nz) => {
-      const [r, a] = arcUV(x, y);
-      return Math.abs(nz) > 0.5 ? [r, a] : [z * 1.0, a];
-    });
-  };
-  ring(ZB - 0.02, RIB_D + 0.02);
-  ring(-1.35, 0.3);
+  ring(B, ZB - 0.02, RIB_D + 0.02);
+  ring(B, -1.35, 0.3);
+}
+
+// A brick arch under the vault.
+function ring(B, z0, depth) {
+  const s = new THREE.Shape();
+  const ao = Math.asin((XR + 0.25) / (VR + 0.3)), ai = Math.asin(Math.min(1, (XR + 0.25) / RIB_R));
+  s.absarc(0, VYC, VR + 0.3, Math.PI / 2 - ao, Math.PI / 2 + ao, false);
+  s.absarc(0, VYC, RIB_R, Math.PI / 2 + ai, Math.PI / 2 - ai, true);
+  const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 64 });
+  g.translate(0, 0, z0);
+  B.add(g, BRICK, [K_BRICK, 0.9, 0, 1], (x, y, z, nx, ny, nz) => {
+    const [r, a] = arcUV(x, y);
+    return Math.abs(nz) > 0.5 ? [r, a] : [z * 1.0, a];
+  });
+}
+
+// The wall behind the camera, bare: it goes when there is more behind it.
+function backWall() {
+  const B = new Buf(), g = new THREE.ExtrudeGeometry(lunette(false), { depth: 0.3, bevelEnabled: false, curveSegments: 36 });
+  B.add(g.translate(0, 0, ZF), LIME, [K_LIME, 0.92, 0, 1], 'planar');
+  return B.geometry();
 }
 
 // The window: a sash of painted wood (frame, a mullion, two transoms, a fanlight
@@ -1248,6 +1258,7 @@ export default {
     const B = new Buf();
     // nearest first: one draw, so its order is the only early depth test there is
     buildTable(B);
+    const tableEnds = B.parts.reduce((n, p) => n + p.getAttribute('position').count, 0);
     buildStools(B);
     const cake = buildMachine(B);
     st.items = buildBar(B, k.rng(SEED + 1));
@@ -1299,10 +1310,13 @@ export default {
       uTram: { value: new THREE.Vector2(0, 0) }
     };
     st.U = U;
-    const worldM = k.std({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide, patch: WORLD_PATCH(U) });
+    const frontPatch = WORLD_PATCH(U);
+    const worldM = k.std({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide, patch: frontPatch });
     const world = new THREE.Mesh(B.geometry(), worldM);
     world.frustumCulled = false;
     S.add(world);
+    const behind = new THREE.Mesh(backWall(), worldM);
+    S.add(behind);
 
     // --- glass: the window's panes, the cake's dome
     {
@@ -1362,7 +1376,8 @@ export default {
         uTram: U.uTram,
         uSeg: { value: NEON_SEGS.map((s) => new THREE.Vector4(...s)) },
         uNeon: { value: new THREE.Vector4(1, 0.3, 0.62, 1) },
-        uSteamC: { value: new THREE.Color() }
+        uSteamC: { value: new THREE.Color() },
+        uCup: { value: 1 }
       };
       const glowM = k.shader({
         uniforms: glowU, transparent: true, additive: true, depthWrite: false,
@@ -1409,6 +1424,84 @@ export default {
     // every edge is an average of several looks across its pixel, so the
     // jittered redraws disagree far less about it, which is what a room that
     // holds still costs the encoder.
+
+    // --- the back of the room
+    // Built when a camera first leaves its place, which most never do: in slices of a
+    // few milliseconds, and its shader compiled beside the page. Till then the room is as it was.
+    const BU = Object.assign({}, U, backUniforms());
+    st.backU = BU;
+    // (blended by a constant, 1 but for the table: one state, so one program for both)
+    const backMat = (top) => k.std({ vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide,
+      blending: THREE.CustomBlending, blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor, blendAlpha: 1,
+      patch: backPatch(frontPatch, Object.assign({}, BU, { uTop: { value: top } })) });
+    let job = null, made = null, back = null, veil = null, ready = false, waited = 0, seen = false, roomM = null;
+    // Between the redraws, which may be rare: only shapes, no GL, a slice at a time.
+    const work = (budget) => {
+      const until = performance.now() + budget;
+      while (!made && !st.gone) {
+        const step = job.next();
+        if (step.done) made = step.value;
+        else if (performance.now() >= until) { setTimeout(work, 8, budget); return; }
+      }
+    };
+    const prepare = (now) => {
+      if (!job) {
+        roomM = backMat(0);
+        job = roomBehind({ k, Buf, material: roomM, top: backMat(1), glass: K.glass(k, { tint: 0xa8b0b0, opacity: 0.07, env: 1 }),
+          box, boxMM, rbox, lathe, cyl, ring, vaultY, pendant: buildPendant, tableTop: buildTable,
+          pal: { WALNUT, PORCELAIN, BEIGE, STONE, LIME, AZ_W, AZ_B, TERRA, RIB_R, TAB, PAINT: linA(0x2c3b33) } });
+        if (!now) setTimeout(work, 0, 6);
+      }
+      if (now) work(Infinity);
+      if (!made) return;
+      if (!back) {
+        back = made;
+        // Thinned out, only what is nearest of the table may show: its depth goes first. And
+        // what is hardly there must leave none, or its corners would be shaded: pushed far off.
+        veil = [4, 6].map((order) => {
+          const m = new THREE.Mesh(back.table.geometry, backMat(1));
+          m.material.colorWrite = false;
+          m.renderOrder = order;
+          back.group.add(m);
+          return m;
+        });
+        Object.assign(veil[1].material, { depthFunc: THREE.AlwaysDepth, polygonOffset: true, polygonOffsetUnits: 1e9 });
+        S.add(back.group);
+        // (not in the picture yet: this only asks for its programs)
+        k.renderer.compile(back.group, k.camera, S);
+        back.group.visible = false;
+      }
+      const p = k.renderer.properties.get(roomM).currentProgram;
+      ready = now || !p || p.isReady();
+      if (ready && !now) waited = performance.now();
+    };
+    // At its usual place the back does not exist, however far a phone has turned the camera.
+    const place = new THREE.Vector3(0, EYE, 0);
+    S.onBeforeRender = (r, sc, cam) => {
+      if (cam !== k.camera) return;
+      const gone = cam.position.distanceTo(place), away = gone > 0.001;
+      // (somebody already behind when the scene is made has no dark room to wait in)
+      if (away && !ready) prepare(!seen);
+      if (!away) seen = true;
+      const on = away && ready;
+      // (its bounds reach round the camera: a turn of 60 degrees cannot see it yet)
+      behind.visible = !on && cam.matrixWorld.elements[10] < 0.5;
+      world.material = on ? roomM : worldM;
+      world.geometry.setDrawRange(on ? tableEnds : 0, Infinity);
+      let left = 1;
+      if (back) {
+        back.group.visible = on;
+        // under its top, the table would be half of the picture: it goes on the way down there
+        left = on ? sstep(0.86, 1.04, cam.position.y) : 1;
+        back.table.visible = left > 0.004;
+        back.table.material.blendAlpha = left;
+        veil[0].visible = back.table.visible && left < 1;
+        veil[1].visible = back.table.visible && left < 0.6;
+        // its light comes up as they set out, or once it is there: no step in the picture
+        BU.uBack.value = on ? sstep(0, 0.3, gone) * (waited ? sstep(0, 500, performance.now() - waited) : 1) : 0;
+      }
+      st.glowU.uCup.value = left;
+    };
 
     st.tmp = new THREE.Color();
     return st;
@@ -1463,6 +1556,7 @@ export default {
     // the tram
     const s = tramAt(t);
     U.uTram.value.set(s * Math.cos(TRAM_G), s * Math.sin(TRAM_G));
+    lightBack(st.backU, day, n, comp, hard, on);
     // the steam is lit by the room
     G.uSteamC.value.setRGB(1.0, 0.9, 0.78).multiplyScalar(0.9 * day + 0.5 * comp * n);
     for (let i = 0; i < 8; i++) G.uGC.value[i].copy(U.uGlowC.value[i]);
@@ -1472,5 +1566,8 @@ export default {
     G.uGC.value[G_FEST].multiplyScalar(0.12);
     G.uGC.value[G_LAMP].multiplyScalar(0.1);
     G.uGC.value[G_HEAD].multiplyScalar(0.2);
-  }
+  },
+
+  // (the back may still be on its way)
+  dispose(k, st) { st.gone = true; }
 };

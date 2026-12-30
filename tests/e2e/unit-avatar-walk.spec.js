@@ -105,8 +105,11 @@ test('the picture changes with the walk, the head and the scene’s seen side bo
     for (let i = 0; i < front.length; i++) diff += Math.abs(front[i] - side[i]);
     // Two times round, from high to low: a scene that ends somewhere never passes its
     // end, and never jumps.
+    // The limits are tried on a scene that needs none, so that building one out
+    // cannot take their test away.
     const { moveBetween } = await import('/avatar/backdrop.js'), D = Math.PI / 180, round = {};
-    for (const id of ['office', 'mountain', 'countryside', 'penthouse', 'cybercafe']) {
+    VideoScenes.byId('island').walk = { side: 24, above: 25 };
+    for (const id of ['office', 'mountain', 'island', 'countryside', 'penthouse', 'cybercafe']) {
       const o = round[id] = { side: 0, above: 0, below: 0, step: 0, finite: true };
       let last = null;
       for (let i = 0; i <= 720; i += 2) {
@@ -123,8 +126,8 @@ test('the picture changes with the walk, the head and the scene’s seen side bo
       round, behind: seenFrom('office', { yaw: 0.2, pitch: 0, roll: 0 }, { yaw: 3, pitch: 0, zoom: 1 }).yaw,
       nose: seen(-0.4, 0, [0, 0, 0.1]), middle: seen(-0.4, 0.2, [0, 0, 0]), wall: seen(-0.4, 0, [0, 0, -3]), brow: seen(0, -0.3, [0, 0, 0.1]),
       diff: diff / front.length,
-      office: seenFrom('office', null, { yaw: -1, pitch: 0, zoom: 0.7 }), lake: seenFrom('mountain', null, { yaw: -1.04, pitch: 0, zoom: 1 }),
-      both: seenFrom('mountain', { yaw: 0.3, pitch: 0, roll: 0.1 }, { yaw: 1.5, pitch: 0, zoom: 1 }), front: seenFrom('mountain', { yaw: 0.45, pitch: 0, roll: 0 }, null),
+      office: seenFrom('office', null, { yaw: -1, pitch: 0, zoom: 0.7 }), ended: seenFrom('island', null, { yaw: -1.04, pitch: 0, zoom: 1 }),
+      both: seenFrom('island', { yaw: 0.3, pitch: 0, roll: 0.1 }, { yaw: 1.5, pitch: 0, zoom: 1 }), front: seenFrom('island', { yaw: 0.45, pitch: 0, roll: 0 }, null),
     };
   });
   // Pulled right (a negative yaw), the nose goes right and what is behind goes left.
@@ -133,13 +136,13 @@ test('the picture changes with the walk, the head and the scene’s seen side bo
   expect(Math.hypot(out.middle[0], out.middle[1])).toBeLessThan(1e-6);
   expect(out.brow[1]).toBeLessThan(-0.05);
   expect(out.diff).toBeGreaterThan(4);
-  // The office turns as far as the head, all the way round; a landscape no further than its land.
+  // The office turns as far as the head, all the way round; a scene with an end no further than that.
   expect(out.office.yaw).toBeCloseTo(-1, 5);
   expect(out.office.around.zoom).toBe(0.7);
-  expect(out.lake.yaw).toBeGreaterThan(-24.1 * DEG);
+  expect(out.ended.yaw).toBeGreaterThan(-24.1 * DEG);
   expect(out.behind).toBeCloseTo(3.2, 5);
   expect(out.round.office.side).toBeCloseTo(180, 5);
-  for (const [id, side, above, below] of [['mountain', 24, 25, 45], ['countryside', 27, 25, 45], ['penthouse', 57, 80, 45], ['cybercafe', 180, 80, 15]]) {
+  for (const [id, side, above, below] of [['mountain', 24, 25, 45], ['island', 24, 25, 45], ['countryside', 27, 25, 45], ['penthouse', 57, 80, 45], ['cybercafe', 180, 80, 45]]) {
     const o = out.round[id];
     expect([o.side <= side + 1e-6, o.above <= above + 1e-6, o.below <= below + 1e-6], id).toEqual([true, true, true]);
     expect(o.side, id).toBeGreaterThan(side - 0.1);
@@ -149,6 +152,15 @@ test('the picture changes with the walk, the head and the scene’s seen side bo
   expect(out.both.around.yaw).toBeCloseTo(24 * DEG - 0.3, 5);
   expect(out.both.roll).toBe(0.1);
   expect(out.front.yaw).toBe(0.45);          // without a walk, the sender's turn as it is
+  // An end below: slowed down on the way there, never past it.
+  const low = await page.evaluate(async () => {
+    const { seenFrom } = await import('/avatar/backdrop.js');
+    VideoScenes.byId('island').walk = { below: 15 };
+    return [5, 20, 45].map((deg) => seenFrom('island', null, { yaw: 0, pitch: deg * Math.PI / 180, zoom: 1 }).pitch * 180 / Math.PI);
+  });
+  expect(low[0]).toBeGreaterThan(4.5);
+  expect(low[2]).toBeGreaterThan(low[1]);
+  expect(low[2]).toBeLessThanOrEqual(15);
 });
 
 test('a cartoon and a strip’s tile are not walked round: a drag and the wheel do nothing there', async ({ page }) => {

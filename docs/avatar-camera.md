@@ -399,7 +399,7 @@ else sees it, and any sender will do, an older build's too.
 |---|---|---|---|
 | Island | yes | none | nothing |
 | Office | yes | none | bare walls behind (#320) |
-| Cyber café | yes | 15° from below: the camera goes under the table | bare and dark behind (#321) |
+| Cyber café | yes | none (the table thins out as the camera sinks to it) | nothing |
 | Neon rain | no | 57° to the side | the back of the room is black (#319) |
 | Mountain | no | 24° to the side, 25° from above | no land behind (#317) |
 | Countryside | no | 27° to the side, 25° from above | no land behind (#318) |

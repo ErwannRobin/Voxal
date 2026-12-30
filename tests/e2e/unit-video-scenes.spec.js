@@ -373,6 +373,51 @@ test.describe('every scene', () => {
     expect(seen.hard).toBeGreaterThan(seen.soft * 1.1);
   });
 
+  // Who walks round an avatar sees the back of the café, which was bare and dark, and goes
+  // under its table. The front must not know: not a bit of its picture may change, nor a triangle.
+  test('the back of the cyber café is furnished, its table lets the camera under it, and the front does not know', async ({ page }) => {
+    const seen = await page.evaluate(async () => {
+      const W = 200, H = 150, c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const gl = c.getContext('webgl2', { alpha: false, preserveDrawingBuffer: true });
+      const r = await VideoScenes.createRenderer(gl, 'cybercafe'), look = VideoScenes.defaultLook(), px = new Uint8Array(W * H * 4);
+      const at = (yaw, pitch, away) => {
+        const turn = { yaw: yaw * Math.PI / 180, pitch: pitch * Math.PI / 180, roll: 0 };
+        r.draw(null, W, H, 37, look, null, away ? Object.assign({ around: Object.assign({ zoom: 1, far: 0.9 }, turn) }, turn) : turn);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        // Cut in tiles: how many are one flat colour.
+        let sum = 0, flat = 0;
+        for (let ty = 0; ty < H; ty += 25) {
+          for (let tx = 0; tx < W; tx += 25) {
+            let lo = 255, hi = 0;
+            for (let y = ty; y < ty + 25; y++) for (let x = tx; x < tx + 25; x++) { const l = window.__luma(px, (y * W + x) * 4); lo = Math.min(lo, l); hi = Math.max(hi, l); sum += l; }
+            if (hi - lo < 12) flat++;
+          }
+        }
+        return { what: `${yaw} ${pitch}`, luma: sum / (W * H), flat, triangles: r.info().triangles, picture: Array.from(px) };
+      };
+      const fronts = () => [at(0, 0), at(20, 0), at(-20, -9)];
+      const before = fronts();
+      // The first step away asks for the back: it is there once its shader is.
+      const limit = performance.now() + 30000;
+      while (at(4, 0, true).triangles === before[0].triangles && performance.now() < limit) await new Promise((done) => setTimeout(done, 30));
+      await new Promise((done) => setTimeout(done, 600));      // its lights have come up
+      const round = [[90, 0], [180, 0], [270, 0], [0, -80], [90, 45], [180, 45], [270, 45]].map(([y, p]) => Object.assign(at(y, p, true), { picture: null })), after = fronts();
+      r.dispose();
+      VideoScenes.releaseContext(gl);
+      return { engine: r.engine, round, same: before.map((b, i) => b.picture.every((v, j) => v === after[i].picture[j])), front: [before[0].triangles, after[0].triangles] };
+    });
+    expect(seen.engine).toBe('three');
+    for (const v of seen.round) {
+      expect(v.luma, v.what).toBeGreaterThan(36);       // bare, 2 to 35
+      expect(v.luma, v.what).toBeLessThan(170);
+      expect(v.flat, v.what).toBeLessThan(12);      // of 48
+    }
+    expect(seen.same).toEqual([true, true, true]);
+    expect(seen.front[1]).toBe(seen.front[0]);
+  });
+
   test('at night the sun has set over the island: the sky is warm, not blue', async ({ page }) => {
     const seen = await page.evaluate(async () => {
       const sky = (r) => {
