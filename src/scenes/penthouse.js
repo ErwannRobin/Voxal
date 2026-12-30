@@ -27,9 +27,13 @@
 // Programs: sky, city (towers, ground, water, ridge), emissive (strips,
 // crowns' lights, halos, ghosts in the glass), drops on the glass, rain, and
 // three of Three's standard ones (the room, the mirror floor, the glass).
+//
+// All of this is the front, which is all a call sees. The back of the room, for
+// whoever walks round an avatar, is penthouse-back.js.
 
 import { THREE } from './engine.js';
 import * as K from './kit.js';
+import { roomBehind, inView, corners, BACK_LIGHT, BACK_LIGHT_HEAD, LIKE_CLOTH, BEHIND } from './penthouse-back.js';
 
 // --- the room -----------------------------------------------------------------------
 const FLOOR = -1.25, CEIL = 2.30, GZ = -4.8, SIDE = 3.1, BACKZ = 1.0;
@@ -1059,11 +1063,12 @@ function buildMovers(eb) {
 
 // --- the room ----------------------------------------------------------------------------------
 
-function roomPatch(sheen) {
+function roomPatch(sheen, uBack, gain = [1, 1, 1]) {
   return {
     key: 'room',
-    uniforms: { uSheen: { value: new THREE.Vector4(...sheen) } },
-    fragmentHead: 'uniform vec4 uSheen;\n',
+    uniforms: { uSheen: { value: new THREE.Vector4(...sheen) }, uBack, uBackGain: { value: new THREE.Vector3(...gain) } },
+    fragmentHead: 'uniform vec4 uSheen;\n' + BACK_LIGHT_HEAD,
+    fragment: { emissivemap_fragment: BACK_LIGHT },
     fragmentBefore: {
       opaque_fragment: `{
   float ndvS = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
@@ -1076,8 +1081,8 @@ function roomPatch(sheen) {
 function buildRoom(k, st) {
   const S = k.scene;
   const sheen0 = [0, 0, 0, 0];
-  const mk = (o, sheen = sheen0) => k.std(Object.assign({ patch: roomPatch(sheen) }, o));
-  const plaster = mk({ color: 0x1a1a22, roughness: 0.92, metalness: 0 });
+  const mk = (o, sheen = sheen0, gain) => k.std(Object.assign({ patch: roomPatch(sheen, st.uBack, gain) }, o));
+  const plaster = mk({ color: 0x1a1a22, roughness: 0.92, metalness: 0 }, sheen0, LIKE_CLOTH);
   const concrete = mk({ color: 0x2a2a30, roughness: 0.85, metalness: 0 });
   const dark = mk({ color: 0x0c0c10, roughness: 0.7, metalness: 0 });
   const velvet = mk({ color: 0x2e1430, roughness: 0.9, metalness: 0, receiver: 0.6 }, [0.16, 0.07, 0.18, 1]);
@@ -1088,12 +1093,12 @@ function buildRoom(k, st) {
   const add = (g, m) => { const o = new THREE.Mesh(g, m); S.add(o); return o; };
   const box = (w, h, d, x, y, z) => { const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z); return g; };
   const H = CEIL - FLOOR;
-  // walls and ceiling: left, right, back
+  // walls and ceiling: left, right; and the back, which goes when there is more behind it
   add(K.merge([
     box(0.2, H, BACKZ - GZ + 0.4, -SIDE - 0.1, FLOOR + H / 2, (BACKZ + GZ) / 2),
-    box(0.2, H, BACKZ - GZ + 0.4, SIDE + 0.1, FLOOR + H / 2, (BACKZ + GZ) / 2),
-    box(2 * SIDE + 0.4, H, 0.2, 0, FLOOR + H / 2, BACKZ + 0.1)
+    box(0.2, H, BACKZ - GZ + 0.4, SIDE + 0.1, FLOOR + H / 2, (BACKZ + GZ) / 2)
   ]), plaster);
+  st.backWall = add(box(2 * SIDE + 0.4, H, 0.2, 0, FLOOR + H / 2, BACKZ + 0.1), plaster);
   // the coffered ceiling: a slab and a grid of deep beams
   const cof = [box(2 * SIDE, 0.2, BACKZ - GZ, 0, CEIL + 0.1, (BACKZ + GZ) / 2)];
   for (let x = -SIDE + 1.2; x < SIDE - 0.2; x += 1.24) cof.push(box(0.14, 0.26, BACKZ - GZ, x, CEIL - 0.13, (BACKZ + GZ) / 2));
@@ -1154,7 +1159,8 @@ function buildRoom(k, st) {
     (() => { const g = new THREE.CylinderGeometry(0.02, 0.02, 0.2, 8); g.translate(GLOBE.x, GLOBE.y + 0.21, LZ); return g.toNonIndexed(); })()
   ].map((g) => { g.deleteAttribute('uv'); return g; })), brass);
   st.globe = GLOBE;
-  return { plaster, concrete, bronze, brass, velvet };
+  st.mats = { plaster, concrete, bronze, brass, velvet };
+  st.finish = mk;
 }
 
 // --- the scene ---------------------------------------------------------------------------------
@@ -1240,6 +1246,7 @@ export default {
     st.emAdd = emAdd;
 
     // The room's lights: the strips, the cove, the sill, the plinth's underglow, the globe.
+    st.uBack = { value: 0 };
     buildRoom(k, st);
     const emRoom = new EmBuf();
     const CYANS = lin(0x3fe0ff, 14), MAGS = lin(0xff3fa4, 14);
@@ -1313,6 +1320,7 @@ export default {
     }
     // Ghosts in the glass: the strips and the globe, mirrored in the pane
     // (placed where the mirror image is, drawn on the glass), faint and soft.
+    let ghosts;
     {
       const G = new EmBuf();
       const gz = 2 * GZ + 4.2;
@@ -1322,7 +1330,7 @@ export default {
       const gc = lin(0xffd9a8, 0.10);
       const gp = [st.globe.x, st.globe.y, 2 * GZ - st.globe.z];
       G.halo(gp, 0.16, [gc.r, gc.g, gc.b], 0, 0);
-      const m = new THREE.Mesh(G.geometry(), emAdd);
+      const m = ghosts = new THREE.Mesh(G.geometry(), emAdd);
       m.renderOrder = 22;
       m.frustumCulled = false;
       S.add(m);
@@ -1334,7 +1342,9 @@ export default {
     S.add(cityLights);
 
     // --- the floor: terrazzo polished to a mirror
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(2 * SIDE, BACKZ - GZ));
+    // (longer towards the back: its middle stays, the mirror is measured from there)
+    const floorGeo = (z) => new THREE.PlaneGeometry(2 * SIDE, z - GZ).translate(0, (BACKZ - z) / 2, 0);
+    const floor = new THREE.Mesh(floorGeo(BACKZ));
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, FLOOR, (BACKZ + GZ) / 2);
     S.add(floor);
@@ -1370,8 +1380,9 @@ export default {
     // every other redraw, and what moves would step).
     st.mirror = K.mirrorMaterial(k, floor, {
       material: { color: 0x15141a, roughness: 0.1, metalness: 0 },
-      blur: 1.2, strength: 2.4, every: 2, hide: [rainNear.mesh, rainMid.mesh, drops, cityLights, st.washes],
-      fragmentHead: `
+      blur: 1.2, strength: 2.4, every: 2, follow: true, hide: [rainNear.mesh, rainMid.mesh, drops, cityLights, st.washes],
+      uniforms: { uBack: st.uBack, uBackGain: { value: new THREE.Vector3(0.7, 0.7, 0.7) } },
+      fragmentHead: BACK_LIGHT_HEAD + `
 float tzChip(vec2 p, float fw) {
   vec2 g = p / 0.028;
   vec2 id = floor(g), f = fract(g) - 0.5;
@@ -1391,7 +1402,8 @@ float tzChip(vec2 p, float fw) {
   float ch = tzChip(vWorld.xz, fwc);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.19, 0.19), ch * 0.6);
 }`,
-        roughnessmap_fragment: 'roughnessFactor = 0.05 + 0.08 * vnoise(vWorld.xz * 1.4);'
+        roughnessmap_fragment: 'roughnessFactor = 0.05 + 0.08 * vnoise(vWorld.xz * 1.4);',
+        emissivemap_fragment: BACK_LIGHT
       }
     });
     st.floor = floor;
@@ -1408,6 +1420,44 @@ float tzChip(vec2 p, float fw) {
     st.flashDir = new THREE.Vector3();
     st.litC = new THREE.Color();
     st.cityLights = cityLights;
+
+    // --- the back of the room
+    // Built when a camera first leaves its place, which most never do: a few milliseconds
+    // of it a redraw while the viewer sets out, or at once if they are there before it is.
+    let back = null, job = null;
+    const build = (budget) => {
+      if (!job) job = roomBehind({ k, FLOOR, CEIL, SIDE, BACKZ, EmBuf, finish: st.finish, mats: st.mats, emOpaque, emAdd, floorGeo });
+      const until = performance.now() + budget;
+      let step;
+      do step = job.next(); while (!step.done && performance.now() < until);
+      if (!step.done) return;
+      back = step.value;
+      k.track(back.floor);   // (only one of the two is in the scene when it is let go of)
+      S.add(back.group);
+    };
+    // Which of the two halves a camera (the picture's, or the floor's mirror) is shown. At
+    // its usual place the back does not exist, however far a phone has turned it. Looking away
+    // from the glass, the city behind it is not drawn.
+    const place = new THREE.Vector3(), front = k.track(floor.geometry);
+    const glass = corners(-SIDE, SIDE, SILL, CEIL, GZ, GZ);
+    const outside = [sky.mesh, city, cityLights, rainNear.mesh, rainMid.mesh, pane, drops, ghosts];
+    S.onBeforeRender = (r, sc, cam) => {
+      if (cam !== k.camera) {
+        // (the mirror has hidden some of them itself)
+        if (st.uBack.value && !inView(cam)(glass)) { city.visible = false; sky.mesh.visible = false; }
+        return;
+      }
+      const gone = cam.position.distanceTo(place), away = gone > 0.001, seen = inView(cam);
+      if (away && !back) build(BEHIND.some(seen) ? Infinity : 6);
+      const on = away && !!back;
+      // (the light comes up as they set out: no step in the picture)
+      st.uBack.value = on ? sstep(0, 0.3, gone) : 0;
+      if (back) back.group.visible = on;
+      st.backWall.visible = !on;
+      floor.geometry = on ? back.floor : front;
+      const out = !away || seen(glass);
+      outside.forEach((o) => { o.visible = out; });
+    };
     return st;
   },
 

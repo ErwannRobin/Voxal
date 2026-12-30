@@ -147,7 +147,7 @@ var VideoScenes = (function () {
       thumb: 'assets/scenes/penthouse.jpg',
       best: 'a dark room at night',
       load: 'Heavy: drawn at full size with a glow, about 450–830 kb/s. Choose it on a recent computer.',
-      kbps: [830, 450], shadow: 0.40, wrap: 0.40, res: 1.0, hz: [12, 6], bloom: 0.45, module: true, walk: { side: 57 },
+      kbps: [830, 450], shadow: 0.40, wrap: 0.40, res: 1.0, hz: [12, 6], bloom: 0.45, module: true,
       swatch: 'linear-gradient(120deg,#0b1020 0%,#3a1a45 45%,#0f4a66 100%)' }
   ];
 

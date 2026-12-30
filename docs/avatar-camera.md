@@ -400,7 +400,7 @@ else sees it, and any sender will do, an older build's too.
 | Island | yes | none | nothing |
 | Office | yes | none | bare walls behind (#320) |
 | Cyber café | yes | 15° from below: the camera goes under the table | bare and dark behind (#321) |
-| Neon rain | no | 57° to the side | the back of the room is black (#319) |
+| Neon rain | yes | none | nothing |
 | Mountain | no | 24° to the side, 25° from above | no land behind (#317) |
 | Countryside | no | 27° to the side, 25° from above | no land behind (#318) |
 
