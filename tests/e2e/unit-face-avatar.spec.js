@@ -1824,9 +1824,9 @@ test.describe('head over the picture', () => {
       window._trackers = [];
       FaceAvatar.startTracker = (stream, onFrame, opts = {}) => {
         const t = { opts, onFrame, stopped: false, sources: [stream], ready: Promise.resolve(true), setSource(s) { t.sources.push(s); }, stop() { t.stopped = true; }, stats() { return {}; } };
-        t.look = (present, hands = []) => {
+        t.look = (present, hands = [], others = [null]) => {
           opts.grab(_picture);
-          opts.onLook({ present, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [0, 0, -60], tongueSide: 0, hands });
+          opts.onLook({ present, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [0, 0, -60], tongueSide: 0, hands, others });
         };
         _trackers.push(t);
         return t;
@@ -2059,6 +2059,171 @@ test.describe('head over the picture', () => {
     expect(out.held).toBe(true);
     expect(out.blurred).toBeLessThan(30);
     expect(out.lost).toBeLessThan(30);
+  });
+
+  // --- Two people in the picture ---
+
+  test('who is who: people keep their avatar, whatever order the model finds them in', async ({ page }) => {
+    const out = await page.evaluate(() => {
+      const A = [-14, 0, -60], B = [16, 2, -70], never = -Infinity;
+      const who = (slots, found, now = 1000) => FaceAvatar.assignFaces(slots.map(([t, at]) => ({ t, at })), found.map((t) => ({ t })), now);
+      return {
+        firstIsNearest: who([[A, never], [A, never]], [B, A]),
+        kept: who([[A, 970], [B, 970]], [B, A]),
+        guestAlone: who([[A, 970], [B, 970]], [B]),
+        bothLost: who([[A, 970], [B, 970]], []),
+        back: who([[A, 1000], [B, 3970]], [[16, 2, -69], [-20, 0, -62]], 4000),
+        // Just lost, and somebody turns up too far away to be you.
+        newcomer: who([[A, 900], [B, never]], [[45, 0, -60]]),
+        // Lost for longer: you moved.
+        moved: who([[A, 1000], [B, never]], [[45, 0, -60]], 3000),
+        // Gone: the next one to come is taken for you, the guest stays the guest.
+        away: who([[A, 1000], [B, 19970]], [B, [40, 0, -50]], 20000),
+        same: who([[A, 970], [B, never]], [A, [-13, 1, -62]]),
+        third: who([[A, 970], [B, 970]], [B, [50, 0, -90], A])
+      };
+    });
+    expect(out).toEqual({ firstIsNearest: [1, 0], kept: [1, 0], guestAlone: [-1, 0], bothLost: [-1, -1], back: [1, 0], newcomer: [-1, 0], moved: [0, -1], away: [1, 0], same: [0, -1], third: [2, 0] });
+  });
+
+  test("a guest's avatar is of your kind and never yours; pixels stay pixels", async ({ page }) => {
+    const out = await page.evaluate(() => ['me', 'me-film', 'me-sketch', 'custom'].concat(FaceAvatar.AVATARS.map((a) => a.id)).map((id) => [id, FaceAvatar.guestAvatar(id, 1), FaceAvatar.guestAvatar(id, 2)]));
+    const known = await page.evaluate(() => FaceAvatar.AVATARS.map((a) => a.id));
+    for (const [id, one, two] of out) {
+      expect(known).toContain(one);
+      expect(known).toContain(two);
+      if (id === 'pixel') expect(one).toBe('pixel');
+      else expect(one).not.toBe(id);
+    }
+    expect(Object.fromEntries(out)).toMatchObject({ film1: 'film2', film2: 'film1', me: 'face1', face1: 'face2', 'me-film': 'film1', '3d': 'face1', blue: 'wire' });
+  });
+
+  test('the tracker looks for two people only to replace heads, and tells each apart', async ({ page }) => {
+    const out = await page.evaluate(async () => {
+      const cam = document.createElement('canvas');
+      cam.width = 64; cam.height = 48;
+      const paint = setInterval(() => cam.getContext('2d').fillRect(0, 0, 64, 48), 20);
+      const asked = [];
+      let faces = () => ({});
+      VideoEffects.loadVisionRuntime = () => Promise.resolve({
+        FaceLandmarker: { createFromOptions: (f, o) => { asked.push(o.numFaces); return Promise.resolve({ close() {}, detectForVideo: () => faces() }); } },
+        HandLandmarker: { createFromOptions: () => Promise.reject(new Error('none')) }
+      });
+      const at = (t) => ({ data: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ...t, 1] });
+      const jaw = (v) => ({ categories: [{ categoryName: 'jawOpen', score: v }] });
+      const J = FaceAvatar.BLENDSHAPES.indexOf('jawOpen'), A = [-14, 0, -60], B = [16, 0, -70];
+      const both = (...l) => ({ faceBlendshapes: l.map((p) => jaw(p[1])), facialTransformationMatrixes: l.map((p) => p[0] && at(p[0])), faceLandmarks: l.map(() => []) });
+      const run = async (opts, next) => {
+        const looks = [], frames = [];
+        let n = 0;
+        faces = () => next(n++);
+        const t = FaceAvatar.startTracker(cam.captureStream(30), (e, f) => frames.push(f), { ...opts, onLook: (s) => looks.push([s.present, Math.round(s.t[0]), s.shapes[J], s.others.map((o) => o && [Math.round(o.t[0]), o.shapes[J]])]) });
+        await new Promise((ok) => setTimeout(ok, 900));
+        t.stop();
+        return { looks, frames };
+      };
+      // The order changes at every look; the values are exact in 8 bits.
+      const r = { two: await run({ faces: 2 }, (n) => (n % 2 ? both([B, 0.25], [A, 1]) : both([A, 1], [B, 0.25]))) };
+      r.unplaced = await run({ faces: 2 }, (n) => (n < 3 ? both([A, 1], [B, 0.25]) : both([A, 1], [null, 0.25])));
+      r.one = await run({}, () => both([A, 1]));
+      const swap = FaceAvatar.startHeadSwap(cam.captureStream(5), { seed: 'me' });
+      await swap.ready;
+      swap.stop();
+      clearInterval(paint);
+      return { asked, two: r.two.looks, frames: r.two.frames.map((f) => [f.present, Math.round(f.t[0]), f.shapes[J]]), unplaced: r.unplaced.looks.at(-1), one: r.one.looks[0] };
+    });
+    expect(out.asked).toEqual([2, 2, 1, 2]);
+    expect(out.two.length).toBeGreaterThan(3);
+    for (const l of out.two) expect(l).toEqual([true, -14, 1, [[16, 0.25]]]);
+    for (const f of out.frames) expect(f).toEqual([true, -14, 1]);     // the wire's face is yours
+    expect(out.unplaced[0]).toBe(false);                                // a face nobody can place: not a picture to show
+    expect(out.unplaced[3]).toEqual([null]);
+    expect(out.one).toEqual([true, -14, 1, []]);
+  });
+
+  // A second red face, 30 cm to the side and as far away as the first.
+  async function withGuest(page) {
+    await setup(page);
+    await page.evaluate(() => {
+      const g = _cam.getContext('2d');
+      g.fillStyle = '#f00'; g.beginPath(); g.ellipse(258, 118, 26, 32, 0, 0, Math.PI * 2); g.fill();
+      window._guest = (z = -60) => [{ present: true, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [30, 0, z] }];
+      const now = performance.now.bind(performance);
+      window._skew = 0;
+      performance.now = () => now() + _skew;
+      window._start = async (style) => {
+        FaceAvatar.setStyle(style);
+        const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' });
+        await swap.renderer.ready3d();
+        return swap;
+      };
+    });
+  }
+
+  for (const style of ['blue', 'cartoon', 'film1']) {
+    test(`${style}: two people, two avatars, and neither face in the picture`, async ({ page }) => {
+      await withGuest(page);
+      const out = await page.evaluate(async (style) => {
+        const swap = await _start(style), t = _trackers[0], c = swap.renderer.canvas;
+        t.look(true, [], _guest());
+        const first = _reds(c);                          // the guest's 3D head is not even loaded yet
+        await swap.renderer.guests()[0].ready3d;
+        t.look(true, [], _guest());
+        const r = { before: _reds(_cam), first, reds: _reds(c), guest: swap.renderer.guests()[0].style, you: _px(c, 160, 125), them: _px(c, 258, 125), corner: _px(c, 20, 200), camCorner: _px(_cam, 20, 200) };
+        FaceAvatar.setStyle('pixel');                    // live, for both
+        t.look(true, [], _guest());
+        r.pixel = swap.renderer.guests()[0].style;
+        swap.stop();
+        return r;
+      }, style);
+      expect(out.before).toBeGreaterThan(4000);
+      expect(out).toMatchObject({ first: 0, reds: 0, pixel: 'pixel' });
+      expect(out.guest).not.toBe(style);
+      expect(out.you).not.toEqual([0, 170, 0, 255]);
+      expect(out.them).not.toEqual([0, 170, 0, 255]);
+      expect(out.corner).toEqual(out.camCorner);
+    });
+  }
+
+  test('one of the two is lost: covered where they were, then in blocks, and shown as gone at last', async ({ page }) => {
+    await withGuest(page);
+    const out = await page.evaluate(async () => {
+      const swap = await _start('blue'), t = _trackers[0], c = swap.renderer.canvas, r = {};
+      const stripes = () => { const a = _px(c, 41, 8), b = _px(c, 43, 8); return Math.abs(a[2] - b[2]) > 200; };
+      const say = () => ({ you: swap.renderer.head.state(), guest: swap.renderer.guests()[0].state, reds: _reds(c), sharp: stripes(), them: _px(c, 258, 118), me: _px(c, 160, 118) });
+      t.look(true, [], _guest());
+      t.look(true); r.held = say();
+      _skew += 1000; t.look(true); r.veiled = say();
+      _skew += 10000; t.look(true); r.gone = say();      // whoever is still there is nobody the tracker knows
+      t.look(true, [], _guest()); r.back = say();
+      _skew += 1000; t.look(false, [], _guest()); r.withoutYou = say();
+      _skew += 1000; t.look(false); r.nobody = say();
+      swap.stop();
+      return r;
+    });
+    expect(out.held).toMatchObject({ you: 'seen', guest: 'held', reds: 0, sharp: true });
+    expect(out.veiled).toMatchObject({ you: 'seen', guest: 'veiled', sharp: true });
+    expect(out.veiled.them[0]).toBeGreaterThan(150);     // a block's average: red, but no face
+    expect(out.gone).toMatchObject({ guest: 'gone', sharp: true });
+    expect(out.gone.them.slice(0, 3)).toEqual([255, 0, 0]);
+    expect(out.back).toMatchObject({ you: 'seen', guest: 'seen', reds: 0 });
+    expect(out.withoutYou).toMatchObject({ you: 'veiled', guest: 'seen', sharp: true });
+    expect(out.withoutYou.them).not.toEqual([255, 0, 0, 255]);
+    expect(out.nobody).toMatchObject({ sharp: false });  // nobody found at all: the whole picture is blurred
+  });
+
+  test('another camera starts again: nobody of the old picture is covered in the new one', async ({ page }) => {
+    await withGuest(page);
+    const out = await page.evaluate(async () => {
+      const swap = await _start('blue'), t = _trackers[0];
+      t.look(true, [], _guest());
+      swap.setSource(_cam.captureStream(5));
+      t.look(true);
+      const r = [swap.renderer.head.state(), swap.renderer.guests()[0]];
+      swap.stop();
+      return r;
+    });
+    expect(out).toEqual(['seen', null]);
   });
 
   async function room(page) {

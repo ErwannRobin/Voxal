@@ -352,7 +352,7 @@ var FaceAvatar = (function () {
     return typeof c.captureStream === 'function' && typeof c.getContext === 'function';
   }
 
-  function createLandmarker(rt) {
+  function createLandmarker(rt, faces) {
     if (!rt || !rt.FaceLandmarker) return Promise.reject(new Error('FaceLandmarker missing from the vision runtime'));
     function make(delegate) {
       return rt.FaceLandmarker.createFromOptions(rt.fileset, {
@@ -361,7 +361,7 @@ var FaceAvatar = (function () {
         // a throwaway one (KNOWLEDGE/learning.md, camera background effects).
         canvas: delegate === 'GPU' ? document.createElement('canvas') : undefined,
         runningMode: 'VIDEO',
-        numFaces: 1,
+        numFaces: faces || 1,
         outputFaceBlendshapes: true,
         outputFacialTransformationMatrixes: true
       });
@@ -512,6 +512,72 @@ var FaceAvatar = (function () {
     });
   }
 
+  // --- Several people in one picture -------------------------------------------
+  //
+  // MediaPipe finds several faces but does not say who is who. A slot is one
+  // person: slot 0 is the one whose avatar is worn (you), the others are guests.
+  // A person keeps their slot while they are seen, and gets it back when they are
+  // found again near where they were lost.
+  var MAX_FACES = 2;         // each one costs a look and a head: see docs/avatar-camera.md
+  var GONE_MS = 10000;       // unseen this long, a person has left
+  var FACE_REACH = 20;       // cm a head can be from where it was at the last look,
+  var FACE_SPEED = 80;       // and cm more for every second since
+  var SAME_FACE = 6;         // cm: two finds closer than this are one face
+  var STEADY_CM = 0.6;       // a head that moved this much is followed at once, less is noise, partly
+
+  // Depth is the least certain of the three.
+  function apart(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], (a[2] - b[2]) * 0.4); }
+
+  // slots: [{ t, at }], where each person was and when (-Infinity: nobody yet).
+  // found: [{ t }], the heads of this picture. Returns, for each slot, the index
+  // in `found` of its person, or -1. A find no slot can have is left out.
+  function assignFaces(slots, found, now) {
+    var to = slots.map(function () { return -1; }), pairs = [], left = [];
+    found.forEach(function (f, i) {
+      if (!left.some(function (j) { return Math.hypot(f.t[0] - found[j].t[0], f.t[1] - found[j].t[1]) < SAME_FACE && Math.abs(f.t[2] - found[j].t[2]) < 15; })) left.push(i);
+    });
+    slots.forEach(function (s, k) {
+      if (now - s.at >= GONE_MS) return;
+      left.forEach(function (i) {
+        var d = apart(s.t, found[i].t);
+        if (d < FACE_REACH + FACE_SPEED * (now - s.at) / 1000) pairs.push([d, k, i]);
+      });
+    });
+    function give(k, i) { to[k] = i; left.splice(left.indexOf(i), 1); }
+    pairs.sort(function (a, b) { return a[0] - b[0]; }).forEach(function (p) {
+      if (to[p[1]] < 0 && left.indexOf(p[2]) >= 0) give(p[1], p[2]);
+    });
+    // Somebody new, the nearest to the camera first: a slot nobody has, or else
+    // that of whoever was lost longest.
+    left.slice().sort(function (a, b) { return found[b].t[2] - found[a].t[2]; }).forEach(function (i) {
+      var best = -1;
+      slots.forEach(function (s, k) {
+        if (to[k] >= 0) return;
+        var free = now - s.at >= GONE_MS;
+        if (best < 0 || (!(now - slots[best].at >= GONE_MS) && (free || s.at < slots[best].at))) best = k;
+      });
+      if (best >= 0) give(best, i);
+    });
+    return to;
+  }
+
+  // MediaPipe steadies its landmarks only when it looks for one face. A small
+  // move is mostly noise and taken in part, a real one whole: no lag.
+  function steady(was, now) {
+    if (!was) return now;
+    var dot = was.q[0] * now.q[0] + was.q[1] * now.q[1] + was.q[2] * now.q[2] + was.q[3] * now.q[3], sign = dot < 0 ? -1 : 1;
+    // 10 cm: from the middle of the head to what is seen of it.
+    var moved = Math.hypot(now.t[0] - was.t[0], now.t[1] - was.t[1], (now.t[2] - was.t[2]) * 0.4) + 10 * 2 * Math.acos(Math.min(1, Math.abs(dot)));
+    var k = clamp(moved / STEADY_CM, 0.25, 1);
+    return {
+      q: normalizeQuat(was.q.map(function (v, i) { return v * sign + (now.q[i] - v * sign) * k; })),
+      t: was.t.map(function (v, i) { return v + (now.t[i] - v) * k; })
+    };
+  }
+
+  // opts.faces: how many people to look for (one). With more, everything told to
+  // onFrame is about the first (slot 0), and onLook's `others` lists the rest by
+  // slot: { present, shapes, q, t }, or null for one not in this picture.
   // For the guided set-up: opts.guide({ segment, names, glr }) returns what is fed every
   // look in place of the usual measuring: { feed(picture, landmarks or null, w, h, q,
   // shapes, shape), stop() }.
@@ -522,6 +588,9 @@ var FaceAvatar = (function () {
     _trackers++;
     var seq = 0, tick = 0, lastTs = 0;
     var pose = { q: [0, 0, 0, 1], t: REST_T.slice() };
+    var slots = [], most = Math.max(1, opts.faces || 1);   // who is who, of `most` people: { t, at, pose }
+    function forgetFaces() { for (var i = 0; i < most; i++) slots[i] = { t: REST_T, at: -Infinity, pose: null }; }
+    forgetFaces();
     var detectAvg = 0, lookMs = 0;   // lookMs: what onLook cost the last time
     var runtime = null, handmarker = null, handsState = 'off', handsAvg = 0, handRuns = 0;
     var lookState = 'off', look = null, hair = null, traits = null, traitsSentAt = 0, traitsSent = null;
@@ -731,6 +800,24 @@ var FaceAvatar = (function () {
       return now;
     }
 
+    // Which of the faces found is in which slot, -1 for none.
+    function whoIsWho(res, now) {
+      var blends = (res && res.faceBlendshapes) || [], mats = (res && res.facialTransformationMatrixes) || [];
+      if (most === 1) return [blends[0] && blends[0].categories && blends[0].categories.length ? 0 : -1];
+      var found = blends.map(function (b, i) { return mats[i] && mats[i].data && b.categories && b.categories.length ? poseFromMatrix(mats[i].data) : null; });
+      // A face that cannot be placed cannot be covered: this picture is not to be used.
+      if (found.some(function (f) { return !f; })) found = [];
+      var to = assignFaces(slots, found, now);
+      to.forEach(function (i, k) {
+        var s = slots[k];
+        if (i < 0) return;
+        s.pose = steady(now - s.at < 500 ? s.pose : null, found[i]);
+        s.t = found[i].t;
+        s.at = now;
+      });
+      return to;
+    }
+
     function step() {
       timer = null;
       if (stopped || !landmarker) return;
@@ -752,23 +839,26 @@ var FaceAvatar = (function () {
       trackHands(picture, ts);
       if (detectAvg + tongueMs + handsAvg / (opts.hands ? handsGap() : handsEvery()) > interval * 0.6 && hz > MIN_HZ) { hz = Math.max(MIN_HZ, hz - 2); stats.hz = hz; }
 
-      var blend = res && res.faceBlendshapes && res.faceBlendshapes[0];
-      var present = !!(blend && blend.categories && blend.categories.length);
-      var matrix = res && res.facialTransformationMatrixes && res.facialTransformationMatrixes[0];
+      var who = whoIsWho(res, t0), first = who[0], present = first >= 0;
+      var blend = present ? res.faceBlendshapes[first] : null;
+      var matrix = present && res.facialTransformationMatrixes && res.facialTransformationMatrixes[first];
       if (present && matrix && matrix.data) {
-        var p = poseFromMatrix(matrix.data);
+        var p = most > 1 ? slots[0].pose : poseFromMatrix(matrix.data);
         if (p) pose = p;
       }
       tick++;
       stats.ticks = tick;
       var shapes = present ? shapesFromCategories(blend.categories) : new Float32Array(BLENDSHAPES.length);
-      landmarks = present ? res.faceLandmarks[0] : null;
+      landmarks = present ? res.faceLandmarks[first] : null;
       if (opts.guide) trackGuide(landmarks, shapes, picture); else trackLook(landmarks, shapes, picture);
       var points = trackTongue(landmarks, shapes, picture);
       if (opts.onLook) {
+        var others = who.slice(1).map(function (i, k) {
+          return i < 0 ? null : { present: true, shapes: shapesFromCategories(res.faceBlendshapes[i].categories), q: slots[k + 1].pose.q, t: slots[k + 1].pose.t };
+        });
         var lookAt = performance.now();
         // Without a pose of its own, this picture's head is not placed: not seen.
-        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: points.side, tongueUp: points.up, hands: hands }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
+        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: points.side, tongueUp: points.up, hands: hands, others: others }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
         lookMs = performance.now() - lookAt;
       }
       // With nobody in front of the camera a frame is only a sign of life: the
@@ -800,7 +890,7 @@ var FaceAvatar = (function () {
 
     var api = runtimeApi();
     var ready = (api ? api.loadVisionRuntime() : Promise.reject(new Error('vision runtime unavailable')))
-      .then(function (rt) { runtime = rt; return createLandmarker(rt); })
+      .then(function (rt) { runtime = rt; return createLandmarker(rt, most); })
       .then(function (lm) {
         if (stopped) { try { lm.close(); } catch (e) { /* ignore */ } throw new Error('stopped'); }
         landmarker = lm;
@@ -816,6 +906,7 @@ var FaceAvatar = (function () {
       stats: function () { return Object.assign({}, stats, { tongue: Object.assign({ state: tongueState, ms: tongueMs }, tongueSeen) }); },
       setSource: function (stream) {
         if (stopped) return;
+        forgetFaces();           // another camera: who is who starts again
         video.srcObject = stream;
         if (landmarker) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
       },
@@ -1086,24 +1177,43 @@ var FaceAvatar = (function () {
   var PIXEL_GROW = 1.1;      // and this much wider than the egg, for the hair
   var PIXEL_CENTRE = [0, -1, 3];   // the middle of the face: the chosen size grows from here
 
+  var VEIL_LOOSE = 1.3;      // the mosaic over somebody lost while others are still seen: this much wider than their head
+  var GUEST_KEEP_MS = 60000; // a guest's head is kept this long after they were last seen
+
+  // What the n-th guest (1, 2…) in front of your camera wears while you wear
+  // `style`: another avatar of the same kind, never yours.
+  function guestAvatar(style, n) {
+    var a = avatarById(style);
+    if (a.pixel) return a.id;
+    if (a.id === 'blue' || a.id === 'wire') return a.id === 'blue' ? 'wire' : 'blue';
+    var kind = a.custom ? 'film' : a.own ? a.like : a.kind;
+    if (!kind || kind === 'natural') kind = 'face';
+    if (kind === 'sketch') kind = a.own ? kind : 'manga';   // there is one sketch only
+    var can = AVATARS.filter(function (b) { return b.kind === kind && b.id !== a.id; });
+    return can[(n - 1) % can.length].id;
+  }
+
   // opts.backdrop: a function asked at every draw (the self-view); a receiver
   // calls setBackdrop() instead.
+  // opts.on: a guest's head, drawn on that canvas (the picture of the renderer that
+  // made it, see look()): it has no picture and no stream of its own.
   function createRenderer(opts) {
     opts = opts || {};
     var W = opts.width || 640, H = opts.height || 480;
     var mirror = !!opts.mirror;
     var pal = paletteFor(opts.seed);
     var cost = {};              // this renderer's key in _headCosts
-    var canvas = document.createElement('canvas');
-    canvas.width = W; canvas.height = H;
+    var guest = !!opts.on;
+    var canvas = opts.on || document.createElement('canvas');
+    if (!guest) { canvas.width = W; canvas.height = H; }
     var ctx = canvas.getContext('2d');
     // Over the picture, `canvas` is a workshop where the real face still shows
     // for a moment; only finished pictures are copied to `out`, the one that leaves.
     var over = !!opts.over;
-    var out = over ? document.createElement('canvas') : canvas;
-    if (over) { out.width = W; out.height = H; }
-    var outCtx = over ? out.getContext('2d') : ctx;
-    var stream = (typeof out.captureStream === 'function') ? out.captureStream(opts.fps || 30) : null;
+    var out = over && !guest ? document.createElement('canvas') : canvas;
+    if (over && !guest) { out.width = W; out.height = H; }
+    var outCtx = out === canvas ? ctx : out.getContext('2d');
+    var stream = (!guest && typeof out.captureStream === 'function') ? out.captureStream(opts.fps || 30) : null;
 
     var cur = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0, tongueSide: 0, tongueUp: 0 };
     var target = { shapes: new Float32Array(BLENDSHAPES.length), q: [0, 0, 0, 1], t: REST_T.slice(), present: 0, tongueSide: 0, tongueUp: 0 };
@@ -1749,7 +1859,8 @@ var FaceAvatar = (function () {
 
     // Fills the egg from its surroundings: the smoothest surface that meets the
     // colours on its edge (Laplace's equation, on a small grid).
-    function wipeHead(handsCut) {
+    // rims: the outlines of the other heads, whose colours are not the wall's either.
+    function wipeHead(handsCut, rims) {
       var n = FILL_N, side = place.side * 1.3, x0 = place.x - side / 2, y0 = place.y - side / 2, cell = side / n;
       var g = scratch(n, n), i, j, c, k, hand = null;
       if (handsCut) {            // a hand's colour is not the wall's
@@ -1765,7 +1876,7 @@ var FaceAvatar = (function () {
       for (j = 0; j < n; j++) for (i = 0; i < n; i++) {
         c = j * n + i;
         var x = x0 + (i + 0.5) * cell, y = y0 + (j + 0.5) * cell;
-        if (x < 0 || y < 0 || x >= W || y >= H || d[c * 4 + 3] < 250 || (hand && hand[c * 4 + 3] > 20) || inConvex(rim, x, y)) { hole[c] = 1; holes.push(c); }
+        if (x < 0 || y < 0 || x >= W || y >= H || d[c * 4 + 3] < 250 || (hand && hand[c * 4 + 3] > 20) || inConvex(rim, x, y) || rims.some(function (o) { return inConvex(o, x, y); })) { hole[c] = 1; holes.push(c); }
         else { known++; for (k = 0; k < 3; k++) sum[k] += d[c * 4 + k]; }
       }
       var mean = sum.map(function (v) { return known ? v / known : 60; });
@@ -1801,11 +1912,11 @@ var FaceAvatar = (function () {
     }
 
     // The head as a mosaic: every block that touches the egg is one flat colour,
-    // the average of what is under it.
-    function pixelate() {
+    // the average of what is under it. size: of its area, 1 = the whole head.
+    function pixelate(size) {
       // The size chosen scales the outline around the middle of the face, not the
       // egg's (higher, for the hair): a small one then stays on the face.
-      var size = readPixelSize() / 100, mid = onHead(PIXEL_CENTRE);
+      var mid = onHead(PIXEL_CENTRE);
       var rim = eggOutline(PIXEL_GROW).map(function (p) { return [mid[0] + (p[0] - mid[0]) * size, mid[1] + (p[1] - mid[1]) * size]; }), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       rim.forEach(function (p) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
       // The blocks keep their size: a larger area has more of them.
@@ -1865,26 +1976,14 @@ var FaceAvatar = (function () {
       return true;
     }
 
-    // What the tracker saw in the picture grab() just took. A picture without a
-    // face found in it may well show one (turned away, half hidden): it never
-    // goes out as it is.
-    function look(seen) {
-      if (destroyed) return;
-      var now = performance.now();
-      // No face, but a hand over where it was: the hand hides it.
-      var hidden = !seen.present && cur.present && now - seenAt < HIDDEN_MS &&
-        (seen.hands || []).some(function (h) { return handInFront(h) && handOnHead(h); });
-      if (!seen.present && !hidden) {
-        if (now - seenAt < LOST_HOLD_MS) return;
-        cur.present = 0;
-        var w = LOST_CELLS, h = Math.max(1, Math.round(w * H / W));
-        scratch(w, h).drawImage(canvas, 0, 0, w, h);
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(small, 0, 0, W, H);
-        publish();
-        return;
-      }
-      if (!hidden) {
+    // --- One head of the picture, step by step (look() runs them for everybody) ---
+    var state = 'gone';        // 'seen', 'hidden' (by a hand), 'held' (just lost), 'veiled' (lost), 'gone'
+    var handsCut = false;
+
+    // seen: this head as the tracker saw it, or null.
+    function take(seen, hands, w, h, now) {
+      W = w; H = h;
+      if (seen && seen.present) {
         // The pose as it is, not eased: the head must sit on this very picture.
         var k = cur.present ? 0.6 : 1;
         for (var i = 0; i < cur.shapes.length; i++) cur.shapes[i] += (seen.shapes[i] - cur.shapes[i]) * k;
@@ -1892,18 +1991,95 @@ var FaceAvatar = (function () {
         cur.tongueSide = clamp(+seen.tongueSide || 0, -1, 1);
         cur.tongueUp = clamp01(+seen.tongueUp || 0);
         seenAt = now;
+        return (state = 'seen');
       }
-      frames++;
-      loose = hidden ? HIDDEN_LOOSE : 1;
+      var ago = now - seenAt;
+      // No face, but a hand over where it was: the hand hides it.
+      if (cur.present && ago < HIDDEN_MS && hands.some(function (h) { return handInFront(h) && handOnHead(h); })) return (state = 'hidden');
+      return (state = ago < LOST_HOLD_MS ? 'held' : ago < GONE_MS ? 'veiled' : 'gone');
+    }
+
+    // From the untouched picture: where the head is, and the hands on it.
+    function prepare(hands) {
+      loose = state === 'seen' ? 1 : state === 'veiled' ? VEIL_LOOSE : HIDDEN_LOOSE;
       place = locate();
-      var handsCut = cutHands(seen.hands);
-      if (AVATAR_BY_ID[style].pixel) pixelate();
-      else {
-        wipeHead(handsCut);
-        if (!draw3dOver()) drawCartoon();
-      }
+      handsCut = cutHands(hands);
+    }
+
+    function covered() { return AVATAR_BY_ID[style].pixel || state === 'veiled'; }   // in blocks, not by an avatar
+    function wipe(rims) { if (!covered()) wipeHead(handsCut, rims); }
+
+    function paint() {
+      if (covered()) pixelate(state === 'veiled' ? 1 : readPixelSize() / 100);
+      else if (!draw3dOver()) drawCartoon();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (handsCut) ctx.drawImage(cutCanvas, 0, 0);
+    }
+
+    // Whom the picture does not show any more: a hand proves nothing from here on.
+    function lose() { cur.present = 0; }
+    function forget() {
+      lose();
+      seenAt = -1e9;
+      guests.forEach(function (g) { if (g) g.head.forget(); });
+    }
+
+    var head = {
+      take: take, prepare: prepare, wipe: wipe, paint: paint, lose: lose, forget: forget,
+      state: function () { return state; },
+      rim: function () { return eggOutline(1.07); },
+      depth: function () { return cur.t[2]; },
+      seenAt: function () { return seenAt; }
+    };
+
+    // The other people in front of the camera: a renderer each, made when they
+    // are first seen.
+    var guests = [];
+    function guestHead(n, seen) {
+      var id = guestAvatar(style, n);
+      if (!guests[n - 1] && seen) guests[n - 1] = createRenderer({ over: true, on: canvas, style: id, seed: 'guest-' + n, width: W, height: H });
+      var g = guests[n - 1];
+      if (!g) return null;
+      if (!seen && performance.now() - g.head.seenAt() > GUEST_KEEP_MS) { g.destroy(); guests[n - 1] = null; return null; }
+      g.setStyle(id);
+      return g.head;
+    }
+
+    // What the tracker saw in the picture grab() just took. A picture without a
+    // face found in it may well show one (turned away, half hidden): it never
+    // goes out as it is. Nor does the place of somebody lost while others are
+    // still seen: the avatar stays there a moment, then a mosaic, until they are
+    // found again or have been away for GONE_MS.
+    function look(seen) {
+      if (destroyed) return;
+      var now = performance.now(), hands = seen.hands || [], others = seen.others || [], heads = [head];
+      head.take(seen, hands, W, H, now);
+      for (var n = 1; n <= Math.max(others.length, guests.length); n++) {
+        var g = guestHead(n, others[n - 1]);
+        if (g) { g.take(others[n - 1], hands, W, H, now); heads.push(g); }
+      }
+      function any(s) { return heads.some(function (h) { return h.state() === s; }); }
+      if (!any('seen') && !any('hidden')) {
+        if (any('held')) return;
+        heads.forEach(function (h) { h.lose(); });
+        var w = LOST_CELLS, h = Math.max(1, Math.round(w * H / W));
+        scratch(w, h).drawImage(canvas, 0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(small, 0, 0, W, H);
+        publish();
+        return;
+      }
+      frames++;
+      // Everything is read from the untouched picture first; every real head is
+      // gone before the first avatar is drawn; the nearest comes last, in front. A
+      // mosaic is under them all: whoever it hides may have left.
+      heads = heads.filter(function (h) { return h.state() !== 'gone'; }).sort(function (a, b) {
+        return (b.state() === 'veiled') - (a.state() === 'veiled') || a.depth() - b.depth();
+      });
+      heads.forEach(function (h) { h.prepare(hands); });
+      var rims = heads.map(function (h) { return h.rim(); });
+      heads.forEach(function (h, i) { h.wipe(rims.filter(function (r, j) { return j !== i; })); });
+      heads.forEach(function (h) { h.paint(); });
       publish();
     }
 
@@ -2097,7 +2273,7 @@ var FaceAvatar = (function () {
     applyStyle(opts.style || readStyle(), opts.style ? opts.roll : readSeed());
     if (!opts.style) _styled.add(applyStyle);
 
-    if (over) blank(); else draw();
+    if (guest) { /* drawn by its host */ } else if (over) blank(); else draw();
     if (!over && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(loop);
 
     return {
@@ -2106,6 +2282,9 @@ var FaceAvatar = (function () {
       // Over the picture only (startHeadSwap).
       grab: grab,
       look: look,
+      head: head,
+      forget: forget,            // another camera: nobody was seen yet
+      guests: function () { return guests.map(function (g) { return g ? { style: g.style(), state: g.head.state(), is3d: g.is3d(), ready3d: g.ready3d() } : null; }); },
       blank: blank,
       // Resolves once the style is settled: true = the 3D head is drawing.
       ready3d: function () { return ready3d; },
@@ -2159,9 +2338,11 @@ var FaceAvatar = (function () {
         _styled.delete(applyStyle);
         if (raf) { try { cancelAnimationFrame(raf); } catch (e) { /* ignore */ } raf = null; }
         dropHead();
+        guests.forEach(function (g) { if (g) g.destroy(); });
+        guests = [];
         if (backdrop) { backdrop.dispose(); backdrop = null; }
         if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-        [canvas, out, small, headCanvas, maskCanvas, cutCanvas].forEach(function (c) { if (c) c.width = c.height = 0; });
+        [guest ? null : canvas, guest ? null : out, small, headCanvas, maskCanvas, cutCanvas].forEach(function (c) { if (c) c.width = c.height = 0; });
       }
     };
   }
@@ -2170,7 +2351,8 @@ var FaceAvatar = (function () {
   //
   // Camera in, camera out: the stream returned stands for the camera's everywhere
   // after it (background effect, peers, relay), so none of those ever holds a
-  // picture with your face. Each picture is looked at, wiped and drawn on in one
+  // picture with your face. Somebody next to you gets a head of their own
+  // (guestAvatar). Each picture is looked at, wiped and drawn on in one
   // go, so a fast head is never ahead of its avatar. `ready` as in startSelfView.
   //
   // opts: { seed }
@@ -2186,6 +2368,7 @@ var FaceAvatar = (function () {
     }, {
       hz: isComputer() ? 30 : SEND_HZ,
       hands: true,               // your real ones, to put back in front of the head
+      faces: MAX_FACES,          // whoever sits next to you is covered too
       grab: renderer.grab,
       onLook: function (seen) { started(); renderer.look(seen); }
     });
@@ -2198,6 +2381,7 @@ var FaceAvatar = (function () {
       setSource: function (stream) {
         if (stopped) return;
         session.raw = stream;
+        renderer.forget();
         tracker.setSource(stream);
       },
       stop: function () {
@@ -2737,6 +2921,8 @@ var FaceAvatar = (function () {
     encodeHands: encodeHands,
     decodeHands: decodeHands,
     handsFromResult: handsFromResult,
+    assignFaces: assignFaces,
+    guestAvatar: guestAvatar,
     createTongueState: createTongueState,
     encodeTongueSide: encodeTongueSide,
     encodeTongueUp: encodeTongueUp,
