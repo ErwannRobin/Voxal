@@ -10,6 +10,9 @@
 //   node scripts/avatar-thumbs.mjs --picker  only the picker's
 //   node scripts/avatar-thumbs.mjs --sheet <file.png>   one large sheet, to look at
 //
+// The face mesh's needs MediaPipe: `make seg-assets` and `sh scripts/face-fetch.sh`
+// first, or its picture is left as it is.
+//
 // CHROMIUM=<path> picks a browser.
 /* global document, FaceAvatar */
 import fs from 'node:fs';
@@ -24,7 +27,7 @@ const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src');
 const OUT = path.join(SRC, 'assets/avatar/thumbs'), STUDIO = path.join(SRC, 'assets/avatar/studio');
 const srv = http.createServer((q, r) => {
   const u = q.url.split('?')[0], b = u === '/' ? '<!doctype html><body><script src="/face-avatar.js"></script>' : readUnder(SRC, u);
-  r.writeHead(b ? 200 : 404, { 'Content-Type': u === '/' ? 'text/html' : u.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
+  r.writeHead(b ? 200 : 404, { 'Content-Type': u === '/' ? 'text/html' : /\.m?js$/.test(u) ? 'text/javascript' : 'application/octet-stream' });
   r.end(b || '');
 }).listen(0, '127.0.0.1');
 await new Promise((r) => srv.on('listening', r));
@@ -51,13 +54,25 @@ try {
       face: Array(34).fill(0), reach: [0, 1.05, 1.15, 1.35, 1.45, 1.5, 1.5, 1.5, 1.45, 1.35, 1.15, 1.05, 0], line: [0.35, 0.65, 0.72, 0.78, 0.82, 0.7, 0.35],
       long: [0, 0], wide: [1, 1], curl: [0.9], beard: [0, 0, 0, 0], browSize: [1.1], glasses: [1], lens: [0.33], rim: [0.8], lids: [0, 0]
     });
+    // The mesh over a 3D face, read from its picture as from anybody's. False: no MediaPipe.
+    async function net(canvas) {
+      const seg = '/assets/seg/', there = await Promise.all(['vision_bundle.mjs', 'face_landmarker.task'].map((f) => fetch(seg + f, { method: 'HEAD' })));
+      if (there.some((f) => !f.ok)) return false;
+      const { FaceLandmarker } = await import(seg + 'vision_bundle.mjs'), { createFaceMesh } = await import('/avatar/face-mesh.js');
+      const reader = await FaceLandmarker.createFromOptions({ wasmLoaderPath: seg + 'vision_wasm_internal.js', wasmBinaryPath: seg + 'vision_wasm_internal.wasm' }, { baseOptions: { modelAssetPath: seg + 'face_landmarker.task', delegate: 'CPU' }, runningMode: 'IMAGE' });
+      const ok = createFaceMesh().draw(canvas.getContext('2d'), reader.detect(canvas).faceLandmarks[0], FaceLandmarker, canvas.width, canvas.height, 0);
+      reader.close();
+      if (!ok) throw new Error('mesh: no face found');
+      return true;
+    }
     for (const [i, a] of list.entries()) {
       const r = FaceAvatar.createRenderer({ seed: 'thumb', style: a.id, width: W, height: H });
       if (a.own) r.setTraits(somebody);
       // The pixelated face is a mosaic of somebody's picture: of a 3D face here.
-      if (a.pixel) r.setStyle('face1');
+      if (a.pixel || a.mesh) r.setStyle('face1');
       if (!(await r.ready3d()) && a.head) throw new Error(a.id + ': no 3D head');
       r.push({ ...pose(0.3, smile), seq: 1 }); r._settle();
+      if (a.mesh && !(await net(r.canvas))) { console.error('mesh: no MediaPipe here, its picture is left as it is'); r.destroy(); continue; }
       const c = document.createElement('canvas');
       c.width = c.height = 128;
       const g = c.getContext('2d');

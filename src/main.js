@@ -15925,10 +15925,10 @@ function toggleAvatarPopover(anchor) {
 
 // What is sent differs with "Only replace my head": say the right one.
 function syncAvatarHints() {
-  var head = FaceAvatar.readHeadOnly() || FaceAvatar.readStyle() === 'pixel';
+  var head = FaceAvatar.readHeadOnly() || FaceAvatar.needsPicture();
   document.getElementById('avatar-hint-full').classList.toggle('hidden', head);
   document.getElementById('avatar-hint-me').classList.toggle('hidden', head);
-  document.getElementById('avatar-hint-head').classList.toggle('hidden', !head);
+  document.getElementById('avatar-hint-head').classList.toggle('hidden', !head || FaceAvatar.readChoice() === 'mesh');   // the mesh has its own: .avatar-mesh-hint
 }
 
 function initAvatarControls() {
@@ -18549,7 +18549,7 @@ function avatarModeEnabled() {
 }
 
 // What the camera gives: 'off' (its own picture), 'head' (that picture with the
-// avatar's head in place of yours, sent as video) or 'full' (an avatar, no video).
+// avatar's head in place of yours, or something drawn on yours, sent as video) or 'full' (an avatar, no video).
 function avatarCamera() {
   if (typeof FaceAvatar !== 'undefined') return FaceAvatar.readCamera();
   return avatarModeEnabled() ? 'full' : 'off';
@@ -23332,7 +23332,7 @@ window.addEventListener('DOMContentLoaded', function() {
     }
     if (e.key === AVATAR_STYLE_KEY) {
       // The avatar itself follows by face-avatar.js; only a change of what the
-      // camera sends (the pixelated face is video) needs a restart here.
+      // camera sends (the pixelated face and the mesh are video) needs a restart here.
       if (avatarModeEnabled() && localVideoActive && localVideoStream &&
           !!headSwapOf(localVideoStream) !== (avatarCamera() === 'head')) onAvatarModeChanged();
       return;
