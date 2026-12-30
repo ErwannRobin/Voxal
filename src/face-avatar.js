@@ -423,7 +423,7 @@ var FaceAvatar = (function () {
   // the runtime or the model cannot be loaded, and the caller falls back.
   // For a head drawn over the picture (startHeadSwap): opts.grab(video) copies the
   // picture and returns the copy, which is what is then looked at, and
-  // opts.onLook({ present, shapes, q, t, tongueSide, tongueUp, hands }) is told about that very
+  // opts.onLook({ present, shapes, q, t, tongueSide, tongueUp, hands, landmarks, joins }) is told about that very
   // picture in the same task. opts.hands === true: always look for hands, whatever
   // the setting, and in that same picture: `hands` holds this look's only, never
   // an older one's.
@@ -577,7 +577,7 @@ var FaceAvatar = (function () {
 
   // opts.faces: how many people to look for (one). With more, everything told to
   // onFrame is about the first (slot 0), and onLook's `others` lists the rest by
-  // slot: { present, shapes, q, t }, or null for one not in this picture.
+  // slot: { present, shapes, q, t, landmarks, joins }, or null for one not in this picture.
   // For the guided set-up: opts.guide({ segment, names, glr }) returns what is fed every
   // look in place of the usual measuring: { feed(picture, landmarks or null, w, h, q,
   // shapes, shape), stop() }.
@@ -854,11 +854,11 @@ var FaceAvatar = (function () {
       var points = trackTongue(landmarks, shapes, picture);
       if (opts.onLook) {
         var others = who.slice(1).map(function (i, k) {
-          return i < 0 ? null : { present: true, shapes: shapesFromCategories(res.faceBlendshapes[i].categories), q: slots[k + 1].pose.q, t: slots[k + 1].pose.t };
+          return i < 0 ? null : { present: true, shapes: shapesFromCategories(res.faceBlendshapes[i].categories), q: slots[k + 1].pose.q, t: slots[k + 1].pose.t, landmarks: res.faceLandmarks[i], joins: runtime.FaceLandmarker };
         });
         var lookAt = performance.now();
         // Without a pose of its own, this picture's head is not placed: not seen.
-        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: points.side, tongueUp: points.up, hands: hands, others: others }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
+        try { opts.onLook({ present: present && !!(matrix && matrix.data), shapes: shapes, q: pose.q, t: pose.t, tongueSide: points.side, tongueUp: points.up, hands: hands, landmarks: landmarks, joins: runtime.FaceLandmarker, others: others }); } catch (e) { console.warn('[Avatar] head over the picture:', e && e.message ? e.message : e); }
         lookMs = performance.now() - lookAt;
       }
       // With nobody in front of the camera a frame is only a sign of life: the
@@ -978,7 +978,9 @@ var FaceAvatar = (function () {
   // where what it looks like is written. `pal` overrides the colours that
   // otherwise come from the peer id, also for the cartoon that stands in while
   // (or where) the 3D head cannot be drawn. `pixel`: no avatar at all but a mosaic
-  // over your head, in your own picture (so it is always sent as video). `own`: it looks like its sender, from
+  // over your head, in your own picture (so it is always sent as video). `mesh`: a net
+  // over your face in that same picture, which HIDES NOTHING (avatar/face-mesh.js).
+  // `own`: it looks like its sender, from
   // the traits measured on their device (avatar/traits.js), which go with a frame
   // now and then; the cartoon until the first ones. `like`: the style it is drawn
   // in ('me' alone: as real as we can). `custom`: made in the avatar studio
@@ -1020,7 +1022,8 @@ var FaceAvatar = (function () {
     face('face4', 4, 8, '#c68863', '#d8b067', '#d6573d', 1, '#6b4a2f'),
     { id: 'blue', pal: { skin: '#4c8dff', hair: '#2f62c4', shirt: '#2a4f96' }, head: { seed: 1, material: 'clay', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } },
     { id: 'wire', pal: { skin: '#1d5a70', hair: '#0e3242', shirt: '#12303d', bg: ['#04090f', '#0b1c29'] }, head: { seed: 1, material: 'wire', look: { identity: [0, 0, 0, 0, 0, 0, 0, 0] } } },
-    { id: 'pixel', pixel: true }
+    { id: 'pixel', pixel: true },
+    { id: 'mesh', mesh: true }
   ];
   // You in another style: worn like an avatar of its own, offered as one choice
   // under 'me' (renderPicker).
@@ -1184,7 +1187,7 @@ var FaceAvatar = (function () {
   // `style`: another avatar of the same kind, never yours.
   function guestAvatar(style, n) {
     var a = avatarById(style);
-    if (a.pixel) return a.id;
+    if (a.pixel || a.mesh) return a.id;
     if (a.id === 'blue' || a.id === 'wire') return a.id === 'blue' ? 'wire' : 'blue';
     var kind = a.custom ? 'film' : a.own ? a.like : a.kind;
     if (!kind || kind === 'natural') kind = 'face';
@@ -1231,6 +1234,7 @@ var FaceAvatar = (function () {
     var cutText = '';           // and the haircut put on it (`c`, avatar/haircut.js); '': their own hair
     var photoWorn = null;       // and the photo of the one that looks like its sender, { id, bytes } (avatar/photo.js)
     var style = null, variant = 0, styleGen = 0, ready3d = Promise.resolve(false);
+    var mesh = null;            // avatar/face-mesh.js, once the face mesh is worn; null while it loads
 
     // The scene behind the head. `backdrop` is null while its module loads, and
     // for good if it cannot: the plain backdrop is drawn then.
@@ -1324,7 +1328,15 @@ var FaceAvatar = (function () {
       if (!head3d) pal = paletteFor(headSeed(avatar), avatar);
       // Your own view need not wait for a frame to bring what you made yourself.
       if (avatar.custom && !opts.style && readRecipe()) traitsText = readRecipe();
-      ready3d = avatar.head && (!onTheWire(avatar) || traitsText) ? loadHead3d(styleGen, avatar) : Promise.resolve(false);
+      ready3d = avatar.head && (!onTheWire(avatar) || traitsText) ? loadHead3d(styleGen, avatar) : avatar.mesh && over ? loadMesh() : Promise.resolve(false);
+    }
+
+    function loadMesh() {
+      if (mesh) return Promise.resolve(false);
+      return import(new URL('avatar/face-mesh.js', document.baseURI).href).then(function (mod) {
+        if (!mesh) mesh = mod.createFaceMesh();
+        return false;
+      }).catch(function (e) { console.warn('[Avatar] face mesh unavailable:', e && e.message ? e.message : e); return false; });
     }
 
     // What the sender looks like, as it came off the wire. Another head is made
@@ -1979,10 +1991,13 @@ var FaceAvatar = (function () {
     // --- One head of the picture, step by step (look() runs them for everybody) ---
     var state = 'gone';        // 'seen', 'hidden' (by a hand), 'held' (just lost), 'veiled' (lost), 'gone'
     var handsCut = false;
+    var points = null, joins = null;   // the face's landmarks in this very picture, and what joins them; null: not seen
 
     // seen: this head as the tracker saw it, or null.
     function take(seen, hands, w, h, now) {
       W = w; H = h;
+      points = seen && seen.present && seen.landmarks || null;
+      joins = points && seen.joins;
       if (seen && seen.present) {
         // The pose as it is, not eased: the head must sit on this very picture.
         var k = cur.present ? 0.6 : 1;
@@ -2007,10 +2022,12 @@ var FaceAvatar = (function () {
     }
 
     function covered() { return AVATAR_BY_ID[style].pixel || state === 'veiled'; }   // in blocks, not by an avatar
-    function wipe(rims) { if (!covered()) wipeHead(handsCut, rims); }
+    function bare() { return !!AVATAR_BY_ID[style].mesh; }   // the real face is meant to be seen
+    function wipe(rims) { if (!bare() && !covered()) wipeHead(handsCut, rims); }
 
     function paint() {
-      if (covered()) pixelate(state === 'veiled' ? 1 : readPixelSize() / 100);
+      if (bare()) { if (mesh) mesh.draw(ctx, points, joins, W, H, performance.now()); }
+      else if (covered()) pixelate(state === 'veiled' ? 1 : readPixelSize() / 100);
       else if (!draw3dOver()) drawCartoon();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (handsCut) ctx.drawImage(cutCanvas, 0, 0);
@@ -2049,7 +2066,8 @@ var FaceAvatar = (function () {
     // face found in it may well show one (turned away, half hidden): it never
     // goes out as it is. Nor does the place of somebody lost while others are
     // still seen: the avatar stays there a moment, then a mosaic, until they are
-    // found again or have been away for GONE_MS.
+    // found again or have been away for GONE_MS. The face mesh hides nobody: none
+    // of this is for it.
     function look(seen) {
       if (destroyed) return;
       var now = performance.now(), hands = seen.hands || [], others = seen.others || [], heads = [head];
@@ -2060,6 +2078,8 @@ var FaceAvatar = (function () {
       }
       function any(s) { return heads.some(function (h) { return h.state() === s; }); }
       if (!any('seen') && !any('hidden')) {
+        // Nothing to hide with the face mesh: the picture goes on without it.
+        if (bare()) { frames++; publish(); return; }
         if (any('held')) return;
         heads.forEach(function (h) { h.lose(); });
         var w = LOST_CELLS, h = Math.max(1, Math.round(w * H / W));
@@ -2487,9 +2507,10 @@ var FaceAvatar = (function () {
   }
 
   // What the camera gives: 'off' (its own picture), 'head' (the picture with the
-  // avatar's head, or yours pixelated) or 'full' (an avatar, no picture).
+  // avatar's head, or yours pixelated or under a mesh) or 'full' (an avatar, no picture).
   function isPixel() { return !!avatarById(readStyle()).pixel; }
-  function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) || isPixel() ? 'head' : 'full'; }
+  function needsPicture() { var a = avatarById(readStyle()); return !!(a.pixel || a.mesh); }   // only ever drawn on your own picture
+  function readCamera() { return !readMode() ? 'off' : readFlag(HEAD_KEY) || needsPicture() ? 'head' : 'full'; }
 
   var _headToggles = [];   // one in the call, one in Settings: the same page
   function clampPixelSize(v) {
@@ -2544,9 +2565,11 @@ var FaceAvatar = (function () {
     _sizeSliders.forEach(function (s) { if (s.row) s.row.classList.toggle('hidden', !isPixel()); });
     _headToggles.forEach(function (t) {
       t.sync();
-      // The pixelated face is only ever "over your picture": no switch to offer.
-      if (t.row) t.row.classList.toggle('hidden', isPixel());
+      // These are only ever "over your picture": no switch to offer.
+      if (t.row) t.row.classList.toggle('hidden', needsPicture());
     });
+    // Said wherever it can be picked: this one does not hide you.
+    document.querySelectorAll('.avatar-mesh-hint').forEach(function (p) { p.classList.toggle('hidden', readChoice() !== 'mesh'); });
   }
 
   function renderFlagToggle(el, key, opts, label) {
@@ -2651,7 +2674,7 @@ var FaceAvatar = (function () {
   function readChoice() { return readMode() ? readStyle() : 'off'; }
 
   // The one way to choose. Between two avatars it is live, with no camera
-  // restart; to or from the picture, or the pixelated face, the mode's listener
+  // restart; to or from the picture, the pixelated face or the mesh, the mode's listener
   // restarts the camera. The avatar goes first, so that it comes back wearing it.
   function choose(choice) {
     var before = readCamera();
@@ -2703,6 +2726,7 @@ var FaceAvatar = (function () {
     if (a.id === '3d') return tr('js.avatar_face_random', 'A 3D face picked at random');
     if (a.id === 'blue') return tr('js.avatar_blue', 'Blue head');
     if (a.id === 'wire') return tr('js.avatar_wireframe', 'Wireframe');
+    if (a.mesh) return tr('js.avatar_mesh', 'Face mesh (your face shows)');
     return tr('js.avatar_pixelated', 'Pixelated face');
   }
   if (typeof I18N !== 'undefined') I18N.onChange(function () { syncPickers(); });
@@ -2906,6 +2930,7 @@ var FaceAvatar = (function () {
     readPixelSize: readPixelSize,
     renderPixelSize: renderPixelSize,
     readCamera: readCamera,
+    needsPicture: needsPicture,
     readHeadOnly: function () { return readFlag(HEAD_KEY); },
     // A running camera must start again for this one, as for the mode itself.
     renderHeadToggle: function (el, opts) {

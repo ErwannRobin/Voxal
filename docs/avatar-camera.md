@@ -137,6 +137,7 @@ the same on every screen.
 | `blue` | the bare 3D head in one smooth blue, after the plain heads of 3D demos |
 | `wire` | the same head as a net of lines |
 | `pixel` | *Pixelated face*: no avatar, your own picture with a mosaic over your head. Always sent as video (see *Only your head*) |
+| `mesh` | *Face mesh*: no avatar, your own picture with a net over your face. **It hides nothing.** Always sent as video (see *Face mesh*) |
 
 `3d` is worn until one is picked. `cartoon`, the 2D head above, is no longer offered:
 it stands in while a 3D head loads or cannot be drawn, and is what an unknown id or a
@@ -150,7 +151,8 @@ peer's avatar at most twice a second (`AVATAR_CHANGE_MS`), since each 3D head ha
 to be built. A build older than `a` ignores it and draws its own style.
 
 The chips' pictures are `src/assets/avatar/thumbs/<id>.jpg`, drawn by
-`node scripts/avatar-thumbs.mjs` (`--sheet out.png` for a large sheet of all).
+`node scripts/avatar-thumbs.mjs` (`--sheet out.png` for a large sheet of all). The face mesh's
+needs `make seg-assets` and `sh scripts/face-fetch.sh` first.
 Run it after adding an avatar or changing a look.
 
 **The wireframe's net.** GNM has 17,821 vertices: drawn as lines, all of them, the
@@ -427,6 +429,23 @@ real hands are still put back in front. **Pixelated area** (a slider under the p
 Settings, `avatar-pixel-size`, 50–120 %; under about 80 the chin and cheeks show) scales that outline around the middle of the face;
 the blocks keep their size.
 
+**Face mesh** (the `mesh` chip) goes this way too, for its look only: the net of MediaPipe's
+468 landmarks is drawn over your face, eyes, brows, lips and outline in a second colour
+(`src/avatar/face-mesh.js`). Your face **shows**, and the chip's name and a line under the
+picker (`.avatar-mesh-hint`, both documents) say so.
+
+![A rendered head: from the front, turned, mouth open and one eye shut](avatar-mesh.jpg)
+
+- **Which points are joined** comes with the vision runtime (`FaceLandmarker.FACE_LANDMARKS_*`):
+  nothing to download, nothing on the wire.
+- Triangles seen from behind are left out, those seen edge-on are fainter.
+- Small shakes are calmed point by point (`steady()`), for the reason given under *Steadiness*.
+- Nobody is hidden, so none of the rules below about a lost face apply: no wipe, no blur, no
+  mosaic. The picture goes on without the net until the face is found again.
+- Two people get a net each; your real hands pass in front of it.
+- Changing from it to *Pixelated face*, or to an avatar with *Only replace my head* on, covers
+  you from the next picture on, with no restart.
+
 **One picture at a time.** The tracker copies a frame, looks at that copy, and the head
 is drawn on that same copy in the same task: a fast head is never ahead of its avatar.
 So the video runs at the tracker's rate (up to 30 a second on a computer, 24 on a
@@ -662,7 +681,9 @@ flipped and stopped, the drag on a computer.
 
 `head over the picture`: nothing of the face left in any style, the rest of the picture
 untouched, blur when no face is found, the camera published and released, the effect
-fed with the replaced picture, a failed start, a late switch, a flip, the switches.
+fed with the replaced picture, a failed start, a late switch, a flip, the switches. The face
+mesh: always video, its warning, the face still there, no blur when lost, covered at once by
+another choice, a guest's, a hand in front, small shakes.
 
 `hands`, `tongue`: the codec and its refusals, the position recovered from a
 projected hand, each side drawn on its own side in both styles, the relay, drawn 3D

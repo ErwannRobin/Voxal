@@ -419,7 +419,7 @@ test.describe('Settings → Video → Avatar camera', () => {
       chips.find((c) => c.dataset.avatar === 'wire').click();
       return { ids: chips.map((c) => c.dataset.avatar), before, after: chosen(), mode: localStorage.getItem('avatar-mode'), style: localStorage.getItem('avatar-style') };
     });
-    expect(out).toEqual({ ids: ['off', 'me', 'custom', 'film1', 'film2', 'film3', 'film4', 'anime1', 'anime2', 'anime3', 'anime4', 'manga1', 'manga2', 'comic1', 'comic2', 'comic3', 'paint1', 'paint2', 'sketch1', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire', 'pixel'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
+    expect(out).toEqual({ ids: ['off', 'me', 'custom', 'film1', 'film2', 'film3', 'film4', 'anime1', 'anime2', 'anime3', 'anime4', 'manga1', 'manga2', 'comic1', 'comic2', 'comic3', 'paint1', 'paint2', 'sketch1', '3d', 'face1', 'face2', 'face3', 'face4', 'blue', 'wire', 'pixel', 'mesh'], before: ['off'], after: ['wire'], mode: '1', style: 'wire' });
   });
 
   test('Preview shows your avatar outside a call', async ({ page }) => {
@@ -924,13 +924,13 @@ test.describe('3D head', () => {
   });
 
   // In parts, since each head takes a while to make and draw in software. The
-  // pixelated face is no drawn head: see 'head over the picture'; the one made
+  // pixelated face and the face mesh are no drawn heads: see 'head over the picture'; the one made
   // in the studio: unit-avatar-studio.spec.js.
   const PARTS = [['me', 'film1', 'film2'], ['film3', 'film4', '3d'], ['anime1', 'anime2', 'anime3', 'anime4'], ['manga1', 'manga2', 'comic1', 'comic2', 'comic3'], ['paint1', 'paint2', 'sketch1'], ['face1', 'face2', 'face3', 'face4'], ['blue', 'wire']];
 
   test('every avatar is looked at below, and has a picture of its own to be picked by', async ({ page }) => {
     const out = await page.evaluate(async () => {
-      const ids = FaceAvatar.AVATARS.filter((a) => !a.pixel && !a.custom).map((a) => a.id), sizes = new Set();
+      const ids = FaceAvatar.AVATARS.filter((a) => !a.pixel && !a.mesh && !a.custom).map((a) => a.id), sizes = new Set();
       for (const id of ids) {
         const r = await fetch('/assets/avatar/thumbs/' + id + '.jpg');
         if (r.ok) sizes.add(new Uint8Array(await crypto.subtle.digest('SHA-256', await r.arrayBuffer())).join());
@@ -1897,6 +1897,95 @@ test.describe('head over the picture', () => {
     expect(out.large).toBeGreaterThan(out.normal);
   });
 
+  // Four landmarks round the red face, two triangles: (134, 86) to (186, 150).
+  // back: listed the other way round, as a triangle seen from behind is.
+  const meshed = `(present, hands = [], dx = 0, back = false, others = []) => {
+    const lm = [[134, 86], [186, 86], [186, 150], [134, 150]].map(([x, y]) => ({ x: (x + dx) / 320, y: y / 240, z: 0 }));
+    const tri = (a, b, c) => [{ start: a, end: b }, { start: b, end: c }, { start: c, end: a }];
+    const joins = { FACE_LANDMARKS_TESSELATION: back ? [...tri(0, 1, 3), ...tri(1, 2, 3)] : [...tri(0, 3, 1), ...tri(1, 3, 2)], FACE_LANDMARKS_CONTOURS: [{ start: 0, end: 1 }] };
+    const face = { present, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [0, 0, -60], landmarks: present ? lm : null, joins };
+    _trackers[0].opts.grab(_picture);
+    _trackers[0].opts.onLook({ ...face, tongueSide: 0, hands, others });
+  }`;
+
+  // How green it gets within a pixel of (x, y): white over red or magenta, wherever a thin line falls.
+  const greenest = '(c, x, y) => Math.max(...[-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => _px(c, x + i, y + j)[1])))';
+
+  test('face mesh: always video, a net on the face it was read from, which still shows', async ({ page }) => {
+    await setup(page);
+    const out = await page.evaluate(async ([mk, gr]) => {
+      const look = eval(mk), green = eval(gr), hint = () => [...document.querySelectorAll('.avatar-mesh-hint')].map((p) => p.classList.contains('hidden'));
+      FaceAvatar.choose('blue');
+      const r = { hintBefore: hint() };
+      FaceAvatar.choose('mesh');
+      syncAvatarHints();
+      Object.assign(r, { camera: FaceAvatar.readCamera(), stored: localStorage.getItem('avatar-head-only'), hint: hint(), others: ['full', 'me', 'head'].map((k) => document.getElementById('avatar-hint-' + k).classList.contains('hidden')),
+        toggle: document.getElementById('avatar-head-toggle').parentElement.classList.contains('hidden'), name: document.querySelector('#avatar-picker [data-avatar="mesh"]').title });
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' }), c = swap.renderer.canvas;
+      await swap.renderer.ready3d();
+      const same = () => { const a = c.getContext('2d').getImageData(0, 0, 320, 240).data, b = _cam.getContext('2d').getImageData(0, 0, 320, 240).data; return a.every((v, i) => v === b[i]); };
+      look(true);
+      Object.assign(r, { reds: _reds(c), before: _reds(_cam), diagonal: green(c, 160, 118), beside: _px(c, 150, 105), corner: _px(c, 20, 200), camCorner: _px(_cam, 20, 200) });
+      look(true, [], 0, true);
+      r.back = same();                                 // its back is not drawn
+      look(false);
+      r.lost = same();                                 // nothing to hide: not blurred, not frozen
+      FaceAvatar.setStyle('pixel');                    // live: covered from the next picture on
+      look(true);
+      r.pixel = _px(c, 150, 105);
+      FaceAvatar.setStyle('blue');
+      await swap.renderer.ready3d();
+      look(true);
+      r.avatar = _reds(c);
+      swap.stop();
+      FaceAvatar.choose('off');
+      r.hintAfter = hint();
+      return r;
+    }, [meshed, greenest]);
+    expect(out).toMatchObject({ hintBefore: [true, true], camera: 'head', stored: null, hint: [false, false], others: [true, true, true], toggle: true, name: 'Face mesh (your face shows)', back: true, lost: true, avatar: 0, hintAfter: [true, true] });
+    expect(out.reds).toBeGreaterThan(out.before * 0.6);
+    expect(out.reds).toBeLessThan(out.before);
+    expect(out.beside).toEqual([255, 0, 0, 255]);
+    expect(out.diagonal).toBeGreaterThan(70);          // white over red
+    expect(out.corner).toEqual(out.camCorner);
+  });
+
+  test('face mesh: the guest has one too, a hand passes in front, and small shakes are calmed', async ({ page }) => {
+    await withHand(page);
+    const out = await page.evaluate(async ([mk, gr]) => {
+      const look = eval(mk), green = eval(gr);
+      FaceAvatar.setStyle('mesh');
+      const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' }), c = swap.renderer.canvas;
+      await swap.renderer.ready3d();
+      const r = {};
+      look(true); r.over = green(c, 160, 118); r.noHand = green(c, 152, 128);
+      look(true, [_hand()]); r.hand = green(c, 152, 128);
+      const at = (x) => ({ x: x / 320, y: 0.5, z: 0 }), tri = [{ start: 0, end: 2 }, { start: 2, end: 1 }, { start: 1, end: 0 }];
+      const guest = { present: true, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [30, 0, -60], landmarks: [at(240), at(290), { x: 265 / 320, y: 0.7, z: 0 }], joins: { FACE_LANDMARKS_TESSELATION: tri, FACE_LANDMARKS_CONTOURS: [] } };
+      look(true, [], 0, false, [guest]);
+      await swap.renderer.guests()[0].ready3d;
+      await new Promise((ok) => setTimeout(ok, 100));
+      look(true, [], 0, false, [guest]);
+      r.guest = [swap.renderer.guests()[0].style, _px(c, 265, 119)[0] + _px(c, 265, 120)[0] > 60];
+      swap.stop();
+      // Where the left side of the net is drawn, after a shake and after a real move.
+      const { createFaceMesh } = await import('/avatar/face-mesh.js');
+      const mesh = createFaceMesh(), xs = [];
+      const g = { save() {}, restore() {}, beginPath() {}, stroke() {}, fill() {}, lineTo() {}, arc(x) { xs.push(x); }, moveTo() {} };
+      const left = (dx, now) => { xs.length = 0; mesh.draw(g, [at(240 + dx), at(290 + dx), { x: (265 + dx) / 320, y: 0.7, z: 0 }], guest.joins, 320, 240, now); return Math.min(...xs) - 240; };
+      r.moves = [left(0, 0), left(0.5, 30), left(20, 60), left(20.5, 2000)];
+      return r;
+    }, [meshed, greenest]);
+    expect(out).toMatchObject({ guest: ['mesh', true] });
+    expect(out.over).toBeGreaterThan(70);
+    expect(out.noHand).toBeGreaterThan(70);
+    expect(out.hand).toBeLessThan(20);                 // on the palm
+    expect(out.moves[0]).toBeCloseTo(0, 5);
+    expect(out.moves[1]).toBeLessThan(0.3);
+    expect(out.moves[2]).toBeCloseTo(20, 5);
+    expect(out.moves[3]).toBeCloseTo(20.5, 5);         // long unseen: it starts anew
+  });
+
   for (const style of ['me', 'blue', 'wire']) {
     test(`${style}: the head is replaced and the rest of the picture is untouched`, async ({ page }) => {
       await setup(page);
@@ -2086,13 +2175,13 @@ test.describe('head over the picture', () => {
     expect(out).toEqual({ firstIsNearest: [1, 0], kept: [1, 0], guestAlone: [-1, 0], bothLost: [-1, -1], back: [1, 0], newcomer: [-1, 0], moved: [0, -1], away: [1, 0], same: [0, -1], third: [2, 0] });
   });
 
-  test("a guest's avatar is of your kind and never yours; pixels stay pixels", async ({ page }) => {
+  test("a guest's avatar is of your kind and never yours; pixels stay pixels, a mesh a mesh", async ({ page }) => {
     const out = await page.evaluate(() => ['me', 'me-film', 'me-sketch', 'custom'].concat(FaceAvatar.AVATARS.map((a) => a.id)).map((id) => [id, FaceAvatar.guestAvatar(id, 1), FaceAvatar.guestAvatar(id, 2)]));
     const known = await page.evaluate(() => FaceAvatar.AVATARS.map((a) => a.id));
     for (const [id, one, two] of out) {
       expect(known).toContain(one);
       expect(known).toContain(two);
-      if (id === 'pixel') expect(one).toBe('pixel');
+      if (id === 'pixel' || id === 'mesh') expect(one).toBe(id);
       else expect(one).not.toBe(id);
     }
     expect(Object.fromEntries(out)).toMatchObject({ film1: 'film2', film2: 'film1', me: 'face1', face1: 'face2', 'me-film': 'film1', '3d': 'face1', blue: 'wire' });
