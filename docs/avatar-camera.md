@@ -451,19 +451,47 @@ its last place for up to 2 s, a little wider, instead of the blur below.
 the numbers stay on your device (the others get the finished video). Until you are
 measured the cartoon stands in.
 
+**Two people in view.** Whoever sits next to you is covered too, `MAX_FACES` (2) people at
+most, with nothing to switch on. They get another avatar of the same kind as yours
+(`guestAvatar()`: *film 1* → *film 2*, *Looks like me* → a ready-made face; pixels stay
+pixels), driven by their own face.
+
+![Above, the camera; below, what is sent](avatar-two.jpg)
+
+- **Who is who** (`assignFaces()`): MediaPipe does not say. The nearest to the camera when
+  it starts is you; from then on each face goes to the person who was closest to it at the last
+  look. Somebody lost gets their avatar back when they are found near that place, the
+  further the longer they were away (20 cm, plus 80 cm a second). After 10 s
+  (`GONE_MS`) they have left, and the next newcomer takes the free place: yours first.
+  *Looks like me* measures you alone, never the guest.
+- **One lost while the other is seen**: their avatar stays 0.4 s where it was, then a
+  mosaic a little larger than their head covers that place, up to 10 s. So a guest who
+  leaves leaves blocks behind for 10 s. Only when nobody at all is found is the whole
+  picture blurred, as below.
+- **Drawing** (`look()`): hands and outlines are read from the untouched picture, then
+  every real head is wiped (a neighbour's head is not taken for the wall), then the avatars
+  are drawn, the nearest last.
+- **Steadiness**: MediaPipe smooths its landmarks only when it looks for one face, so small
+  moves of a head are taken in part here (`steady()`), large ones at once.
+- **Cost of the face model alone**, on this project's build machine without a graphics chip:
+  27 ms a picture looking for one person, 31 ms looking for two with one there, 46 ms with two
+  there. The second head is drawn on top of that. Not measured on a real chip or a phone.
+
 **What never goes out**: the bare camera. Before a face is first found the picture is
 blank or blurred; when the face is lost (turned away, hidden) the last picture stays
 0.4 s (2 s behind a hand), then the whole picture is blurred until it is found. If tracking cannot start,
 the camera turns off.
 
-**Limits.** One face only: a second person in view is shown as they are, and if the
-tracker moves to them, **yours shows**. Long hair below the chin and big hair stay
+**Limits.** A third person is shown as they are, and so is **a second one the tracker does not
+find** (far away, from the side, half out of the picture), or one it has not found for
+10 s. You and a guest can swap avatars if one of you moves fast while not seen. Hands are
+followed for one pair only: a third hand in front of a face stays behind the avatar. Long hair below the chin and big hair stay
 visible. The wiped patch is smooth, so it can show beside a small avatar on a busy wall.
 The hands are cut along a drawn outline, not their true edge: **a thin line of your own
 skin can show beside a hand or wrist**, finger edges can miss a little, and things you
 hold (a cup, a phone) stay behind the avatar. A hand can come out up to four pictures
 late, and a missed one is behind the avatar for that picture. *Show my hands* does nothing here.
-Checked with drawn 3D people and photographs of real hands: **not tried on a real face**, nor timed on a real
+Checked with drawn 3D people (two at once, with the real model) and photographs of real hands: **not tried on a real face**, nor timed on a real
 graphics chip or a phone.
 
 ## Hands (`avatar-hands`)

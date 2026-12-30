@@ -338,7 +338,7 @@
   "ui.avatar_hands": "Show my hands",
   "ui.avatar_hands_hint": "Your avatar also shows your hands and fingers when the camera sees them. They are tracked on this device. Uses more processing power, and downloads 8 MB the first time.",
   "ui.avatar_head": "Only replace my head",
-  "ui.avatar_head_hint": "Your camera's picture is sent, with the avatar's head drawn over yours. Every background works with it, blur included. Only one face is covered, and long hair can show.",
+  "ui.avatar_head_hint": "Your camera's picture is sent, with the avatar's head drawn over yours. Every background works with it, blur included. Two people at most are covered: whoever is next to you gets another avatar. Long hair can show.",
   "ui.avatar_me_hint": "“Looks like me” is made from pictures of your face. The pictures stay on this device; the 3D picture made from them is kept here until you delete it. In a call, everyone receives it in the style you choose: in “Real”, that is your own skin and hair. If you skip the pictures, it is made during the call instead and gone when the call ends. On a computer, the first time may download 50 MB.",
   "ui.avatar_pixel_size": "Pixelated area",
   "ui.avatar_popover_hint": "With an avatar, your camera's video is not sent: everyone sees the avatar move like your face.",
