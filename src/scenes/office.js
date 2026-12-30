@@ -48,9 +48,13 @@
 //
 // Programs: sky, world, glass, glow (halos, motes), beam, the copy, and
 // Three's shadow depth.
+//
+// All of this is the front, which is all a call sees. The back of the room, for
+// whoever walks round an avatar, is office-back.js.
 
 import { THREE } from './engine.js';
 import * as K from './kit.js';
+import { roomBehind, BACK_LIGHT_HEAD, BACK_LIGHT_FN, K_LIT } from './office-back.js';
 
 const SEED = 0x0ff1ce;
 const D2R = Math.PI / 180;
@@ -198,6 +202,7 @@ uniform vec4 uAoBoxY[6];   // their height (top), strength
 uniform vec3 uOutAmb;      // outside: the sky's irradiance on a wall
 uniform vec3 uOutRefl;     // outside: what glass and slate reflect
 uniform vec3 uTreeTrans;   // the linden, lit through from behind
+${BACK_LIGHT_HEAD}
 
 // Static patterns are filtered by the BUFFER's pixel: detail the jittered
 // redraws disagree about is churn every receiver pays for (see facadePatch()).
@@ -311,6 +316,7 @@ float lampVis(vec3 P) {
   float w = 0.03 + 0.02 * (1.0 - s);
   return boxF(q.x, uLampBox.x, uLampBox.y, w) * boxF(q.y, uLampBox.z, uLampBox.w, w);
 }
+${BACK_LIGHT_FN}
 
 // The facade across the street: ochre brick, white sashes, a cornice; a
 // third of its windows lit at night (fixed). u across (m), v up from the street.
@@ -464,6 +470,9 @@ if (KIND > 0.5 && KIND < 1.5) {
 } else if (KIND > 12.5 && KIND < 13.5) {
   float ndv = clamp(dot(normalize(vNormal), normalize(vViewPosition)), 0.0, 1.0);
   EMIT = uOpal * (0.6 + 0.4 * ndv);
+} else if (KIND > ${(K_LIT - 0.5).toFixed(1)} && KIND < ${(K_LIT + 0.5).toFixed(1)}) {
+  // behind: the next room's window (vPar 0), a lamp's shade (1)
+  EMIT = diffuseColor.rgb * mix(uBkSky, uBkLamp, vPar);
 }
 `;
 
@@ -483,7 +492,7 @@ const WORLD_PATCH = (uniforms) => ({
     // getShadow(), and a macro's own name is not expanded inside it.
     shadowmap_pars_fragment: `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
-#define getShadow(a, b, c, d, e, f) (getShadow(a, b, c, d, e, f) * sunGate(vWorld) * SUNOK)
+#define getShadow(a, b, c, d, e, f) (getShadow(a, b, c, d, e, f) * sunGate(bkHere(vWorld)) * SUNOK)
 #endif
 `,
     // The environment is this room: the outside takes the sky instead.
@@ -493,6 +502,7 @@ iblIrradiance *= vWorld.x > uWinX.z ? 0.0 : uIbl.x;
 #endif
 #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
 radiance = vWorld.x > uWinX.z ? uOutRefl : radiance * uIbl.y;
+if (uBack > 0.0) radiance *= bkGloss(vWorld, inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix));
 #endif
 `,
     lights_fragment_end: `{
@@ -510,7 +520,12 @@ radiance = vWorld.x > uWinX.z ? uOutRefl : radiance * uIbl.y;
     reflectedLight.directDiffuse += material.diffuseContribution * RECIPROCAL_PI * uLampI * lv;
   }
   reflectedLight.indirectDiffuse *= ao;
-  float E = winLight(vWorld, nW);
+  float E = winLight(bkHere(vWorld), nW);
+  if (uBack > 0.0) {
+    if (KIND < 2.5 || KIND > 4.5 && KIND < 5.5) ao *= bkShade(vWorld);
+    E *= bkWindow(bkHere(vWorld));
+    reflectedLight.indirectDiffuse += material.diffuseContribution * RECIPROCAL_PI * uBack * bkLight(vWorld, nW) * ao;
+  }
   reflectedLight.indirectDiffuse += material.diffuseContribution * RECIPROCAL_PI * uWinRad * E * mix(1.0, ao, 0.6);
 }`
   },
@@ -711,10 +726,9 @@ function roomEnvPicture(o) {
 function buildShell(B) {
   const T = 0.2;   // walls are boxes, so nothing leaks at a corner
   const wall = [K_LIME, 0.92, 0, 0.95];
-  // back wall, left wall, the wall behind the camera
+  // back wall, left wall (the wall behind the camera is a mesh of its own: backWall())
   B.add(boxMM(XL - T, -0.1, ZB - T, XR + T, CEIL + 0.1, ZB), WALL, wall);
   B.add(boxMM(XL - T, -0.1, ZB - T, XL, CEIL + 0.1, ZF + T), WALL, wall);
-  B.add(boxMM(XL - T, -0.1, ZF, XR + T, CEIL + 0.1, ZF + T), WALL, wall);
   // the right wall, around the window's opening (out to the wall's outer face)
   const xo = WXO;
   B.add(boxMM(XR, -0.1, ZB - T, xo, CEIL + 0.1, WZ0), WALL, wall);
@@ -741,6 +755,13 @@ function buildShell(B) {
   }
   // a ceiling rose for the lantern
   B.add(lathe([[0.0, 0.0], [0.11, 0.0], [0.1, -0.012], [0.07, -0.025], [0.0, -0.028]], LANTERN.x, CEIL, LANTERN.z, 32), corC, cor);
+}
+
+// The wall behind the camera, which goes when there is more behind it.
+function backWall() {
+  const B = new Buf();
+  B.add(boxMM(XL - 0.2, -0.1, ZF, XR + 0.2, CEIL + 0.1, ZF + 0.2), WALL, [K_LIME, 0.92, 0, 0.95]);
+  return B.geometry();
 }
 
 // The window: the reveal (lime-wash inside the glass, brick outside it), a deep
@@ -1176,6 +1197,14 @@ export default {
       uOutAmb: { value: new THREE.Color() },
       uOutRefl: { value: new THREE.Color() },
       uTreeTrans: { value: new THREE.Color() },
+      uBack: { value: 0 },
+      uBkAmb: { value: new THREE.Color() },
+      uBkDoor: { value: new THREE.Color() },
+      uBkLamp: { value: new THREE.Color() },
+      uBkTask: { value: new THREE.Color() },
+      uBkNext: { value: new THREE.Color() },
+      uBkPend: { value: new THREE.Color() },
+      uBkSky: { value: new THREE.Color() },
       uLampP: { value: shelf.lamp.clone() },
       uLampBox: { value: shelf.box.clone() },
       uLampI: { value: new THREE.Color() }
@@ -1187,6 +1216,9 @@ export default {
     world.castShadow = false;
     world.frustumCulled = false;
     S.add(world);
+    const behind = new THREE.Mesh(backWall(), worldM);
+    behind.receiveShadow = true;
+    S.add(behind);
 
     // Nothing inside the room stands in the beam, so nothing casts into the
     // shadow map; the light keeps castShadow because the sun's way in (the
@@ -1315,6 +1347,37 @@ export default {
     // jittered redraws disagree far less about it, which is what a room that
     // holds still costs the encoder.
 
+    // --- the back of the room
+    // Built when a camera first leaves its place, which most never do: a few milliseconds
+    // of it a redraw while the viewer sets out, or at once if they are there before it is.
+    let back = null, job = null;
+    const build = (budget) => {
+      if (!job) {
+        job = roomBehind({ k, Buf, material: worldM, box, boxMM, rbox, lathe, win: [WZ0, WZ1, WY0, WY1],
+          pal: { WALL, OAK, OAK_D, BRASS, SAGE, TERRA, LINEN, WOOL, STEEL },
+          window: (B, dz) => { const W = new Buf(); buildWindow(W); W.parts.forEach((p) => B.parts.push(p.translate(0, 0, dz))); } });
+      }
+      const until = performance.now() + budget;
+      let step;
+      do step = job.next(); while (!step.done && performance.now() < until);
+      if (!step.done) return;
+      back = step.value;
+      S.add(back);
+    };
+    // At its usual place the back does not exist, however far a phone has turned the camera.
+    const place = new THREE.Vector3(0, EYE, 0), ahead = new THREE.Quaternion().setFromEuler(new THREE.Euler(-PITCH, -YAW, 0, 'YXZ'));
+    S.onBeforeRender = (r, sc, cam) => {
+      if (cam !== k.camera) return;
+      const gone = cam.position.distanceTo(place), away = gone > 0.001;
+      // (none of it is in the picture before the camera has turned by 20 degrees)
+      if (away && !back) build(cam.quaternion.angleTo(ahead) > 0.35 ? Infinity : 6);
+      const on = away && !!back;
+      // (its light comes up as they set out: no step in the picture)
+      worldU.uBack.value = on ? sstep(0, 0.3, gone) : 0;
+      if (back) back.visible = on;
+      behind.visible = !on;
+    };
+
     k.shadowsChanged();
     st.tmp = new THREE.Color();
     return st;
@@ -1357,6 +1420,15 @@ export default {
     U.uOutAmb.value.setRGB(3.0, 3.25, 3.75).multiplyScalar(1 - n).add(st.tmp.setRGB(0.5, 0.85, 2.1).multiplyScalar(comp * n));
     U.uOutRefl.value.setRGB(0.42, 0.50, 0.62).multiplyScalar(1 - n).add(st.tmp.setRGB(0.10, 0.14, 0.26).multiplyScalar(comp * n));
     U.uTreeTrans.value.setRGB(1.0, 0.82, 0.45).multiplyScalar(0.15 + 0.8 * sunAmt);
+    // the back of the room (its lamps are on by day too, low)
+    const dusk = (c, d0, e0) => c.value.setRGB(...d0).multiplyScalar(1 - n).add(st.tmp.setRGB(...e0).multiplyScalar(comp * n));
+    dusk(U.uBkAmb, [1.15, 1.02, 0.86], [0.16, 0.12, 0.10]);
+    dusk(U.uBkDoor, [3.4, 3.2, 2.8], [1.5, 0.95, 0.5]);
+    dusk(U.uBkLamp, [1.0, 0.72, 0.42], [2.0, 1.25, 0.66]);
+    dusk(U.uBkTask, [0.9, 0.68, 0.42], [1.1, 0.74, 0.42]);
+    dusk(U.uBkNext, [2.2, 2.1, 1.85], [0.30, 0.22, 0.16]);
+    dusk(U.uBkPend, [0.3, 0.2, 0.12], [3.2, 2.1, 1.15]);
+    dusk(U.uBkSky, [5.0, 5.2, 5.4], [0.22, 0.32, 0.62]);
     st.glowU.uHaloL.value.setRGB(1.0, 0.7, 0.42).multiplyScalar(0.35 * on);
     st.glowU.uHaloO.value.setRGB(1.0, 0.75, 0.5).multiplyScalar(0.3 + 0.3 * on);
     st.glowU.uSunC.value.setRGB(1.0, 0.9, 0.75);
