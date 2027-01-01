@@ -355,15 +355,25 @@ var FaceAvatar = (function () {
   function createLandmarker(rt, faces) {
     if (!rt || !rt.FaceLandmarker) return Promise.reject(new Error('FaceLandmarker missing from the vision runtime'));
     function make(delegate) {
+      var canvas = delegate === 'GPU' ? document.createElement('canvas') : undefined;
       return rt.FaceLandmarker.createFromOptions(rt.fileset, {
         baseOptions: { modelAssetPath: modelUrl(), delegate: delegate },
         // MediaPipe takes over the GL context of the canvas it is given: hand it
         // a throwaway one (KNOWLEDGE/learning.md, camera background effects).
-        canvas: delegate === 'GPU' ? document.createElement('canvas') : undefined,
+        canvas: canvas,
         runningMode: 'VIDEO',
         numFaces: faces || 1,
         outputFaceBlendshapes: true,
         outputFacialTransformationMatrixes: true
+      }).then(function (lm) {
+        // close() leaves the context to the garbage collector, and a page has 16.
+        var close = lm.close;
+        if (canvas && close) lm.close = function () {
+          close.call(lm);
+          var gl = canvas.getContext('webgl2'), ext = gl && gl.getExtension('WEBGL_lose_context');
+          if (ext) ext.loseContext();
+        };
+        return lm;
       });
     }
     return make('GPU').catch(function () { return make('CPU'); });
@@ -520,6 +530,7 @@ var FaceAvatar = (function () {
   // found again near where they were lost.
   // People covered at once: each one costs a look and a head (docs/avatar-camera.md).
   var MAX_FACES = { computer: 5, phone: 3 };
+  var FAR_AFTER_MS = 2000;   // the faces further back are looked for this long after the first picture
   var GONE_MS = 10000;       // unseen this long, a person has left
   var FACE_REACH = 20;       // cm a head can be from where it was at the last look,
   var FACE_SPEED = 80;       // and cm more for every second since
@@ -579,6 +590,7 @@ var FaceAvatar = (function () {
   // opts.faces: how many people to look for (one). With more, everything told to
   // onFrame is about the first (slot 0), and onLook's `others` lists the rest by
   // slot: { present, shapes, q, t, landmarks, joins }, or null for one not in this picture.
+  // opts.far: also look for faces too small for the model in the whole picture (avatar/far-faces.js).
   // For the guided set-up: opts.guide({ segment, names, glr }) returns what is fed every
   // look in place of the usual measuring: { feed(picture, landmarks or null, w, h, q,
   // shapes, shape), stop() }.
@@ -598,6 +610,7 @@ var FaceAvatar = (function () {
     var openShot = null, shot = null, glasses = null;   // taking the photo of the one who looks like you,
     var master = null, photo = null, dressed = '';       // that photo, and as it is drawn in the style worn: { id, bytes, like }
     var guide = null, kept = null;
+    var far = null;
     var hands = [], handMisses = 0, landmarks = null;
     var tongueState = 'off', tongueReader = null, tongue = createTongueState(), tongueSeen = null, tongueMs = 0, tongueAt = 0;
     var stats = { traitBytes: 0, handBytes: 0, handsMs: 0, frames: 0, bytes: 0, ticks: 0, waits: 0, hz: hz, detectMs: 0, startedAt: performance.now() };
@@ -829,10 +842,11 @@ var FaceAvatar = (function () {
       lastTs = ts;
       var res, picture = opts.grab ? opts.grab(video) : video;
       try { res = landmarker.detectForVideo(picture, ts); } catch (e) { res = null; }
+      if (far) res = far.look(picture, video.videoWidth, video.videoHeight, res, ts, t0);
       var spent = performance.now() - t0;
       // The first detection compiles the model's GPU programs (seconds on a
       // software renderer): it says nothing about the steady rate.
-      if (tick > 0) detectAvg = detectAvg ? detectAvg * 0.9 + (spent + lookMs) * 0.1 : spent;
+      if (tick > 0 && !(far && far.cold())) detectAvg = detectAvg ? detectAvg * 0.9 + (spent + lookMs) * 0.1 : spent;
       stats.detectMs = detectAvg;
       // Detection eating most of the frame budget is a device that cannot keep
       // up: step the rate down rather than starve the page.
@@ -898,16 +912,26 @@ var FaceAvatar = (function () {
         var playing = video.play();
         if (playing && playing.catch) playing.catch(function () {});
         schedule(0);
+        if (opts.far) setTimeout(openFar, FAR_AFTER_MS);
         return true;
       });
+
+    // Once the near ones are covered: it is two more models to load.
+    function openFar() {
+      if (stopped) return;
+      import(new URL('avatar/far-faces.js', document.baseURI).href).then(function (mod) {
+        if (!stopped) far = mod.createFarFaces(function () { return createLandmarker(runtime, most); });
+      }).catch(function (e) { console.warn('[Avatar] no look at faces far away:', e && e.message ? e.message : e); });
+    }
 
     return {
       ready: ready,
       landmarks: function () { return landmarks; },   // the last look's, or null: for test pages
-      stats: function () { return Object.assign({}, stats, { tongue: Object.assign({ state: tongueState, ms: tongueMs }, tongueSeen) }); },
+      stats: function () { return Object.assign({}, stats, { farLooks: far ? far.looks() : 0, tongue: Object.assign({ state: tongueState, ms: tongueMs }, tongueSeen) }); },
       setSource: function (stream) {
         if (stopped) return;
         forgetFaces();           // another camera: who is who starts again
+        if (far) far.forget();
         video.srcObject = stream;
         if (landmarker) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
       },
@@ -916,6 +940,7 @@ var FaceAvatar = (function () {
         stopped = true;
         if (timer) { clearTimeout(timer); timer = null; }
         if (landmarker) { try { landmarker.close(); } catch (e) { /* ignore */ } landmarker = null; }
+        if (far) { far.stop(); far = null; }
         closeHands();
         if (guide) { guide.stop(); guide = null; }
         closeLook();
@@ -2401,6 +2426,7 @@ var FaceAvatar = (function () {
       hz: isComputer() ? 30 : SEND_HZ,
       hands: true,               // your real ones, to put back in front of the head
       faces: isComputer() ? MAX_FACES.computer : MAX_FACES.phone,   // whoever sits next to you is covered too
+      far: isComputer(),         // and whoever is further back: not tried on a phone
       grab: renderer.grab,
       onLook: function (seen) { started(); renderer.look(seen); }
     });
