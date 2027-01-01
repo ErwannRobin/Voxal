@@ -37,7 +37,7 @@
     "@capacitor/haptics": "^8.0.2",
     "@capacitor/ios": "^8.6.3",
     "@capacitor/status-bar": "^8.0.4",
-    "@capgo/capacitor-updater": "^8.54.2",
+    "@capgo/capacitor-updater": "^9.1.9",
     "@vercel/functions": "3.12.0"
   },
   "overrides": {
