@@ -2175,19 +2175,25 @@ test.describe('head over the picture', () => {
     expect(out).toEqual({ firstIsNearest: [1, 0], kept: [1, 0], guestAlone: [-1, 0], bothLost: [-1, -1], back: [1, 0], newcomer: [-1, 0], moved: [0, -1], away: [1, 0], same: [0, -1], third: [2, 0] });
   });
 
-  test("a guest's avatar is of your kind and never yours; pixels stay pixels, a mesh a mesh", async ({ page }) => {
-    const out = await page.evaluate(() => ['me', 'me-film', 'me-sketch', 'custom'].concat(FaceAvatar.AVATARS.map((a) => a.id)).map((id) => [id, FaceAvatar.guestAvatar(id, 1), FaceAvatar.guestAvatar(id, 2)]));
-    const known = await page.evaluate(() => FaceAvatar.AVATARS.map((a) => a.id));
-    for (const [id, one, two] of out) {
-      expect(known).toContain(one);
-      expect(known).toContain(two);
-      if (id === 'pixel' || id === 'mesh') expect(one).toBe(id);
-      else expect(one).not.toBe(id);
+  test("a guest's avatar is of your kind while there are any, never yours, and no two are the same", async ({ page }) => {
+    const { out, known } = await page.evaluate(() => {
+      const known = FaceAvatar.AVATARS.map((a) => a.id);
+      const ids = FaceAvatar.LIKE_STYLES.map((s) => (s === 'natural' ? 'me' : 'me-' + s)).concat('cartoon', known);
+      return { known, out: ids.map((id) => [id, [1, 2, 3, 4].map((n) => FaceAvatar.guestAvatar(id, n))]) };
+    });
+    for (const [id, guests] of out) {
+      if (id === 'pixel' || id === 'mesh') { expect(guests).toEqual([id, id, id, id]); continue; }
+      for (const g of guests) expect(known, id).toContain(g);
+      expect(new Set([id, ...guests]).size, id).toBe(5);
     }
-    expect(Object.fromEntries(out)).toMatchObject({ film1: 'film2', film2: 'film1', me: 'face1', face1: 'face2', 'me-film': 'film1', '3d': 'face1', blue: 'wire' });
+    expect(Object.fromEntries(out)).toMatchObject({
+      film1: ['film2', 'film3', 'film4', 'face1'], me: ['face1', 'face2', 'face3', 'face4'], face1: ['face2', 'face3', 'face4', 'film1'],
+      manga1: ['manga2', 'comic1', 'comic2', 'comic3'], 'me-film': ['film1', 'film2', 'film3', 'film4'], '3d': ['face1', 'face2', 'face3', 'face4'],
+      'me-yellow': ['comic1', 'comic2', 'comic3', 'manga1'], blue: ['wire', 'face1', 'face2', 'face3']
+    });
   });
 
-  test('the tracker looks for two people only to replace heads, and tells each apart', async ({ page }) => {
+  test('the tracker looks for several people only to replace heads (5 on a computer, 3 on a phone), and tells each apart', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const cam = document.createElement('canvas');
       cam.width = 64; cam.height = 48;
@@ -2218,10 +2224,14 @@ test.describe('head over the picture', () => {
       const swap = FaceAvatar.startHeadSwap(cam.captureStream(5), { seed: 'me' });
       await swap.ready;
       swap.stop();
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' });
+      const phone = FaceAvatar.startHeadSwap(cam.captureStream(5), { seed: 'me' });
+      await phone.ready;
+      phone.stop();
       clearInterval(paint);
       return { asked, two: r.two.looks, frames: r.two.frames.map((f) => [f.present, Math.round(f.t[0]), f.shapes[J]]), unplaced: r.unplaced.looks.at(-1), one: r.one.looks[0] };
     });
-    expect(out.asked).toEqual([2, 2, 1, 2]);
+    expect(out.asked).toEqual([2, 2, 1, 5, 3]);
     expect(out.two.length).toBeGreaterThan(3);
     for (const l of out.two) expect(l).toEqual([true, -14, 1, [[16, 0.25]]]);
     for (const f of out.frames) expect(f).toEqual([true, -14, 1]);     // the wire's face is yours
@@ -2271,6 +2281,34 @@ test.describe('head over the picture', () => {
       expect(out.you).not.toEqual([0, 170, 0, 255]);
       expect(out.them).not.toEqual([0, 170, 0, 255]);
       expect(out.corner).toEqual(out.camCorner);
+    });
+  }
+
+  for (const style of ['film1', 'me-yellow', 'pixel']) {
+    test(`${style}: five people, five heads, and no face in the picture`, async ({ page }) => {
+      await setup(page);
+      const out = await page.evaluate(async (style) => {
+        // Four more, in two rows beside the first: far enough apart to tell them from each other.
+        const at = [[-34, 18], [34, 18], [-34, -18], [34, -18]], f = 120 / Math.tan(31.5 * Math.PI / 180), g = _cam.getContext('2d');
+        g.fillStyle = '#f00';
+        const middle = at.map(([x, y]) => [Math.round(160 + f * x / 60), Math.round(120 - f * y / 60)]);
+        for (const [x, y] of middle) { g.beginPath(); g.ellipse(x, y, 22, 28, 0, 0, Math.PI * 2); g.fill(); }
+        const others = at.map(([x, y]) => ({ present: true, shapes: new Float32Array(FaceAvatar.BLENDSHAPES.length), q: [0, 0, 0, 1], t: [x, y, -60] }));
+        FaceAvatar.setStyle(style);
+        const swap = FaceAvatar.startHeadSwap(_cam.captureStream(5), { seed: 'me' }), t = _trackers[0], c = swap.renderer.canvas;
+        await swap.renderer.ready3d();
+        t.look(true, [], others);
+        const first = _reds(c);
+        for (const q of swap.renderer.guests()) await q.ready3d;
+        t.look(true, [], others);
+        const r = { before: _reds(_cam), first, reds: _reds(c), faces: t.opts.faces, guests: swap.renderer.guests().map((q) => q.style), states: swap.renderer.guests().map((q) => q.state), bare: middle.filter(([x, y]) => _px(c, x, y).join() === '0,170,0,255').length };
+        swap.stop();
+        return r;
+      }, style);
+      expect(out.before).toBeGreaterThan(8000);
+      expect(out).toMatchObject({ faces: 5, states: ['seen', 'seen', 'seen', 'seen'], bare: 0 });
+      if (style !== 'pixel') expect(out).toMatchObject({ first: 0, reds: 0 });   // blocks keep a face's average colour
+      if (style !== 'pixel') expect(new Set([style, ...out.guests]).size).toBe(5);
     });
   }
 

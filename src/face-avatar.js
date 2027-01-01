@@ -518,7 +518,8 @@ var FaceAvatar = (function () {
   // person: slot 0 is the one whose avatar is worn (you), the others are guests.
   // A person keeps their slot while they are seen, and gets it back when they are
   // found again near where they were lost.
-  var MAX_FACES = 2;         // each one costs a look and a head: see docs/avatar-camera.md
+  // People covered at once: each one costs a look and a head (docs/avatar-camera.md).
+  var MAX_FACES = { computer: 5, phone: 3 };
   var GONE_MS = 10000;       // unseen this long, a person has left
   var FACE_REACH = 20;       // cm a head can be from where it was at the last look,
   var FACE_SPEED = 80;       // and cm more for every second since
@@ -1183,23 +1184,34 @@ var FaceAvatar = (function () {
   var VEIL_LOOSE = 1.3;      // the mosaic over somebody lost while others are still seen: this much wider than their head
   var GUEST_KEEP_MS = 60000; // a guest's head is kept this long after they were last seen
 
+  // Which kinds of avatar guests wear, by the kind you wear: the same kind first,
+  // then those that look most like it. At least four each, yours left out: no two
+  // people in a picture wear the same one.
+  var GUEST_KINDS = {
+    face: ['face', 'film'], film: ['film', 'face'], statue: ['face', 'film'],
+    anime: ['anime', 'manga'], manga: ['manga', 'comic', 'anime'],
+    comic: ['comic', 'manga'], clear: ['comic', 'manga'], yellow: ['comic', 'manga'], pop: ['comic', 'manga'],
+    paint: ['paint', 'sketch', 'comic'], sketch: ['sketch', 'manga', 'paint'],
+    blue: ['blue', 'wire', 'face'], wire: ['blue', 'face']
+  };
+
   // What the n-th guest (1, 2…) in front of your camera wears while you wear
-  // `style`: another avatar of the same kind, never yours.
+  // `style`: another avatar of the same kind if there is one left, never yours.
   function guestAvatar(style, n) {
     var a = avatarById(style);
     if (a.pixel || a.mesh) return a.id;
-    if (a.id === 'blue' || a.id === 'wire') return a.id === 'blue' ? 'wire' : 'blue';
-    var kind = a.custom ? 'film' : a.own ? a.like : a.kind;
-    if (!kind || kind === 'natural') kind = 'face';
-    if (kind === 'sketch') kind = a.own ? kind : 'manga';   // there is one sketch only
-    var can = AVATARS.filter(function (b) { return b.kind === kind && b.id !== a.id; });
-    return can[(n - 1) % can.length].id;
+    var can = [];
+    (GUEST_KINDS[a.custom ? 'film' : a.own ? a.like : a.kind || a.id] || GUEST_KINDS.face).forEach(function (kind) {
+      AVATARS.forEach(function (b) { if ((b.kind || b.id) === kind && b.id !== a.id) can.push(b.id); });
+    });
+    return can[(n - 1) % can.length];
   }
 
   // opts.backdrop: a function asked at every draw (the self-view); a receiver
   // calls setBackdrop() instead.
   // opts.on: a guest's head, drawn on that canvas (the picture of the renderer that
   // made it, see look()): it has no picture and no stream of its own.
+  // opts.light: a simpler 3D head (fewer locks, no shadows), as on a phone.
   function createRenderer(opts) {
     opts = opts || {};
     var W = opts.width || 640, H = opts.height || 480;
@@ -1368,7 +1380,7 @@ var FaceAvatar = (function () {
         if (destroyed || gen !== styleGen) return null;
         // A phone's graphics chip can be slow without this page noticing: fewer
         // locks and no shadows there, which its small tiles hardly show.
-        var how = { shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over, light: !isComputer() };
+        var how = { shapeNames: BLENDSHAPES, fine: fineShading(), headOnly: over, light: !isComputer() || !!opts.light };
         // Not one we can read: stay as we are.
         var traits = avatar.own ? mod.decodeTraits(traitsText) : null, recipe = avatar.ready ? mod.READY[avatar.id] : avatar.custom ? mod.decodeRecipe(traitsText) : null;
         if (onTheWire(avatar) && !traits && !recipe) return null;
@@ -2054,7 +2066,7 @@ var FaceAvatar = (function () {
     var guests = [];
     function guestHead(n, seen) {
       var id = guestAvatar(style, n);
-      if (!guests[n - 1] && seen) guests[n - 1] = createRenderer({ over: true, on: canvas, style: id, seed: 'guest-' + n, width: W, height: H });
+      if (!guests[n - 1] && seen) guests[n - 1] = createRenderer({ over: true, on: canvas, style: id, seed: 'guest-' + n, width: W, height: H, light: n > 1 });
       var g = guests[n - 1];
       if (!g) return null;
       if (!seen && performance.now() - g.head.seenAt() > GUEST_KEEP_MS) { g.destroy(); guests[n - 1] = null; return null; }
@@ -2388,7 +2400,7 @@ var FaceAvatar = (function () {
     }, {
       hz: isComputer() ? 30 : SEND_HZ,
       hands: true,               // your real ones, to put back in front of the head
-      faces: MAX_FACES,          // whoever sits next to you is covered too
+      faces: isComputer() ? MAX_FACES.computer : MAX_FACES.phone,   // whoever sits next to you is covered too
       grab: renderer.grab,
       onLook: function (seen) { started(); renderer.look(seen); }
     });

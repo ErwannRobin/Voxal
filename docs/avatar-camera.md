@@ -442,7 +442,7 @@ picker (`.avatar-mesh-hint`, both documents) say so.
 - Small shakes are calmed point by point (`steady()`), for the reason given under *Steadiness*.
 - Nobody is hidden, so none of the rules below about a lost face apply: no wipe, no blur, no
   mosaic. The picture goes on without the net until the face is found again.
-- Two people get a net each; your real hands pass in front of it.
+- Everybody found gets a net each; your real hands pass in front of it.
 - Changing from it to *Pixelated face*, or to an avatar with *Only replace my head* on, covers
   you from the next picture on, with no restart.
 
@@ -470,10 +470,12 @@ its last place for up to 2 s, a little wider, instead of the blur below.
 the numbers stay on your device (the others get the finished video). Until you are
 measured the cartoon stands in.
 
-**Two people in view.** Whoever sits next to you is covered too, `MAX_FACES` (2) people at
-most, with nothing to switch on. They get another avatar of the same kind as yours
-(`guestAvatar()`: *film 1* → *film 2*, *Looks like me* → a ready-made face; pixels stay
-pixels), driven by their own face.
+**Several people in view.** Whoever sits next to you is covered too, with nothing to switch
+on: `MAX_FACES`, 5 people on a computer and 3 on a phone or tablet, you included. Each gets
+another avatar, of the same kind as yours while there are any left, then of the kind most
+like it (`guestAvatar()`, `GUEST_KINDS`: *film 1* → *film 2*, *3*, *4*, then *face 1*; *Looks
+like me* → ready-made faces; pixels stay pixels), driven by their own face. No two people
+wear the same one. From the second guest on, the 3D head is the simpler one phones get.
 
 ![Above, the camera; below, what is sent](avatar-two.jpg)
 
@@ -493,24 +495,33 @@ pixels), driven by their own face.
 - **Steadiness**: MediaPipe smooths its landmarks only when it looks for one face, so small
   moves of a head are taken in part here (`steady()`), large ones at once.
 - **Cost of the face model alone**, on this project's build machine without a graphics chip:
-  27 ms a picture looking for one person, 31 ms looking for two with one there, 46 ms with two
-  there. The second head is drawn on top of that. Not measured on a real chip or a phone.
+  27 ms a picture looking for one person, 31 ms looking for more with one there (the same for
+  2, 3 or 5), then about 20 ms for each further person: 48 ms with two there, 67 ms with three,
+  91 ms with four. Every head is drawn on top of that. Not measured on a real chip or a phone.
+- **How near they must be**: the model does not find a face narrower than about 9 % of the
+  picture's width (its detector works on 128 x 128 pixels, and a wide picture fills only part
+  of them). At MediaPipe's 63° that is some 80 cm in a 16:9 picture. Five heads in a row hardly
+  fit in one that near, so **five are rarely found together**: on six photographs of 3 to 5
+  people sitting or standing as a group, none was found until the photograph was enlarged; then
+  up to 4. A lower `minFaceDetectionConfidence` (0.3, 0.15) hardly helps. Looking at the left
+  and the right square of the picture separately does: 2 to 5 found in each of the six, not
+  enlarged. Not built.
 
 **What never goes out**: the bare camera. Before a face is first found the picture is
 blank or blurred; when the face is lost (turned away, hidden) the last picture stays
 0.4 s (2 s behind a hand), then the whole picture is blurred until it is found. If tracking cannot start,
 the camera turns off.
 
-**Limits.** A third person is shown as they are, and so is **a second one the tracker does not
-find** (far away, from the side, half out of the picture), or one it has not found for
-10 s. You and a guest can swap avatars if one of you moves fast while not seen. Hands are
+**Limits.** A sixth person (a fourth on a phone) is shown as they are, and so is **anybody the
+tracker does not find** (further away than above, from the side, half out of the picture), or
+has not found for 10 s. A face on a poster or a screen behind you can get an avatar. Two people can swap avatars if one of them moves fast while not seen. Hands are
 followed for one pair only: a third hand in front of a face stays behind the avatar. Long hair below the chin and big hair stay
 visible. The wiped patch is smooth, so it can show beside a small avatar on a busy wall.
 The hands are cut along a drawn outline, not their true edge: **a thin line of your own
 skin can show beside a hand or wrist**, finger edges can miss a little, and things you
 hold (a cup, a phone) stay behind the avatar. A hand can come out up to four pictures
 late, and a missed one is behind the avatar for that picture. *Show my hands* does nothing here.
-Checked with drawn 3D people (two at once, with the real model) and photographs of real hands: **not tried on a real face**, nor timed on a real
+Checked with drawn 3D people, one photograph of four people (still, with the real model) and photographs of real hands: **not tried on a live face**, nor timed on a real
 graphics chip or a phone.
 
 ## Hands (`avatar-hands`)
