@@ -498,14 +498,28 @@ wear the same one. From the second guest on, the 3D head is the simpler one phon
   27 ms a picture looking for one person, 31 ms looking for more with one there (the same for
   2, 3 or 5), then about 20 ms for each further person: 48 ms with two there, 67 ms with three,
   91 ms with four. Every head is drawn on top of that. Not measured on a real chip or a phone.
-- **How near they must be**: the model does not find a face narrower than about 9 % of the
-  picture's width (its detector works on 128 x 128 pixels, and a wide picture fills only part
-  of them). At MediaPipe's 63° that is some 80 cm in a 16:9 picture. Five heads in a row hardly
-  fit in one that near, so **five are rarely found together**: on six photographs of 3 to 5
-  people sitting or standing as a group, none was found until the photograph was enlarged; then
-  up to 4. A lower `minFaceDetectionConfidence` (0.3, 0.15) hardly helps. Looking at the left
-  and the right square of the picture separately does: 2 to 5 found in each of the six, not
-  enlarged. Not built.
+- **Faces further back** (`src/avatar/far-faces.js`, computers only): the model does not find a
+  face narrower than about 9 % of the picture's width (its detector works on 128 x 128 pixels,
+  and a wide picture fills only part of them). At MediaPipe's 63° that is some 80 cm in a 16:9
+  picture. So the left and the right square of the picture, each as high as it, are looked at
+  too, where the same face looks 1.8 times as big: some 1.4 m.
+  - Each square has a model of its own, loaded 2 s after the start, which also follows whom it
+    found. Who was found already is painted over first, and a find in the same place is dropped
+    (the model goes on following a face that is painted over).
+  - A find is moved to its place in the whole picture (`poseToWhole()`). MediaPipe turns a pose
+    with its distance from the picture's middle; `TURN` (0.3 of the angle between the two lines
+    of sight) is that turn, measured on rendered heads: 0.2 to 0.35.
+  - A square with nobody in it is looked at every 0.6 s, one square a picture, so somebody
+    further back shows for about that long when they come in. One with somebody in it is looked
+    at in every picture.
+  - Measured on six photographs of 22 people in groups of 3 to 5, in a 1280x720 picture: 0
+    found in the whole picture, 21 with the squares (the last is in profile), nobody twice, also
+    with the photograph moving. Through the whole of `startHeadSwap()`: all five of the group of five
+    once the picture moved a little, four of them while it stood perfectly still.
+  - Cost, same machine: about 10 ms a glance; with a group in the squares, 75 to 115 ms a picture
+    more for 3 to 5 people. Memory of the two models: not measured.
+  - Not on a phone or a tablet (two more models there is untried), nor in a picture that is not
+    wider than high: there the 9 % still hold. A lower `minFaceDetectionConfidence` hardly helps.
 
 **What never goes out**: the bare camera. Before a face is first found the picture is
 blank or blurred; when the face is lost (turned away, hidden) the last picture stays

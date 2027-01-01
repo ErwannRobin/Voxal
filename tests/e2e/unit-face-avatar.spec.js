@@ -1072,8 +1072,11 @@ test.describe('hands', () => {
         const r = FaceAvatar.createRenderer({ seed: 'peer-b', style, width: W, height: H });
         await r.ready3d();
         const g = r.canvas.getContext('2d');
-        const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
-        let seq = 0;
+        // Time passes only in wait(): on a slow computer the drawing alone outlasts
+        // HAND_ROOM_MS, and the picture comes close again between two that are compared.
+        let clock = performance.now(), seq = 0;
+        performance.now = () => clock;
+        const wait = (ms) => new Promise((ok) => setTimeout(() => { clock += ms; ok(); }, ms));
         const snap = async (hands) => {
           // Twice: the 3D hand is built a promise after it is first asked for. A
           // new frame each time, as in a call: a first draw in software outlasts
@@ -1740,9 +1743,14 @@ test.describe('the scene turns with the phone', () => {
           _avatarSend.renderer._settle();
           return { v: FaceAvatar.parseTurn(sent.pop().v), mine: _avatarSend.renderer.turn() };
         };
+        // Time passes only between two turns: on a slow computer a picture takes longer
+        // than the sensor may be quiet (QUIET_MS), and straight ahead starts again.
+        let clock = performance.now();
+        performance.now = () => clock;
         const turnPhone = async (alpha) => {
           window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha, beta: 90, gamma: 0 }));
           await new Promise((f) => setTimeout(f, 200));
+          clock += 200;
         };
         const res = {};
         await startVideoShare();
@@ -2318,6 +2326,9 @@ test.describe('head over the picture', () => {
       const swap = await _start('blue'), t = _trackers[0], c = swap.renderer.canvas, r = {};
       const stripes = () => { const a = _px(c, 41, 8), b = _px(c, 43, 8); return Math.abs(a[2] - b[2]) > 200; };
       const say = () => ({ you: swap.renderer.head.state(), guest: swap.renderer.guests()[0].state, reds: _reds(c), sharp: stripes(), them: _px(c, 258, 118), me: _px(c, 160, 118) });
+      // Only _skew moves the clock: on a slow computer one picture outlasts LOST_HOLD_MS.
+      const still = performance.now() - _skew;
+      performance.now = () => still + _skew;
       t.look(true, [], _guest());
       t.look(true); r.held = say();
       _skew += 1000; t.look(true); r.veiled = say();
