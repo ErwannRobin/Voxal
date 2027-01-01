@@ -35,7 +35,7 @@
     "@capacitor/cli": "^8.6.3",
     "@capacitor/core": "^8.6.3",
     "@capacitor/haptics": "^8.0.2",
-    "@capacitor/ios": "^8.6.3",
+    "@capacitor/ios": "^9.2.1",
     "@capacitor/status-bar": "^8.0.4",
     "@capgo/capacitor-updater": "^8.54.2",
     "@vercel/functions": "3.12.0"
