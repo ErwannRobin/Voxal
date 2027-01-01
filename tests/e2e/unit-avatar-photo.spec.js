@@ -337,6 +337,7 @@ test.describe('the fitted head', () => {
   });
 
   test('a head wears that hair, lit and drawn, and the front picture alone where there is no more', async ({ page }) => {
+    test.setTimeout(90_000);
     const wrong = []; page.on('console', (m) => { if (/shader|WebGL|THREE/i.test(m.text()) && m.type() === 'error') wrong.push(m.text().slice(0, 200)); });
     const out = await page.evaluate(async () => {
       const { codec, head } = sitter, { BOX, discAt } = await import('/avatar/photo-hair.js'), { SIDE, HAIR: S, HIGH, layOut } = await import('/avatar/photo.js');
@@ -363,6 +364,7 @@ test.describe('the fitted head', () => {
   });
 
   test('a head wears it, takes it off, and does without one it cannot read', async ({ page }) => {
+    test.setTimeout(90_000);
     const out = await page.evaluate(async () => {
       const { codec, head } = sitter, c = document.createElement('canvas'); c.width = 1024; c.height = 2048;
       const g = c.getContext('2d'); g.fillStyle = '#2060d0'; g.fillRect(0, 0, 1024, 1024);   // and under the skin: no hair
@@ -534,7 +536,7 @@ test.describe('the guided set-up', () => {
   });
 
   test('step by step to a choice of hair, then of styles, with the real capture and worker', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);        // a slow CI machine needs over 90 s
     await page.evaluate(sitterHelpers);
     await page.evaluate(guidedHelpers);
     await page.click('.avatar-setup .btn-primary');
@@ -557,7 +559,7 @@ test.describe('the guided set-up', () => {
     await page.click('.avatar-setup-card[data-style="manga"]');
     await expect(page.locator('.avatar-setup-card[data-style="manga"]')).toHaveAttribute('aria-checked', 'true');
     await page.click('.avatar-setup-actions .btn-primary');
-    await expect(page.locator('.avatar-setup')).toHaveCount(0);
+    await expect(page.locator('.avatar-setup')).toHaveCount(0, { timeout: 30_000 });     // waits for the last head drawn
     const out = await page.evaluate(async () => { const m = await FaceAvatar.readMe(), { openPhoto } = await import('/avatar/gnm-head.js'), { decodeCut } = await import('/avatar/haircut.js'), { HAIR_STYLES } = await import('/avatar/hair.js'); return { cut: HAIR_STYLES.indexOf(decodeCut(FaceAvatar.readCut()).hairStyle), worn: FaceAvatar.readStyle(), picked: _picked, has: FaceAvatar.hasMe(), style: (await openPhoto(m.photo.bytes)).style, stopped: _stopped }; });
     expect(out).toEqual({ cut: 11, worn: 'me-manga', picked: ['me-manga'], has: true, style: 'natural', stopped: ['tracker', 'camera'] });
   });

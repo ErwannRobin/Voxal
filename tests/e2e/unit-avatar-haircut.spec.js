@@ -66,6 +66,7 @@ test.describe('on the wire', () => {
 
 test.describe('worn', () => {
   test('in place of the hair of the pictures, in the colour chosen; taken off, their own is back', async ({ page }) => {
+    test.setTimeout(90_000);
     const wrong = []; page.on('console', (m) => { if (/shader|WebGL|THREE/i.test(m.text()) && m.type() === 'error') wrong.push(m.text().slice(0, 200)); });
     await page.evaluate(greenHelpers);
     const out = await page.evaluate(async (mk) => {
@@ -174,7 +175,7 @@ test.describe('Change my hair', () => {
 
   for (const [path, where] of Object.entries(picker)) {
     test(`${path}: another haircut on the pictures there are, without a camera; Cancel changes nothing, their own is back in one click`, async ({ page }) => {
-      test.setTimeout(90_000);
+      test.setTimeout(180_000);      // a slow CI machine needs over 90 s
       await page.evaluate(() => localStorage.setItem('avatar-shading', 'plain'));      // drawn in software here: the simple hair
       await page.goto(path);
       await page.evaluate(lookalikeHelpers); await page.evaluate(greenHelpers);
@@ -206,7 +207,7 @@ test.describe('Change my hair', () => {
       // Another haircut keeps what they said themselves.
       await box.getByRole('button', { name: 'Haircut 13', exact: true }).click();
       await box.getByRole('button', { name: 'Save' }).click();
-      await expect(box).toHaveCount(0);
+      await expect(box).toHaveCount(0, { timeout: 30_000 });
       const styles = await page.evaluate(async () => (await import('/avatar/hair.js')).HAIR_STYLES), made = await saved(page);
       expect(made).toMatchObject({ hairStyle: styles[12], hair: '#e2b45c', tips: '#3f7fe0' });
       expect(made.length).toBeCloseTo(0.8, 2);
@@ -224,7 +225,7 @@ test.describe('Change my hair', () => {
       await open();
       await own.click();
       await box.getByRole('button', { name: 'Save' }).click();
-      await expect(box).toHaveCount(0);
+      await expect(box).toHaveCount(0, { timeout: 30_000 });
       expect(await page.evaluate(() => [FaceAvatar.readCut(), localStorage.getItem('avatar-hair')])).toEqual(['', null]);
     });
   }

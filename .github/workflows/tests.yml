@@ -161,7 +161,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45       # 16 on a fast runner, 29 seen on a slow one
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

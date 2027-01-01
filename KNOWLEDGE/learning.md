@@ -555,6 +555,7 @@ Design: `docs/video-effects.md`. Preview any scene/look headlessly with `make sc
 ## Dependency bumps (dependabot)
 
 - A default that changes (Full HD on by default) must update every test that asserted the old default, or EVERY open PR goes red on `E2E (unit)` and dependabot PRs look broken when main is. Pin the old behaviour in the test (`localStorage['video-resolution']='off'`), not the code. When all PRs fail the same tests, fix main first.
+- **GitHub's runners differ by 1.7x in speed** (the same unit suite: 16 or 29 minutes), so a test near its limit is red on some runs only. Compare the `passed (…m)` of a red and a green run first. Two rules: a test that draws 3D heads gets at least twice the time it needs on a fast runner; a test of something that expires (a hand put away, a face held, a quiet sensor) moves `performance.now` itself, because one picture drawn in software can outlast the delay.
 - `@mediapipe/tasks-vision` bump → `SEG_RUNTIME_VERSION` in `video-effects.js` must move with it (`unit-seg-runtime-version.spec.js`), and so may the patterns in `scripts/seg-patch.mjs`. `three` bump → needs `make three-vendor` (vendored bundle) and a look at the scenes; hold it out of a grouped bump until then.
 - On macOS `sed -i` needs `-i ''`; without it the pattern is eaten as the backup suffix and an `&&` chain silently stops.
 

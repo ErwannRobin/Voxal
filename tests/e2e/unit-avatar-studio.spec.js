@@ -132,7 +132,7 @@ test.describe('studio', () => {
 
   for (const [path, where] of Object.entries(picker)) {
     test(`${path}: made, saved and worn; opened again it is still the same; Cancel changes nothing`, async ({ page }) => {
-      test.setTimeout(90_000);       // draws a head at every choice; slow without a graphics chip
+      test.setTimeout(180_000);      // draws a head at every choice: a slow CI machine needs over 90 s
       await page.goto(path);
       // Nothing made yet: its chip opens the studio.
       await page.evaluate((s) => document.querySelector(s + ' [data-avatar="custom"]').click(), where);
@@ -148,7 +148,7 @@ test.describe('studio', () => {
       await studio.getByRole('tab', { name: 'Face' }).click();
       await studio.getByLabel('Jaw').fill('90');
       await studio.getByRole('button', { name: 'Save and wear' }).click();
-      await expect(studio).toHaveCount(0);
+      await expect(studio).toHaveCount(0, { timeout: 30_000 });
 
       const made = await stored(page), styles = await page.evaluate(async () => (await import('/avatar/recipe.js')).HAIR_STYLES);
       expect(made).toMatchObject({ style: 'manga', hairStyle: styles[17], hair: '#3f7fe0' });
@@ -192,6 +192,7 @@ test.describe('studio', () => {
   });
 
   test('starts from your face, keeping the style and clothes, and lets the camera go', async ({ page }) => {
+    test.setTimeout(90_000);
     await page.evaluate(lookalikeHelpers);
     await page.evaluate(() => {
       const cam = document.createElement('canvas'); cam.getContext('2d');
@@ -210,7 +211,7 @@ test.describe('studio', () => {
     await studio.getByRole('button', { name: 'Start from my face' }).click();
     await expect(studio.getByRole('status')).toHaveText('This is you. Now make it your own.');
     await studio.getByRole('button', { name: 'Save and wear' }).click();
-    await expect(studio).toHaveCount(0);
+    await expect(studio).toHaveCount(0, { timeout: 30_000 });
     const made = await stored(page), tops = await page.evaluate(async () => (await import('/avatar/recipe.js')).TOPS);
     expect(made).toMatchObject({ style: 'comic', top: tops[5] });
     expect(made.beard).not.toBe('none');
