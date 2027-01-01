@@ -21,13 +21,13 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@mediapipe/tasks-vision": "1.2.0",
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2",
-    "eslint": "^10.16.0",
-    "globals": "^17.14.0",
-    "monocart-coverage-reports": "^3.3.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "monocart-coverage-reports": "^3.3.3",
     "peer": "^1.0.2",
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",
