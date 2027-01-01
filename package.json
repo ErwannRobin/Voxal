@@ -38,7 +38,7 @@
     "@capacitor/ios": "^8.6.3",
     "@capacitor/status-bar": "^8.0.4",
     "@capgo/capacitor-updater": "^8.54.2",
-    "@vercel/functions": "3.12.0"
+    "@vercel/functions": "4.0.8"
   },
   "overrides": {
     "uuid": "11.1.1"
