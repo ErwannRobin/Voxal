@@ -30,7 +30,7 @@
     "three": "0.188.0"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.3",
+    "@capacitor/android": "^9.2.1",
     "@capacitor/app": "^8.1.2",
     "@capacitor/cli": "^8.6.3",
     "@capacitor/core": "^8.6.3",
