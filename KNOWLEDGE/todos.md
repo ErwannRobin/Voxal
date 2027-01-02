@@ -4,6 +4,19 @@ Things to implement or investigate, ordered roughly by priority.
 
 ---
 
+## More realistic 3D heads (#314, #342) — in progress
+
+Written from public papers and our own code only. Tick a step in the commit that finishes it.
+
+- [ ] Bring over what PR #328 has and `main` has not: tone curve for skin and hair, light under the
+      skin by curvature, folds that follow the expression, beard and brows that end in hairs
+- [ ] Large soft key light (#342)
+- [ ] Hair light with a second, coloured reflection and a transmitted lobe (#342)
+- [ ] Skin whose shine and relief follow how an expression stretches it (#342)
+- [ ] Before/after pictures, cost, `docs/avatar-camera.md`
+- [ ] Frame time on a real graphics chip and on a phone (needs real devices:
+      `node scripts/avatar-preview.mjs --gpu`)
+
 ## 🧪 Avatar camera prototype (`docs/avatar-camera.md`)
 
 Opt-in (the mask button on your own picture, Settings → Video → Avatar, or `?avatar=1`): blendshapes + head pose over the data channel instead of video, ~13 kbps payload. Unit-tested, not yet tried with real faces between devices.
