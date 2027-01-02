@@ -7,6 +7,7 @@
 // A root lies on a triangle of the skin (a brow) or on the rim of the lid (a lash) and
 // moves with it; the CPU works out those few points a frame.
 import * as THREE from '../assets/three/three.min.js';
+import { curved } from './gnm-shading.js';
 import { mix, smooth } from './shape.js';
 import { rng } from './hair.js';
 
@@ -32,6 +33,7 @@ function material(tall) {
       // Lit as the skin it lies on, from whichever side the ribbon is seen.
       .replace('#include <normal_fragment_begin>', 'float faceDirection = 1.0; vec3 normal = normalize( vNormal ); vec3 nonPerturbedNormal = normal;')
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vVxCover;');
+    sh.fragmentShader = curved(sh.fragmentShader);
   };
   mat.customProgramCacheKey = () => 'vx-brow-lash';
   return mat;

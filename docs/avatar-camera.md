@@ -247,11 +247,42 @@ the palette: a different face per peer, **not that person's face**.
 
 **Finer shading** (`src/avatar/gnm-shading.js`, always on; `?shading=plain` or
 `localStorage['avatar-shading'] = 'plain'` leaves it out, for comparing) edits Three's
-physical shader: skin with a soft warm edge to its shadows, slow colour patches,
-faint relief and lip creases; hair that shines in a band across its strands
-(Kajiya-Kay). Computed from the head at rest: no download, nothing on the wire. Each
-layer of detail fades before it is smaller than a pixel. If a new Three.js no longer
-matches, the plain material is used.
+physical shader: skin with slow colour patches, faint relief and lip creases; hair that
+shines in bands across its strands. Computed from the head at rest: no
+download, nothing on the wire. Each layer of detail fades before it is smaller than a
+pixel. If a new Three.js no longer matches, the plain material is used.
+
+- **Light under the skin**: pre-integrated scattering (Penner 2011, with d'Eon and Luebke's
+  skin profile). `scatterPicture()` works out once how bright a ball of skin is by the
+  light's angle and its own roundness; `roundness()` measures the head's at every vertex.
+  So the shade is red where the face is tight (nose, ears), and shadows have a warm edge.
+  Without shadows (`light`, a slow computer) a simpler sum does it.
+- **The key light is a window, not a point**: `scatterPicture()` has a second half worked out for
+  a light 50° wide (`largeLight()`), so the edge of the shade is softer at no cost. Its shine on the
+  skin is taken from the point of the window nearest to the mirrored view (Karis 2013): one wide,
+  even patch instead of a spot. Shadows on skin have a wider edge (16 samples). Without shadows
+  (`light`) it stays a point.
+- **Hair light** (`HAIR_LIGHT`): light leaves a hair three ways (Marschner 2003, in the short form
+  of Karis 2016): off its surface in the lamp's colour, a band nearer the root; once through and
+  back in the hair's own colour, a wider band nearer the tip; straight through, so hair glows
+  where a lamp behind comes round its edge. What is lost on the way through keeps black hair
+  black and makes red and fair hair shine in their colour. Without shadows (`light`) and on a
+  photo's hair the two simple bands (Kajiya-Kay) stay.
+- **Folds** (`foldPicture()`, `fold()`): lines on the forehead when the brows rise, between
+  them in a frown, beside the eyes in a smile; as deep as the expression is strong.
+- **Skin that is pulled or pushed together** (`PULL`): where an expression squeezes the skin
+  (under the eyes in a smile, the forehead, between the brows) it gets redder and rougher, with deeper pores;
+  where it stretches (lips and cheeks in a smile) paler, smoother and shinier. The measure is free:
+  a vertex's normal arrives as long as the area round it, and the shader compares that with the
+  face at rest. Seen in a large picture, hardly in a small tile. Not without shadows (`light`), nor on the statue, which has no folds either.
+- **Tone curve** (`CURVE`): the stage's takes up to 0.04 off every channel, most of what
+  dark skin has in blue: it turned orange, and black in the shade. Skin, hands, brows and hair
+  lose less than half of that where they are dark, and nearly all of it where they are bright,
+  or fair skin and red hair turn pale.
+- **Beards** end in hairs, not in an edge.
+
+*Looks like me* with a photo and the drawn styles have none of these. **Tried and
+dropped**: wider red shadow edges (they read as a rash), deeper and redder folds (scratches).
 
 Part of it follows [Nobody](https://github.com/EddizEge/nobody) (MIT), a portrait drawn live
 with WebGPU. That project itself needs a dedicated graphics card and gigabytes of memory, so
@@ -288,21 +319,26 @@ them follows every blink. **Shadows**: the main light casts, from a 512 px shado
 map that follows the head, so a chin shades the neck and shirt and long hair
 the cheek. Ten steady samples replace Three's dithered five.
 
-`node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu`
-for the machine's own graphics chip). In **software rendering**, median per head:
+`node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu` for the
+machine's own graphics chip). Measured in **software rendering only** (SwiftShader, 4 cores),
+median milliseconds a frame; "before" is the version without the large light, the three-way hair
+light, the folds and the pulled skin, timed in turns with the new one, three rounds:
 
-| | plain | with it |
+| | before | now |
 |---|---|---|
-| 640x480 | 148 ms | 256 ms |
-| 1280x960 | 277 ms | 542 ms |
+| one head, 320x240 | 244 | 252 |
+| one head, 640x480 | 476 | 507 |
+| one head, 1280x960 | 1126 | 1165 |
+| one head, 640x480, `light` | 181 | 179 |
+| four heads, 320x240 each | 826 | 855 |
+| four heads, 640x480 each | 1515 | 1701 |
 
-That is about twice what a head cost before the new hair (70 and 137 ms at 640x480).
-The skin, hairs and eyes taken from Nobody cost nothing measurable on top: old and new code
-one after the other, 640x480, two rounds: 385 and 412 ms before, 392 and 403 after (a slower machine than
-the table's), plus about 0.5 ms of processor time. The single hairs cost about a quarter more,
-measured the same way: 405 ms before and 511 after at 640x480, 925 and 1150 at 1280x960.
+So 3 to 7 % for one head, up to 12 % for four large ones, nothing for `light`; rounds of the same
+code differ by up to 7 %. The expression's work on the processor did not change (1.4 ms a head).
+Without any finer shading (`?shading=plain`) a head costs less than half: 203 ms at 640x480,
+366 at 1280x960.
 Making a head takes some 0.1 to 0.2 s longer.
-On a real chip or a phone it is **not measured**. Two things keep it in hand: a
+**Not measured on a real graphics chip or a phone.** Two things keep it in hand: a
 computer whose draws take over `SLOW_MS` (`stage.js`) drops to fewer locks and
 no shadows, and a phone starts there (`light`).
 

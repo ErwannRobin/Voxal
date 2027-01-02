@@ -154,7 +154,7 @@ export function singleHairs(locks, o) {
   geo.setIndex(index);
   geo.instanceCount = hairs.length;
   const px = { value: 0.0008 }, material = hairMaterial('single', { ...o.uniforms, vxGuides: { value: texture }, vxPoints: { value: points }, vxPx: px, vxA: { value: o.a }, vxB: { value: o.b }, vxMix: { value: o.mix }, vxShine: { value: o.gloss } }, {
-    pars: 'varying vec4 vVxHue; varying vec3 vVxT; varying float vVxRand; uniform float vxShine;\n', detail: DETAIL,
+    pars: 'varying vec4 vVxHue; varying vec3 vVxT; varying float vVxRand; uniform float vxShine;\n', detail: DETAIL, curve: o.curve,
     vertex: [['#include <common>', '#include <common>\n' + PARS], ['#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n' + NORMAL], ['#include <begin_vertex>', '#include <begin_vertex>\n' + POINT], ['#include <project_vertex>', PROJECT]],
   });
   const mesh = new THREE.Mesh(geo, material);

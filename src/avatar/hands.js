@@ -182,7 +182,8 @@ function createOne(model, right, mats, shadows) {
 }
 
 // colors: { skin, flush, shirt: THREE.Color, shadows, wire: a colour to draw
-// them as lines, or null, toon: toon-head.js's way of drawing, or none }
+// them as lines, or null, toon: toon-head.js's way of drawing, or none, curve:
+// gives the skin's fragment shader the face's tone curve, or none }
 // → { root, place(hands, where), dispose() }
 export function createHands(model, colors) {
   const tube = new THREE.CylinderGeometry(0.052, 0.038, SLEEVE, 20, 1, true);
@@ -196,6 +197,9 @@ export function createHands(model, colors) {
   if (colors.wire) {
     for (const k of ['skin', 'cloth']) { mats[k].dispose(); mats[k] = new THREE.MeshBasicMaterial({ color: colors.wire, wireframe: true, transparent: true, opacity: 0.55 }); }
   }
+  // The face's finer skin is a little greyer where it is dark: so is the hand, or it is orange beside it.
+  if (colors.curve) { const { r, g, b } = colors.skin, much = 0.22 * Math.max(0, 1 - 2.5 * g), grey = new THREE.Color().setScalar(0.3 * r + 0.59 * g + 0.11 * b); mats.tone = colors.skin.clone().lerp(grey, much); mats.flush = colors.flush.clone().lerp(grey, much); }
+  if (colors.curve) { mats.skin.onBeforeCompile = (sh) => { sh.fragmentShader = colors.curve(sh.fragmentShader); }; mats.skin.customProgramCacheKey = () => 'vx-curve'; }
   if (colors.toon) {
     const t = colors.toon, vert = 'varying vec3 vN; void main() { vec4 w = modelViewMatrix * vec4(position, 1.); vN = normalize(mat3(modelViewMatrix) * normal); gl_Position = projectionMatrix * w; }';
     const fill = (base, dark) => t.shader(vert, `uniform vec3 uBase, uDark; varying vec3 vN; void main() { vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n; vec3 c = drawn(uBase, uDark, dot(n, uKey) + .08, 0.); ${t.end} }`, { uBase: { value: base }, uDark: { value: dark } }, { side: THREE.DoubleSide });

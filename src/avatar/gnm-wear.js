@@ -195,10 +195,10 @@ function photoLocks(m, base, hair, { own, uni, root, ink }) {
 //   r: a whole recipe, and fit: a change to its hair (likeness.js); colours:
 //   { hair, tips, wear, wear2 }, linear, already as they are to be lit; hideTop:
 //   no bust (over the camera); paint: how much lighter cloth is painted;
-//   matte: hair without shine
+//   matte: hair without shine; plain: with the stage's own tone curve, as a photo's head is
 // → { root, cap: how much of the scalp shows as hair, under(x, y, z): degrees
 //     above the hairline, and no ear, simple(on): fewer locks, size(the picture's height, the camera's field of view), hides(x, y, z): under the clothes, move(st, turn: the head's matrix, seconds), dispose() }
-export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1, matte = false, photoHair = null, drawn = null }) {
+export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, paint = 1, matte = false, plain = false, photoHair = null, drawn = null }) {
   const root = new THREE.Group(), trash = [], own = (x) => { trash.push(x); return x; };
   const uni = { vxTurn: { value: new THREE.Matrix4() }, vxSwing: { value: new THREE.Vector3() }, vxTime: { value: 0 } };
   const bone = skullOf(m, base, SKIN), skull = bone.field, field = skull, torso = torsoOf(m, base, r);
@@ -220,6 +220,7 @@ export function dressGnm(m, base, joints, r, { SKIN, colours, hideTop, shadows, 
     const geo = own(hairGeometry(grown.locks, { ring: 0, skull, mid: MID, mould: 0.72, few: 2 })), { all, few } = geo.userData;
     const kind = { afro: 0.15, locs: 0.35, curls: 0.55, ringlets: 0.7 }[r.hairStyle] ?? 1, same = seen && photoHair.colour(seen.mean);
     const look = seen ? { a: same, b: same, mix: 0, gloss: photoHair.gloss, tinted: true } : { a: colours.hair, b: colours.tips, mix: r.tipsMix, gloss: matte ? 0.08 : kind };
+    look.curve = !seen && !matte && !plain;
     const hair = add(geo, own(drawn ? rigged(drawn.stuff({ color: same || colours.hair, vertexColors: !!seen, side: THREE.DoubleSide, rig: true, hair: true }), uni, 'worn')
       : strandMaterial(uni, look)));
     if (drawn) ink(geo, 'worn', true);
