@@ -319,21 +319,26 @@ them follows every blink. **Shadows**: the main light casts, from a 512 px shado
 map that follows the head, so a chin shades the neck and shirt and long hair
 the cheek. Ten steady samples replace Three's dithered five.
 
-`node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu`
-for the machine's own graphics chip). In **software rendering**, median per head:
+`node scripts/avatar-preview.mjs` draws these pictures and times a frame (`--gpu` for the
+machine's own graphics chip). Measured in **software rendering only** (SwiftShader, 4 cores),
+median milliseconds a frame; "before" is the version without the large light, the three-way hair
+light, the folds and the pulled skin, timed in turns with the new one, three rounds:
 
-| | plain | with it |
+| | before | now |
 |---|---|---|
-| 640x480 | 148 ms | 256 ms |
-| 1280x960 | 277 ms | 542 ms |
+| one head, 320x240 | 244 | 252 |
+| one head, 640x480 | 476 | 507 |
+| one head, 1280x960 | 1126 | 1165 |
+| one head, 640x480, `light` | 181 | 179 |
+| four heads, 320x240 each | 826 | 855 |
+| four heads, 640x480 each | 1515 | 1701 |
 
-That is about twice what a head cost before the new hair (70 and 137 ms at 640x480).
-The skin, hairs and eyes taken from Nobody cost nothing measurable on top: old and new code
-one after the other, 640x480, two rounds: 385 and 412 ms before, 392 and 403 after (a slower machine than
-the table's), plus about 0.5 ms of processor time. The single hairs cost about a quarter more,
-measured the same way: 405 ms before and 511 after at 640x480, 925 and 1150 at 1280x960.
+So 3 to 7 % for one head, up to 12 % for four large ones, nothing for `light`; rounds of the same
+code differ by up to 7 %. The expression's work on the processor did not change (1.4 ms a head).
+Without any finer shading (`?shading=plain`) a head costs less than half: 203 ms at 640x480,
+366 at 1280x960.
 Making a head takes some 0.1 to 0.2 s longer.
-On a real chip or a phone it is **not measured**. Two things keep it in hand: a
+**Not measured on a real graphics chip or a phone.** Two things keep it in hand: a
 computer whose draws take over `SLOW_MS` (`stage.js`) drops to fewer locks and
 no shadows, and a phone starts there (`light`).
 
