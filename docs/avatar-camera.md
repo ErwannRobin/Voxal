@@ -247,11 +247,26 @@ the palette: a different face per peer, **not that person's face**.
 
 **Finer shading** (`src/avatar/gnm-shading.js`, always on; `?shading=plain` or
 `localStorage['avatar-shading'] = 'plain'` leaves it out, for comparing) edits Three's
-physical shader: skin with a soft warm edge to its shadows, slow colour patches,
-faint relief and lip creases; hair that shines in a band across its strands
-(Kajiya-Kay). Computed from the head at rest: no download, nothing on the wire. Each
-layer of detail fades before it is smaller than a pixel. If a new Three.js no longer
-matches, the plain material is used.
+physical shader: skin with slow colour patches, faint relief and lip creases; hair that
+shines in a band across its strands (Kajiya-Kay). Computed from the head at rest: no
+download, nothing on the wire. Each layer of detail fades before it is smaller than a
+pixel. If a new Three.js no longer matches, the plain material is used.
+
+- **Light under the skin**: pre-integrated scattering (Penner 2011, with d'Eon and Luebke's
+  skin profile). `scatterPicture()` works out once how bright a ball of skin is by the
+  light's angle and its own roundness; `roundness()` measures the head's at every vertex.
+  So the shade is red where the face is tight (nose, ears), and shadows have a warm edge.
+  Without shadows (`light`, a slow computer) a simpler sum does it.
+- **Folds** (`foldPicture()`, `fold()`): lines on the forehead when the brows rise, between
+  them in a frown, beside the eyes in a smile; as deep as the expression is strong.
+- **Tone curve** (`CURVE`): the stage's takes up to 0.04 off every channel, most of what
+  dark skin has in blue: it turned orange, and black in the shade. Skin, hands, brows and hair
+  lose less than half of that where they are dark, and nearly all of it where they are bright,
+  or fair skin and red hair turn pale.
+- **Beards** end in hairs, not in an edge.
+
+*Looks like me* with a photo and the drawn styles have none of these four. **Tried and
+dropped**: wider red shadow edges (they read as a rash), deeper and redder folds (scratches).
 
 Part of it follows [Nobody](https://github.com/EddizEge/nobody) (MIT), a portrait drawn live
 with WebGPU. That project itself needs a dedicated graphics card and gigabytes of memory, so

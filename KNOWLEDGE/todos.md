@@ -8,7 +8,7 @@ Things to implement or investigate, ordered roughly by priority.
 
 Written from public papers and our own code only. Tick a step in the commit that finishes it.
 
-- [ ] Bring over what PR #328 has and `main` has not: tone curve for skin and hair, light under the
+- [x] Bring over what PR #328 has and `main` has not: tone curve for skin and hair, light under the
       skin by curvature, folds that follow the expression, beard and brows that end in hairs
 - [ ] Large soft key light (#342)
 - [ ] Hair light with a second, coloured reflection and a transmitted lobe (#342)
