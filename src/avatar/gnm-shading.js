@@ -253,13 +253,22 @@ const SKIN_DETAIL = /* glsl */`
       }
       diffuseColor.rgb *= mix(vec3(1.0), vec3(0.70, 0.52, 0.42), spots * vxSeen(px * 270.0) * vxFreckles.z);
     }
+    // Skin pushed together is redder, rougher and deeper in relief; pulled, it is paler,
+    // smoother and shinier. Not without shadows (a phone, a slow computer).
+    float press = 0.0, pull = 0.0;
+    #ifdef USE_SHADOWMAP
+      press = smoothstep(0.05, 0.40, -vVxPull) * (1.0 - 0.6 * vxFilm);
+      pull = smoothstep(0.05, 0.40, vVxPull) * (1.0 - 0.6 * vxFilm);
+      diffuseColor.rgb *= 1.0 + vec3(0.01, -0.13, -0.12) * press + vec3(0.03, 0.09, 0.09) * pull;
+    #endif
+    float crease = 1.0 + 2.0 * press - 0.8 * pull;
     // Relief: pores in two sizes, and the vertical folds of the lips. What is too
     // fine for a pixel no longer tilts the skin, and roughens it instead.
     vec3 tilt = vec3(0.0);
-    float a = vxSeen(px * 850.0) * (1.0 - lip), b = vxSeen(px * 1900.0) * (1.0 - lip), deep = (1.0 - 0.85 * vxFilm) * (1.0 + 0.5 * nose);
+    float a = vxSeen(px * 850.0) * (1.0 - lip), b = vxSeen(px * 1900.0) * (1.0 - lip), deep = (1.0 - 0.85 * vxFilm) * (1.0 + 0.5 * nose) * crease;
     if (a > 0.0) tilt += a * 0.032 * deep * vxSlope(p * 850.0).xyz;
     if (b > 0.0) tilt += b * 0.040 * deep * vxSlope(p * 1900.0).xyz;
-    if (lip > 0.02) tilt += lip * vxSeen(px * 900.0) * 0.085 * vxSlope(vec3(p.x * 900.0, p.y * 130.0, 0.0)).xyz * vec3(1.0, 0.145, 0.0);
+    if (lip > 0.02) tilt += lip * crease * vxSeen(px * 900.0) * 0.085 * vxSlope(vec3(p.x * 900.0, p.y * 130.0, 0.0)).xyz * vec3(1.0, 0.145, 0.0);
     mat3 turn = mat3(viewMatrix) * mat3(vxHead);
     // The folds the face is making.
     float much = vVxFold.x + vVxFold.y + vVxFold.z;
@@ -278,7 +287,7 @@ const SKIN_DETAIL = /* glsl */`
     roughnessFactor = clamp(roughnessFactor - 0.06 * oily - 0.10 * lip + 0.07 * slow + 0.025 * fine, 0.40, 1.0);
     // Oily: the forehead and the nose. Dry: the cheeks and the neck.
     float dry = 1.0 - max(oily, 0.8 * lip), neck = 1.0 - smoothstep(0.17, 0.21, p.y);
-    vec2 wide = vec2(mix(0.22, 0.31, dry), mix(0.42, 0.52, dry)) + 0.05 * (1.0 - vxFilm) * (2.0 - a - b) * 0.5 + 0.05 * slow + 0.025 * fine + 0.03 * neck;
+    vec2 wide = vec2(mix(0.22, 0.31, dry), mix(0.42, 0.52, dry)) + 0.05 * (1.0 - vxFilm) * (2.0 - a - b) * 0.5 + 0.05 * slow + 0.025 * fine + 0.03 * neck + 0.08 * press - 0.08 * pull;
     vxLobe = vec4(mix(wide, vec2(0.75), vxHairy), mix(0.55, 0.30, dry) + 0.15 * vxFilm, 0.040 * mix(1.35, 0.95, dry) * (1.0 - 0.25 * neck) * (1.0 - 0.7 * vxHairy));
     vxFuzz = (1.0 - lip) * (1.0 - vxHairy) * (1.0 - 0.5 * vxFilm);
   }`;
@@ -294,6 +303,13 @@ const FOLD_PLACES = /* glsl */`
     vVxFold.z = much.z * smoothstep(0.044, 0.050, x) * (1.0 - smoothstep(0.064, 0.072, x)) * smoothstep(0.288, 0.292, p.y) * (1.0 - smoothstep(0.318, 0.324, p.y));
     vVxFold.xyz *= front * (1.0 - 0.7 * vxFilm);
   }
+`;
+
+// How far the skin is pulled (above 0) or pushed together (under 0) by what the face does.
+// A vertex's normal arrives as long as the area round it (addNormals()), so this costs the
+// processor nothing. vxArea: that length with the face at rest.
+const PULL = /* glsl */`
+  vVxPull = vxArea > 0.0 ? clamp(log(max(length(normal), 1e-12) / vxArea), -1.0, 1.0) : 0.0;
 `;
 
 const chance = (h) => () => { h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0; h ^= h >>> 12; return (h >>> 0) / 4294967296; };
@@ -668,7 +684,7 @@ function patch(material, kind, uniforms) {
       : [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
     const pars = (skin ? '#define VX_SKIN 1\n' : fray ? '#define VX_FRAY 1\nvarying float vVxEdge;\n' : '') + NOISE + SHADOW + (eye
       ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey; uniform float vxBig, vxDim;\n' : skin
-      ? 'varying vec2 vVxMask; varying float vVxCap, vVxBend; varying vec3 vVxFold; uniform mat4 vxHead; uniform sampler2D vxScatter, vxFolds; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; vec4 vxLobe; float vxThin, vxFuzz;\n' + GGX
+      ? 'varying vec2 vVxMask; varying float vVxCap, vVxBend, vVxPull; varying vec3 vVxFold; uniform mat4 vxHead; uniform sampler2D vxScatter, vxFolds; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; vec4 vxLobe; float vxThin, vxFuzz;\n' + GGX
       : '#define VX_LOBES 1\nvarying vec3 vVxRestN;\nuniform mat4 vxHead; uniform vec3 vxPole, vxAxis, vxPart; uniform float vxBuzz, vxBrow;\nvec3 vxTangent; float vxShift, vxGloss;\n');
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
     const frag = light && lights && edit(shader.fragmentShader, [
@@ -679,8 +695,8 @@ function patch(material, kind, uniforms) {
       ...(eye ? [['#include <opaque_fragment>', 'outgoingLight += vec3( vxSpec );\n#include <opaque_fragment>']] : []),
     ]);
     const vert = edit(shader.vertexShader, [
-      ['#include <common>', '#include <common>\nattribute vec3 vxRest;\nvarying vec3 vVxRest;\n' + (skin ? 'attribute vec2 vxMask; attribute float vxOver, vxBend; uniform vec3 vxFoldL, vxFoldR; uniform float vxFilm;\nvarying vec2 vVxMask; varying float vVxCap, vVxBend; varying vec3 vVxFold;\n' : eye ? '' : 'attribute vec3 vxRestN;\nvarying vec3 vVxRestN;\n' + (fray ? 'attribute float vxEdge; varying float vVxEdge;\n' : ''))],
-      ['#include <begin_vertex>', '#include <begin_vertex>\nvVxRest = vxRest;\n' + (skin ? 'vVxMask = vxMask; vVxCap = vxOver; vVxBend = vxBend;' + FOLD_PLACES : eye ? '' : 'vVxRestN = vxRestN;' + (fray ? ' vVxEdge = vxEdge;' : ''))],
+      ['#include <common>', '#include <common>\nattribute vec3 vxRest;\nvarying vec3 vVxRest;\n' + (skin ? 'attribute vec2 vxMask; attribute float vxOver, vxBend, vxArea; uniform vec3 vxFoldL, vxFoldR; uniform float vxFilm;\nvarying vec2 vVxMask; varying float vVxCap, vVxBend, vVxPull; varying vec3 vVxFold;\n' : eye ? '' : 'attribute vec3 vxRestN;\nvarying vec3 vVxRestN;\n' + (fray ? 'attribute float vxEdge; varying float vVxEdge;\n' : ''))],
+      ['#include <begin_vertex>', '#include <begin_vertex>\nvVxRest = vxRest;\n' + (skin ? 'vVxMask = vxMask; vVxCap = vxOver; vVxBend = vxBend;' + PULL + FOLD_PLACES : eye ? '' : 'vVxRestN = vxRestN;' + (fray ? ' vVxEdge = vxEdge;' : ''))],
     ]);
     if (!frag || !vert) { console.warn('[Avatar] this Three.js cannot take the finer shading'); return; }
     shader.fragmentShader = frag;
@@ -800,12 +816,13 @@ export function fineMaterials(opts) {
         arc(low[k], opts.lids[k].low, pos, joints[k + 2], big);
       }
     },
-    attributes(geo, rest, restN, mask, cap, bend) {
+    attributes(geo, rest, restN, mask, cap, bend, area) {
       geo.setAttribute('vxRest', new THREE.BufferAttribute(rest, 3));
       geo.setAttribute('vxRestN', new THREE.BufferAttribute(restN, 3));
       geo.setAttribute('vxMask', new THREE.BufferAttribute(mask, 2, true));
       geo.setAttribute('vxOver', new THREE.BufferAttribute(cap, 1));
       geo.setAttribute('vxBend', new THREE.BufferAttribute(bend, 1));
+      geo.setAttribute('vxArea', new THREE.BufferAttribute(Float32Array.from(bend, (_, i) => Math.hypot(area[3 * i], area[3 * i + 1], area[3 * i + 2])), 1));
     },
     dispose() { pictures.forEach((t) => t.dispose()); },
     turn(m) { head.value.copy(m); },

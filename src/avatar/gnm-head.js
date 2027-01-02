@@ -398,9 +398,9 @@ function build(m, mine, opts, photo, pm) {
   const c = new THREE.Color();
   // Single hairs, where a person's brows and lashes are drawn at all.
   const person = fine && !photo;
+  const flatN = person ? new Float32Array(n * 3) : null;
   let lashes = null;
   if (person) {
-    const flatN = new Float32Array(n * 3);
     addNormals(base, flatN, a.index, ...m.groups.skin);
     lashes = browsAndLashes(m, base, flatN, joints, { SKIN, BROW, LASH }, { brow: tone(brow), lash: tone(brow.clone().multiplyScalar(0.08)), long: given ? r.lash : 0.4, film: cartoon, shadows: true });
   }
@@ -476,7 +476,7 @@ function build(m, mine, opts, photo, pm) {
     if (deepEyes) { materials.eyes.dispose(); materials.eyes = shaded.eyes; } else shaded.eyes.dispose();
     if (own) for (const k of ['skin', 'hair', 'brows']) materials[k].color.setScalar(PAINT);
     for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
-    shaded.attributes(geo, rest, restN, mask, cap, m.round);
+    shaded.attributes(geo, rest, restN, mask, cap, m.round, flatN || restN);
   } else if (scalp) for (let i = 0; i < n; i++) if (cap[i] > -3) {
     c.setRGB(color[i * 3] / 255, color[i * 3 + 1] / 255, color[i * 3 + 2] / 255).lerp(hair, smooth(-3, 4, cap[i]) * Math.min(1, scalp + 0.2));
     color[i * 3] = c.r * 255; color[i * 3 + 1] = c.g * 255; color[i * 3 + 2] = c.b * 255;

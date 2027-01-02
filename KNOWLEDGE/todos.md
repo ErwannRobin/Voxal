@@ -12,7 +12,7 @@ Written from public papers and our own code only. Tick a step in the commit that
       skin by curvature, folds that follow the expression, beard and brows that end in hairs
 - [x] Large soft key light (#342)
 - [x] Hair light with a second, coloured reflection and a transmitted lobe (#342)
-- [ ] Skin whose shine and relief follow how an expression stretches it (#342)
+- [x] Skin whose shine and relief follow how an expression stretches it (#342)
 - [ ] Before/after pictures, cost, `docs/avatar-camera.md`
 - [ ] Frame time on a real graphics chip and on a phone (needs real devices:
       `node scripts/avatar-preview.mjs --gpu`)
