@@ -476,7 +476,8 @@ function build(m, mine, opts, photo, pm) {
     if (deepEyes) { materials.eyes.dispose(); materials.eyes = shaded.eyes; } else shaded.eyes.dispose();
     if (own) for (const k of ['skin', 'hair', 'brows']) materials[k].color.setScalar(PAINT);
     for (let i = 0; i < n; i++) { mask[i * 2] = a.cls[i] === SKIN ? a.aux[i] : 0; mask[i * 2 + 1] = a.blush[i]; }
-    shaded.attributes(geo, rest, restN, mask, cap, m.round, flatN || restN);
+    // Stone neither blushes nor folds.
+    shaded.attributes(geo, rest, restN, mask, cap, m.round, !stone && flatN);
   } else if (scalp) for (let i = 0; i < n; i++) if (cap[i] > -3) {
     c.setRGB(color[i * 3] / 255, color[i * 3 + 1] / 255, color[i * 3 + 2] / 255).lerp(hair, smooth(-3, 4, cap[i]) * Math.min(1, scalp + 0.2));
     color[i * 3] = c.r * 255; color[i * 3 + 1] = c.g * 255; color[i * 3 + 2] = c.b * 255;
@@ -602,7 +603,7 @@ function build(m, mine, opts, photo, pm) {
     if (outfit) outfit.move(st, turn, (st.time === undefined ? performance.now() : st.time) / 1000);
     if (balls) balls.move(st, turn);
     tongue.move(pos, turn, out, st.tongueSide || 0, st.tongueUp || 0);
-    if (shaded) { shaded.turn(R); shaded.look(pos, joints, eyes); shaded.fold(st.shape); }
+    if (shaded) { shaded.turn(R); shaded.look(pos, joints, eyes); if (!stone) shaded.fold(st.shape); }
     for (let q = 0; q < live3.length; q++) {
       const i = live3[q], p = i * 3;
       let x = pos[p], y = pos[p + 1], z = pos[p + 2];

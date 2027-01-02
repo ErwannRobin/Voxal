@@ -307,7 +307,7 @@ const FOLD_PLACES = /* glsl */`
 
 // How far the skin is pulled (above 0) or pushed together (under 0) by what the face does.
 // A vertex's normal arrives as long as the area round it (addNormals()), so this costs the
-// processor nothing. vxArea: that length with the face at rest.
+// processor nothing. vxArea: that length with the face at rest, 0: it does not show.
 const PULL = /* glsl */`
   vVxPull = vxArea > 0.0 ? clamp(log(max(length(normal), 1e-12) / vxArea), -1.0, 1.0) : 0.0;
 `;
@@ -822,7 +822,7 @@ export function fineMaterials(opts) {
       geo.setAttribute('vxMask', new THREE.BufferAttribute(mask, 2, true));
       geo.setAttribute('vxOver', new THREE.BufferAttribute(cap, 1));
       geo.setAttribute('vxBend', new THREE.BufferAttribute(bend, 1));
-      geo.setAttribute('vxArea', new THREE.BufferAttribute(Float32Array.from(bend, (_, i) => Math.hypot(area[3 * i], area[3 * i + 1], area[3 * i + 2])), 1));
+      geo.setAttribute('vxArea', new THREE.BufferAttribute(Float32Array.from(bend, (_, i) => area && Math.hypot(area[3 * i], area[3 * i + 1], area[3 * i + 2])), 1));
     },
     dispose() { pictures.forEach((t) => t.dispose()); },
     turn(m) { head.value.copy(m); },

@@ -274,7 +274,7 @@ pixel. If a new Three.js no longer matches, the plain material is used.
   (under the eyes in a smile, the forehead, between the brows) it gets redder and rougher, with deeper pores;
   where it stretches (lips and cheeks in a smile) paler, smoother and shinier. The measure is free:
   a vertex's normal arrives as long as the area round it, and the shader compares that with the
-  face at rest. Seen in a large picture, hardly in a small tile. Not without shadows (`light`).
+  face at rest. Seen in a large picture, hardly in a small tile. Not without shadows (`light`), nor on the statue, which has no folds either.
 - **Tone curve** (`CURVE`): the stage's takes up to 0.04 off every channel, most of what
   dark skin has in blue: it turned orange, and black in the shade. Skin, hands, brows and hair
   lose less than half of that where they are dark, and nearly all of it where they are bright,
