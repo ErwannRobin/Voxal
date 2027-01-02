@@ -91,11 +91,19 @@ float vxGgx(float nh, float nl, float nv, float a) {
 // Light that enters skin comes out a little further on, red furthest: worked out
 // beforehand for every angle of the light and every roundness of the surface
 // (scatterPicture()), on the smooth normal for red and the detailed one for the rest.
+// Without shadows, that is on a slow computer or a phone, a plain wrap per colour.
 const SKIN_LIGHT = /* glsl */`
-  float vxBend = mix(0.30, 0.98, vVxBend), vxSoftL = dot(vxSmoothN, directLight.direction);
+  float vxSoftL = dot(vxSmoothN, directLight.direction);
+#ifdef USE_SHADOWMAP
+  float vxBend = mix(0.30, 0.98, vVxBend);
   vec3 vxD = vec3(texture2D(vxScatter, vec2(vxSoftL * 0.5 + 0.5, vxBend)).r, texture2D(vxScatter, vec2(dotNLraw * 0.5 + 0.5, vxBend)).gb);
   // Squared: it is stored as roots. The rest is the depth a studio light gives a face.
   vxD *= vxD * mix(vec3(1.0), vxD, 0.55) * vec3(1.12, 1.05, 1.02);
+#else
+  const vec3 vxW = vec3(0.26, 0.15, 0.10);
+  vec3 vxD = saturate((vec3(vxSoftL, 0.5 * (vxSoftL + dotNLraw), dotNLraw) + vxW) / (1.0 + vxW));
+  vxD *= vxD * (1.0 + vxW * 0.6);
+#endif
   // An ear lit from behind glows.
   vxD += vec3(0.28, 0.06, 0.03) * vxThin * saturate(-vxSoftL);
   reflectedLight.directDiffuse += vxD * directLight.color * BRDF_Lambert(material.diffuseContribution) * (1.0 - F);`;
@@ -190,7 +198,10 @@ const SKIN_DETAIL = /* glsl */`
     float oily = max(nose, exp(-pow(p.x / 0.03, 2.0) - pow((p.y - 0.345) / 0.018, 2.0)));
     vxThin = smoothstep(0.066, 0.076, abs(p.x)) * smoothstep(0.24, 0.255, p.y) * (1.0 - smoothstep(0.325, 0.335, p.y));
     // Blood and pigment: slow patches of colour, finer freckling.
-    float slow = vxNoise(p * 70.0) * 0.6 + vxNoise(p * 190.0 + 7.0) * 0.4;
+    float slow = vxNoise(p * 70.0) * 0.6;
+    #ifdef USE_SHADOWMAP
+      slow += vxNoise(p * 190.0 + 7.0) * 0.4;
+    #endif
     float fine = vxNoise(p * 620.0 + 3.0) * vxSeen(px * 620.0);
     // An animated film's skin is smooth.
     slow *= 1.0 - 0.7 * vxFilm; fine *= 1.0 - vxFilm;
