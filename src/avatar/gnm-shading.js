@@ -343,18 +343,38 @@ function drawFolds(W, H) {
   return data;
 }
 
-// Kajiya-Kay: a hair is a thin cylinder, so it shines in a band ACROSS the
-// strands. Two bands: a sharp one the colour of the light, nearer the root, and a wide
-// one that has been through the hair and taken its colour.
+// A hair is a thin, clear, coloured thread (Marschner 2003, in the short form of Karis
+// 2016). Light leaves it three ways: R off its surface, in the lamp's colour, a band
+// across the strands nearer the root; TRT once through and back, in the hair's colour, a
+// wider band nearer the tip; TT straight through, so hair glows with a light behind it.
+// How much is left after its way through (pow) is what keeps black hair black.
+// A phone, a slow computer and a photo's hair (no VX_LOBES) keep two simple
+// bands (Kajiya-Kay).
 const HAIR_LIGHT = /* glsl */`
+  float vxLit = saturate(dotNLraw * 1.4 + 0.25);
+#if defined( VX_LOBES ) && defined( USE_SHADOWMAP )
+  float vxSi = dot(vxTangent, directLight.direction), vxSo = dot(vxTangent, geometryViewDir), vxCC = sqrt(max(1e-4, (1.0 - vxSi * vxSi) * (1.0 - vxSo * vxSo)));
+  float vxLV = dot(directLight.direction, geometryViewDir), vxPhi = clamp((vxLV - vxSi * vxSo) / vxCC, -1.0, 1.0);      // round the hair
+  float vxCd = sqrt(max(0.04, 0.5 + 0.5 * (vxSi * vxSo + vxCC))), vxHalfPhi = sqrt(0.5 + 0.5 * vxPhi);
+  float vxAlong = vxSi + vxSo + 2.0 * vxShift;
+  vec3 vxHue = clamp(material.diffuseContribution, 0.001, 1.0);
+  // Both bands are as wide as a large lamp makes them.
+  float vxF = 1.0 - vxCd * vxHalfPhi, vxR = vxHalfPhi * (0.046 + 0.954 * vxF * vxF * vxF * vxF * vxF) * exp(-13.0 * pow2(vxAlong - 0.18));
+  // The other two never matter together: TRT with the light on your side, TT behind. TT
+  // not through the whole head: only where the light comes round its edge.
+  vec3 vxIn = vxPhi > 0.116
+    ? 0.85 * vxGloss * vxLit * exp(5.0 * vxPhi - 5.0 - 4.0 * pow2(vxAlong + 0.30)) * pow(vxHue, vec3(0.95 / vxCd))
+    : 0.60 * smoothstep(-0.6, 0.4, dotNLraw) * exp(-3.65 * vxPhi - 3.65 - 5.0 * pow2(vxAlong + 0.05)) * pow(vxHue, vec3(0.65 / vxCd));
+  reflectedLight.directSpecular += directLight.color * vxGloss * (0.80 * vxLit * vxR + vxIn);
+#else
   vec3 vxH = normalize(directLight.direction + geometryViewDir);
   vec3 vxT1 = normalize(vxTangent + geometryNormal * (vxShift - 0.10)), vxT2 = normalize(vxTangent + geometryNormal * (vxShift + 0.14));
   float vxS1 = sqrt(max(0.0, 1.0 - pow2(dot(vxT1, vxH)))), vxS2 = sqrt(max(0.0, 1.0 - pow2(dot(vxT2, vxH))));
-  float vxLit = saturate(dotNLraw * 1.4 + 0.25);
   vec3 vxTint = material.diffuseContribution / (0.05 + max3(material.diffuseContribution));
   reflectedLight.directSpecular += vxLit * directLight.color * vxGloss * (0.035 * pow(vxS1, 90.0) + 0.10 * vxTint * pow(vxS2, 16.0) * (0.25 + max3(material.diffuseContribution)));
   // With the light behind it a hair lights up, in its own colour.
   reflectedLight.directSpecular += directLight.color * vxGloss * 0.22 * vxTint * material.diffuseContribution * vxS2 * pow(saturate(-dot(directLight.direction, geometryViewDir)), 3.0);
+#endif
   // Strands scatter: the dark side of a head of hair is never as dark as a ball's.
   float vxDiff = mix(saturate(dotNLraw), saturate((dotNLraw + 0.35) / 1.35), 0.7);
   reflectedLight.directDiffuse += vxDiff * directLight.color * BRDF_Lambert(material.diffuseContribution);`;
@@ -587,7 +607,7 @@ export function hairMaterial(name, uniforms, { pars, detail, vertex, curve = tru
     const light = edit(THREE.ShaderChunk.lights_physical_pars_fragment, [[NDOTL, 'float dotNLraw = dot( geometryNormal, directLight.direction );\n\tfloat dotNL = saturate( dotNLraw );'], [SPECULAR, ''], [DIFFUSE, HAIR_LIGHT]]);
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
     const frag = light && lights && edit(shader.fragmentShader, [
-      ['#include <lights_physical_pars_fragment>', SHADOW + pars + 'vec3 vxTangent; float vxShift, vxGloss;\n' + light],
+      ['#include <lights_physical_pars_fragment>', (curve ? '#define VX_LOBES 1\n' : '') + SHADOW + pars + 'vec3 vxTangent; float vxShift, vxGloss;\n' + light],
       ['#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + detail],
       ['#include <lights_fragment_begin>', lights],
       ...(curve ? [CURVE] : []),
@@ -649,7 +669,7 @@ function patch(material, kind, uniforms) {
     const pars = (skin ? '#define VX_SKIN 1\n' : fray ? '#define VX_FRAY 1\nvarying float vVxEdge;\n' : '') + NOISE + SHADOW + (eye
       ? 'uniform mat4 vxHead; uniform mat4 vxLook[2]; uniform vec3 vxEye[2], vxUp[2], vxLow[2], vxIris, vxKey; uniform float vxBig, vxDim;\n' : skin
       ? 'varying vec2 vVxMask; varying float vVxCap, vVxBend; varying vec3 vVxFold; uniform mat4 vxHead; uniform sampler2D vxScatter, vxFolds; uniform vec3 vxHairC, vxFreckles; uniform float vxCap, vxFilm;\nvec3 vxSmoothN; vec4 vxLobe; float vxThin, vxFuzz;\n' + GGX
-      : 'varying vec3 vVxRestN;\nuniform mat4 vxHead; uniform vec3 vxPole, vxAxis, vxPart; uniform float vxBuzz, vxBrow;\nvec3 vxTangent; float vxShift, vxGloss;\n');
+      : '#define VX_LOBES 1\nvarying vec3 vVxRestN;\nuniform mat4 vxHead; uniform vec3 vxPole, vxAxis, vxPart; uniform float vxBuzz, vxBrow;\nvec3 vxTangent; float vxShift, vxGloss;\n');
     const lights = edit(THREE.ShaderChunk.lights_fragment_begin, [[SHADOW_CALL, MY_SHADOW_CALL]]);
     const frag = light && lights && edit(shader.fragmentShader, [
       ['#include <lights_physical_pars_fragment>', pars + light],

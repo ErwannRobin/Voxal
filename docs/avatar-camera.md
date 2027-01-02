@@ -248,7 +248,7 @@ the palette: a different face per peer, **not that person's face**.
 **Finer shading** (`src/avatar/gnm-shading.js`, always on; `?shading=plain` or
 `localStorage['avatar-shading'] = 'plain'` leaves it out, for comparing) edits Three's
 physical shader: skin with slow colour patches, faint relief and lip creases; hair that
-shines in a band across its strands (Kajiya-Kay). Computed from the head at rest: no
+shines in bands across its strands. Computed from the head at rest: no
 download, nothing on the wire. Each layer of detail fades before it is smaller than a
 pixel. If a new Three.js no longer matches, the plain material is used.
 
@@ -262,6 +262,12 @@ pixel. If a new Three.js no longer matches, the plain material is used.
   skin is taken from the point of the window nearest to the mirrored view (Karis 2013): one wide,
   even patch instead of a spot. Shadows on skin have a wider edge (16 samples). Without shadows
   (`light`) it stays a point.
+- **Hair light** (`HAIR_LIGHT`): light leaves a hair three ways (Marschner 2003, in the short form
+  of Karis 2016): off its surface in the lamp's colour, a band nearer the root; once through and
+  back in the hair's own colour, a wider band nearer the tip; straight through, so hair glows
+  where a lamp behind comes round its edge. What is lost on the way through keeps black hair
+  black and makes red and fair hair shine in their colour. Without shadows (`light`) and on a
+  photo's hair the two simple bands (Kajiya-Kay) stay.
 - **Folds** (`foldPicture()`, `fold()`): lines on the forehead when the brows rise, between
   them in a frown, beside the eyes in a smile; as deep as the expression is strong.
 - **Tone curve** (`CURVE`): the stage's takes up to 0.04 off every channel, most of what
@@ -270,7 +276,7 @@ pixel. If a new Three.js no longer matches, the plain material is used.
   or fair skin and red hair turn pale.
 - **Beards** end in hairs, not in an edge.
 
-*Looks like me* with a photo and the drawn styles have none of these four. **Tried and
+*Looks like me* with a photo and the drawn styles have none of these. **Tried and
 dropped**: wider red shadow edges (they read as a rash), deeper and redder folds (scratches).
 
 Part of it follows [Nobody](https://github.com/EddizEge/nobody) (MIT), a portrait drawn live
