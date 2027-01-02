@@ -512,13 +512,14 @@ export function rigged(material, uniforms, kind) {
 
 // The stage's curve (Khronos' neutral one) takes the darkest channel down by up to
 // 0.04, to give a product its exact colour back. Dark skin has little more than that in
-// blue: it went orange, and black in the shade. Here half of it is taken.
+// blue: it went orange, and black in the shade. Here less than half is taken from what is dark; fair skin
+// and bright hair keep most of it, and with it their warmth.
 const CURVE = ['#include <tonemapping_fragment>', `#if defined( TONE_MAPPING )
   {
     vec3 c = gl_FragColor.rgb * toneMappingExposure;
-    float low = min(c.r, min(c.g, c.b));
-    c -= 0.5 * (low < 0.08 ? low - 6.25 * low * low : 0.04);
-    float peak = max(c.r, max(c.g, c.b));
+    float low = min(c.r, min(c.g, c.b)), peak = max(c.r, max(c.g, c.b));
+    float less = mix(0.45, 0.9, smoothstep(0.12, 0.5, peak)) * (low < 0.08 ? low - 6.25 * low * low : 0.04);
+    c -= less; peak -= less;
     if (peak > 0.76) {
       float top = 1.0 - 0.0576 / (peak - 0.52);
       c = mix(c * top / peak, vec3(top), 1.0 - 1.0 / (0.15 * (peak - top) + 1.0));
