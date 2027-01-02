@@ -60,17 +60,23 @@ vec3 vxBump(vec3 n, vec3 pos, float h) {
 const SHADOW = /* glsl */`
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 uniform vec4 vxShade;
+float vxLarge = 0.0;      // 1 while the light at hand is the key light
+#ifdef VX_SKIN
+#define VX_TAPS 16
+#else
+#define VX_TAPS 10
+#endif
 vec3 vxShadow(sampler2DShadow map, vec2 size, float bias, vec4 at, float facing) {
   float k = 0.9 * smoothstep(-0.05, 0.3, facing), s = 0.0, near = 0.0;
   if (k <= 0.0) return vec3(1.0);
-  for (int i = 0; i < 10; i++) {
-    float r = sqrt((float(i) + 0.5) / 10.0) * vxShade.w, a = float(i) * 2.399963;
+  for (int i = 0; i < VX_TAPS; i++) {
+    float r = sqrt((float(i) + 0.5) / float(VX_TAPS)) * vxShade.w, a = float(i) * 2.399963;
     s += texture(map, vec3(at.xy + vec2(cos(a), sin(a)) * r / size, at.z + bias));
-    if (i == 4) near = s;
+    if (i == 7) near = s;
   }
   #ifdef VX_SKIN
     // Red goes furthest under the skin: its edge is the widest.
-    return pow(mix(vec3(1.0), mix(vec3(s * 0.1), vec3(near * 0.2), vec3(0.0, 0.25, 0.35)), k), vxShade.rgb);
+    return pow(mix(vec3(1.0), mix(vec3(s / 16.0), vec3(near / 8.0), vec3(0.0, 0.25, 0.35)), k), vxShade.rgb);
   #else
     s = mix(1.0, s / 10.0, k);
     return pow(vec3(s), vxShade.rgb);
@@ -79,9 +85,10 @@ vec3 vxShadow(sampler2DShadow map, vec2 size, float bias, vec4 at, float facing)
 #endif
 `;
 const SHADOW_CALL = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;';
-const MY_SHADOW_CALL = 'if ( receiveShadow ) directLight.color *= vxShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, vDirectionalShadowCoord[ i ], dot( nonPerturbedNormal, directLight.direction ) );';
+const MY_SHADOW_CALL = 'vxLarge = 1.0; if ( receiveShadow ) directLight.color *= vxShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, vDirectionalShadowCoord[ i ], dot( nonPerturbedNormal, directLight.direction ) );';
 
 const GGX = /* glsl */`
+const vec2 vxWindow = vec2(0.34, 0.48);   // half the key light's size, seen from the head at distance 1
 float vxGgx(float nh, float nl, float nv, float a) {
   float a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0;
   return 0.5 * RECIPROCAL_PI * a2 / (d * d * max(1e-4, nl * sqrt(a2 + (1.0 - a2) * nv * nv) + nv * sqrt(a2 + (1.0 - a2) * nl * nl)));
@@ -95,7 +102,8 @@ float vxGgx(float nh, float nl, float nv, float a) {
 const SKIN_LIGHT = /* glsl */`
   float vxSoftL = dot(vxSmoothN, directLight.direction);
 #ifdef USE_SHADOWMAP
-  float vxBend = mix(0.30, 0.98, vVxBend);
+  // The upper half of the picture is for the key light, which has a size.
+  float vxBend = 0.5 * (mix(0.30, 0.96, vVxBend) + vxLarge);
   vec3 vxD = vec3(texture2D(vxScatter, vec2(vxSoftL * 0.5 + 0.5, vxBend)).r, texture2D(vxScatter, vec2(dotNLraw * 0.5 + 0.5, vxBend)).gb);
   // Squared: it is stored as roots. The rest is the depth a studio light gives a face.
   vxD *= vxD * mix(vec3(1.0), vxD, 0.55) * vec3(1.12, 1.05, 1.02);
@@ -106,17 +114,35 @@ const SKIN_LIGHT = /* glsl */`
 #endif
   // An ear lit from behind glows.
   vxD += vec3(0.28, 0.06, 0.03) * vxThin * saturate(-vxSoftL);
-  reflectedLight.directDiffuse += vxD * directLight.color * BRDF_Lambert(material.diffuseContribution) * (1.0 - F);`;
+  reflectedLight.directDiffuse += vxD * directLight.color * BRDF_Lambert(material.diffuseContribution) * (1.0 - F);
+#ifdef USE_SHADOWMAP
+  vxLarge = 0.0;
+#endif`;
 
 // Skin shines twice: a narrow light on the film of oil over it, and a wide one from its
 // rough surface. The lamps are as large as a studio's, not points, so both are wider
 // than the skin alone would make them. vxLobe: how wide each is (alpha), the narrow
 // one's share, how much is mirrored at all.
 const SKIN_SHINE = /* glsl */`
-  vec3 vxHalf = normalize(directLight.direction + geometryViewDir);
+  vec3 vxFrom = directLight.direction;
+  vec2 vxWide = vxLobe.xy;
+  float vxShine = 1.0;
+#ifdef USE_SHADOWMAP
+  if (vxLarge > 0.5) {
+    // The key light is a window: what shines is its point nearest to the mirrored view
+    // (Karis 2013), so the highlight is as large and even as the window, and the skin's
+    // roughness only softens its rim.
+    vec3 m = reflect(-geometryViewDir, geometryNormal), kx = normalize(cross(vec3(0.0, 1.0, 0.0), vxFrom)), ky = cross(vxFrom, kx);
+    vec2 at = clamp(vec2(dot(m, kx), dot(m, ky)) / max(dot(m, vxFrom), 0.15), -vxWindow, vxWindow);
+    vxFrom = normalize(vxFrom + kx * at.x + ky * at.y);
+    vxShine = 0.8;
+  } else
+#endif
+  vxWide = sqrt(vxWide * vxWide + 0.018);
+  vec3 vxHalf = normalize(vxFrom + geometryViewDir);
   float vxNH = saturate(dot(geometryNormal, vxHalf)), vxVH = saturate(dot(geometryViewDir, vxHalf)), vxNV = saturate(dot(geometryNormal, geometryViewDir)) + 1e-3;
   float vxLV = dot(directLight.direction, geometryViewDir);
-  float vxGloss = mix(vxGgx(vxNH, dotNL, vxNV, vxLobe.y), vxGgx(vxNH, dotNL, vxNV, vxLobe.x), vxLobe.z);
+  float vxGloss = vxShine * mix(vxGgx(vxNH, dotNL, vxNV, vxWide.y), vxGgx(vxNH, dotNL, vxNV, vxWide.x), vxLobe.z);
   // Light from behind skims the down before it reaches the skin: no hard white edge ...
   float vxSkim = smoothstep(0.35, -0.45, vxLV);
   reflectedLight.directSpecular += irradiance * vxGloss * (vxLobe.w + (1.0 - vxLobe.w) * pow(1.0 - vxVH, 5.0)) * (1.0 - 0.72 * vxSkim);
@@ -132,24 +158,29 @@ const ROUNDEST = 160;      // 1/m: a radius of 6 mm
 const DEEPER = 1.5;        // than real skin: a small picture shows it only then
 const PROFILE = [[0.0064, 0.233, 0.455, 0.649], [0.0484, 0.100, 0.336, 0.344], [0.187, 0.118, 0.198, 0], [0.567, 0.113, 0.007, 0.007], [1.99, 0.358, 0.004, 0], [7.41, 0.078, 0, 0]];
 let scatter = null;
+// What a light as large as LARGE (radians, half its width) gives a surface turned away
+// from its middle by a: it still sees the rim when the middle has set.
+const LARGE = 0.44, RIMS = [-0.9, -0.7, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5, 0.7, 0.9].map((d) => [d * LARGE, Math.sqrt(1 - d * d)]), ALL = RIMS.reduce((t, q) => t + q[1], 0);
+export const largeLight = (a) => RIMS.reduce((t, [d, w]) => t + w * Math.max(0, Math.cos(a + d)), 0) / ALL;
 function scatterPicture() {
   const W = 128, H = 16;
   if (!scatter) {
-    scatter = new Uint8Array(W * H * 4);
-    for (let y = 0; y < H; y++) {
-      const radius = 1000 / (ROUNDEST * Math.max(0.03, (y + 0.5) / H)), reach = Math.min(Math.PI, 8 * DEEPER / radius), N = 160, w = [];
+    scatter = new Uint8Array(W * H * 8);
+    for (let y = 0; y < 2 * H; y++) {
+      const shine = y < H ? (a) => Math.max(0, Math.cos(a)) : largeLight;
+      const radius = 1000 / (ROUNDEST * Math.max(0.03, (y % H + 0.5) / H)), reach = Math.min(Math.PI, 8 * DEEPER / radius), N = 160, w = [];
       for (let i = 0; i <= N; i++) {
         const a = (i / N * 2 - 1) * reach, d = 2 * radius * Math.sin(Math.abs(a) / 2) / DEEPER;
         w.push([a, ...[1, 2, 3].map((c) => PROFILE.reduce((t, g) => t + g[c] * Math.exp(-d * d / (2 * g[0])) / g[0], 0))]);
       }
       for (let x = 0; x < W; x++) {
         const at = Math.acos((x + 0.5) / W * 2 - 1);
-        for (let c = 0; c < 3; c++) { let s = 0, t = 0; for (const q of w) { s += Math.max(0, Math.cos(at + q[0])) * q[c + 1]; t += q[c + 1]; } scatter[(y * W + x) * 4 + c] = 255 * Math.sqrt(s / t); }
+        for (let c = 0; c < 3; c++) { let s = 0, t = 0; for (const q of w) { s += shine(at + q[0]) * q[c + 1]; t += q[c + 1]; } scatter[(y * W + x) * 4 + c] = 255 * Math.sqrt(s / t); }
         scatter[(y * W + x) * 4 + 3] = 255;
       }
     }
   }
-  const t = new THREE.DataTexture(scatter, W, H);
+  const t = new THREE.DataTexture(scatter, W, 2 * H);
   t.magFilter = t.minFilter = THREE.LinearFilter;
   t.needsUpdate = true;
   return t;
@@ -180,7 +211,8 @@ export function roundness(rest, restN, index, [first, count]) {
 // p: the point at rest, px: its size on a pixel. Leaves how much is hair in bristle.
 const SCALP = /* glsl */`
     if (vVxCap > -9.0) {
-    float grain = vxNoise(p * 1500.0) * vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
+    float grain = vxSeen(px * 1500.0), tuft = vxNoise(p * 420.0) * vxSeen(px * 420.0);
+    if (grain > 0.0) grain *= vxNoise(p * 1500.0);
     float cap = smoothstep(-5.0, 10.0, vVxCap + 1.4 * tuft + 2.2 * grain + 0.9 * vxNoise(p * 210.0) * vxSeen(px * 210.0)) * step(0.001, vxCap);
     float bristle = cap * clamp(vxCap * (0.92 + 0.35 * grain), 0.0, 1.0);
     diffuseColor.rgb = mix(diffuseColor.rgb, vxHairC * (0.85 + 0.35 * grain + 0.25 * tuft), bristle);
@@ -202,7 +234,8 @@ const SKIN_DETAIL = /* glsl */`
     #ifdef USE_SHADOWMAP
       slow += vxNoise(p * 190.0 + 7.0) * 0.4;
     #endif
-    float fine = vxNoise(p * 620.0 + 3.0) * vxSeen(px * 620.0);
+    float fine = vxSeen(px * 620.0);
+    if (fine > 0.0) fine *= vxNoise(p * 620.0 + 3.0);
     // An animated film's skin is smooth.
     slow *= 1.0 - 0.7 * vxFilm; fine *= 1.0 - vxFilm;
     diffuseColor.rgb *= 1.0 + vec3(0.03, 0.06, 0.065) * slow + 0.045 * fine;
@@ -246,7 +279,6 @@ const SKIN_DETAIL = /* glsl */`
     // Oily: the forehead and the nose. Dry: the cheeks and the neck.
     float dry = 1.0 - max(oily, 0.8 * lip), neck = 1.0 - smoothstep(0.17, 0.21, p.y);
     vec2 wide = vec2(mix(0.22, 0.31, dry), mix(0.42, 0.52, dry)) + 0.05 * (1.0 - vxFilm) * (2.0 - a - b) * 0.5 + 0.05 * slow + 0.025 * fine + 0.03 * neck;
-    wide = sqrt(wide * wide + 0.018);
     vxLobe = vec4(mix(wide, vec2(0.75), vxHairy), mix(0.55, 0.30, dry) + 0.15 * vxFilm, 0.040 * mix(1.35, 0.95, dry) * (1.0 - 0.25 * neck) * (1.0 - 0.7 * vxHairy));
     vxFuzz = (1.0 - lip) * (1.0 - vxHairy) * (1.0 - 0.5 * vxFilm);
   }`;
@@ -279,7 +311,7 @@ function foldPicture() {
 }
 function drawFolds(W, H) {
   const tall = new Float32Array(W * H), rand = chance(5), S = 0.08 / W;
-  const groove = (points, wide, deep) => {
+  const groove = (points, wide, deep, vary = () => 1) => {
     // Only where it can reach: all of the picture for each took a quarter of a second.
     const [x0, x1, y0, y1] = [0, 1].flatMap((c) => { const v = points.map((p) => p[c]); return [Math.min(...v) - 4 * wide, Math.max(...v) + 4 * wide]; });
     for (let y = Math.max(0, Math.floor((y0 - 0.29) * H / 0.1)); y < H && 0.29 + y * 0.1 / H <= y1; y++) for (let x = Math.max(0, Math.floor(x0 / S)); x < W && x * S <= x1; x++) {
@@ -290,14 +322,15 @@ function drawFolds(W, H) {
         if (d < best) { best = d; along = (i + k) / (points.length - 1); }
       }
       if (best > 4 * wide) continue;
-      const t = best / wide, ends = Math.min(1, Math.max(0, (1 - along) * 3)) * deep;
+      const t = best / wide, ends = Math.min(1, Math.max(0, (1 - along) * 3)) * deep * vary(along);
       // Skin pushed out of the groove stands up beside it.
       tall[y * W + x] += ends * (0.45 * Math.exp(-(((t - 1.9) / 1.0) ** 2)) - Math.exp(-t * t));
     }
   };
   const line = (n, f) => Array.from({ length: n + 1 }, (_, i) => f(i / n));
   // Along the forehead, over the brows a little higher than in the middle.
-  [0.3435, 0.3510, 0.3585, 0.3655].forEach((y, i) => { const a = rand() * 6, c = 0.6 + 0.4 * rand(); groove(line(16, (k) => [k * (0.050 - 0.005 * i), y + 0.0026 * Math.sin(k * 2.6) - 0.0010 * k * k + 0.0006 * Math.sin(k * 9 + a)]), 0.0011, 0.00040 * c); });
+  // No two are alike: how far apart, how long, how deep and where broken.
+  [[0.3430, 0.050, 0.9, 0], [0.3496, 0.041, 0.6, 2.2], [0.3583, 0.046, 1, 1.1], [0.3641, 0.029, 0.55, 3.6]].forEach(([y, l, c, broken]) => { const a = rand() * 6; groove(line(20, (k) => [k * l, y + 0.0026 * Math.sin(k * 2.6) - 0.0010 * k * k + 0.0009 * Math.sin(k * 7 + a) + 0.0004 * Math.sin(k * 17 + 2 * a)]), 0.0011, 0.00042 * c, (k) => 0.62 + 0.38 * Math.sin(k * 8 + broken)); });
   groove(line(8, (k) => [0.0072 - 0.0012 * Math.sin(k * 3), 0.313 + 0.021 * k]), 0.0011, 0.00050);
   // From the outer corner of the eye.
   [[-0.62, 0.008, 0.6], [-0.20, 0.014, 1], [0.12, 0.010, 0.55], [0.50, 0.012, 0.8]].forEach(([a, l, d]) => groove(line(8, (k) => [0.0495 + l * k * Math.cos(a), 0.3015 + 0.004 * a + l * k * Math.sin(a) - 0.0015 * k * k]), 0.0010, 0.00024 * d));
@@ -601,7 +634,7 @@ const NDOTL = 'float dotNL = saturate( dot( geometryNormal, directLight.directio
 
 // How each colour of light fades into a shadow, and how wide the edge is, in
 // texels of the shadow map.
-const SHADE = { skin: new THREE.Vector4(0.70, 1.0, 1.10, 5.6), hair: new THREE.Vector4(1, 1, 1, 2.7), eye: new THREE.Vector4(0.9, 1, 1, 2.7) };
+const SHADE = { skin: new THREE.Vector4(0.70, 1.0, 1.10, 14.0), hair: new THREE.Vector4(1, 1, 1, 2.7), eye: new THREE.Vector4(0.9, 1, 1, 2.7) };
 
 // kind: 'skin', 'eye', 'hair', or 'fray': hair with a ragged edge.
 function patch(material, kind, uniforms) {

@@ -257,6 +257,11 @@ pixel. If a new Three.js no longer matches, the plain material is used.
   light's angle and its own roundness; `roundness()` measures the head's at every vertex.
   So the shade is red where the face is tight (nose, ears), and shadows have a warm edge.
   Without shadows (`light`, a slow computer) a simpler sum does it.
+- **The key light is a window, not a point**: `scatterPicture()` has a second half worked out for
+  a light 50° wide (`largeLight()`), so the edge of the shade is softer at no cost. Its shine on the
+  skin is taken from the point of the window nearest to the mirrored view (Karis 2013): one wide,
+  even patch instead of a spot. Shadows on skin have a wider edge (16 samples). Without shadows
+  (`light`) it stays a point.
 - **Folds** (`foldPicture()`, `fold()`): lines on the forehead when the brows rise, between
   them in a frown, beside the eyes in a smile; as deep as the expression is strong.
 - **Tone curve** (`CURVE`): the stage's takes up to 0.04 off every channel, most of what

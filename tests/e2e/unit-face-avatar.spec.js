@@ -766,6 +766,17 @@ test.describe('3D head', () => {
     expect(said.filter((t) => /shader|program|finer/i.test(t))).toEqual([]);
   });
 
+  test('a large light reaches round the edge a point light stops at', async ({ page }) => {
+    await page.goto('/index.html');
+    const at = await page.evaluate(async () => { const { largeLight } = await import('/avatar/gnm-shading.js'); return [0, 45, 80, 90, 105, 130].map((d) => largeLight(d * Math.PI / 180)); });
+    expect(at[0]).toBeGreaterThan(0.93); expect(at[0]).toBeLessThan(1);
+    expect(at[1]).toBeCloseTo(Math.SQRT1_2, 1);
+    for (let i = 1; i < 5; i++) expect(at[i]).toBeLessThan(at[i - 1]);
+    expect(at[3]).toBeGreaterThan(0.03);
+    expect(at[4]).toBeGreaterThan(0);
+    expect(at[5]).toBe(0);
+  });
+
   test('skin takes its colour from melanin and blood: redder where there is more blood, less so under more melanin', async ({ page }) => {
     const out = await page.evaluate(async () => {
       const { skinTones, melaninOf } = await import('/avatar/skin-tone.js');
